@@ -587,6 +587,10 @@ function registerIPC() {
     checkTrustedWindow(event);
     return sendAssistantRequest({ command: "tasks" });
   });
+  ipcMain.handle("jarvis:notifications", async (event) => {
+    checkTrustedWindow(event);
+    return sendAssistantRequest({ command: "notifications" });
+  });
   ipcMain.handle("jarvis:diagnostics", async (event) => {
     checkTrustedWindow(event);
     return getPerformanceDiagnostics();

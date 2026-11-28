@@ -21,6 +21,7 @@
     lastSuggestionAt: 0,
     announceTaskCompletions: true,
     announceReminders: true,
+    announceMessages: true,
   });
 
   function normalizeSpeechText(value) {
@@ -76,7 +77,7 @@
   function normalizeVoicePreferences(saved = {}) {
     const preferences = { ...VOICE_PREFERENCE_DEFAULTS };
     for (const key of ["startAtLogin", "listeningEnabled", "muted", "proactiveSuggestionsEnabled",
-      "doNotDisturb", "announceTaskCompletions", "announceReminders"]) {
+      "doNotDisturb", "announceTaskCompletions", "announceReminders", "announceMessages"]) {
       if (typeof saved[key] === "boolean") {
         preferences[key] = saved[key];
       }
@@ -138,6 +139,9 @@
     }
     if (kind === "task") {
       return preferences.announceTaskCompletions;
+    }
+    if (kind === "message") {
+      return preferences.announceMessages !== false;
     }
     if (kind === "suggestion") {
       return preferences.proactiveSuggestionsEnabled &&

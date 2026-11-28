@@ -171,7 +171,8 @@ func TestMessagingConnectionChecksAndStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(statuses) != 3 || !statuses[1].Configured || !statuses[2].Configured {
+	if len(statuses) != 5 || !statuses[1].Configured || !statuses[2].Configured ||
+		statuses[3].Provider != WhatsAppDesktop || statuses[4].Provider != Outlook {
 		t.Fatalf("unexpected integration status: %#v", statuses)
 	}
 }

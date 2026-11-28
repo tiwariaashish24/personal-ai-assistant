@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -182,7 +183,25 @@ func (m *Manager) Status() ([]ProviderStatus, error) {
 		Configured:       m.TwilioConfigured(),
 		EmergencyStopped: emergencyStopped,
 		Capabilities:     []string{"SMS: send text messages"},
+	}, {
+		Provider:         WhatsAppDesktop,
+		Name:             "WhatsApp Desktop",
+		Configured:       desktopAvailable(),
+		EmergencyStopped: emergencyStopped,
+		Capabilities: []string{
+			"WhatsApp Desktop: open chats, read messages, send/reply, send files, calls, notifications",
+		},
+	}, {
+		Provider:         Outlook,
+		Name:             "Outlook Desktop",
+		Configured:       desktopAvailable(),
+		EmergencyStopped: emergencyStopped,
+		Capabilities:     []string{"Outlook: read inbox, search, compose, reply, notifications"},
 	}}, nil
+}
+
+func desktopAvailable() bool {
+	return runtime.GOOS == "windows"
 }
 
 func (m *Manager) Permissions() ([]Permission, error) {

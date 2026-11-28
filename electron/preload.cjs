@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld("jarvis", {
   clearConversation: () => ipcRenderer.invoke("jarvis:clear-conversation"),
   getIntegrations: () => ipcRenderer.invoke("jarvis:integrations"),
   getTasks: () => ipcRenderer.invoke("jarvis:tasks"),
+  getNotifications: () => ipcRenderer.invoke("jarvis:notifications"),
   getVoiceSettings: () => ipcRenderer.invoke("jarvis:voice-settings"),
   setVoiceSetting: (key, value) => ipcRenderer.invoke("jarvis:voice-setting", key, value),
   logVoiceDiagnostic: (record) => ipcRenderer.invoke("jarvis:voice-diagnostic-log", record),

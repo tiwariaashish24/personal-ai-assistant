@@ -29,6 +29,9 @@ shell command execution.
   read, send/reply/forward/archive/trash, attachment downloads, event listing,
   and event management.
 - Confirmation-gated outbound WhatsApp Cloud API and Twilio SMS text messages.
+- WhatsApp Desktop and Outlook desktop automation through Windows UI
+  Automation: open chats, read visible messages, send/reply with confirmation,
+  send files, start calls, and announce incoming-message notifications.
 - Persistent integration policies, per-recipient email rules, activity audit
   entries, and communication emergency stop.
 - SQLite storage for permissions, accounts, and audit metadata.
@@ -38,6 +41,7 @@ shell command execution.
 
 ```text
 backend/       Go command engine, integrations, permissions, tasks, and CLI
+backend/internal/desktop/  Windows UI Automation client and PowerShell helper
 electron/      Electron desktop app, renderer UI, voice runtime, Whisper installer
 .env.example   Environment variable template
 whisper/       Local Whisper binaries/models used by the installer, ignored by git
@@ -213,6 +217,59 @@ media, and WhatsApp template messages need additional webhook/provider setup
 and are not included yet. `integration emergency-stop on` blocks all connected
 communication APIs.
 
+## WhatsApp Desktop and Outlook automation
+
+For personal WhatsApp, JARVIS can also drive the installed **WhatsApp Desktop**
+app directly — no Meta developer account, access token, or business verification
+is required. Install WhatsApp from the Microsoft Store, open it, and link your
+account by scanning the QR code. Confirm you can read and send messages manually,
+then restart JARVIS.
+
+The backend controls the app window through Windows UI Automation
+(`backend/internal/desktop/scripts/uia.ps1`, executed via `powershell.exe`).
+Because WhatsApp Desktop is an Electron app with a limited accessibility tree,
+these actions are best-effort and depend on the visible window contents.
+
+Commands:
+
+```text
+whatsapp open                  Launch WhatsApp Desktop (or restore it from the tray)
+whatsapp status                Show whether WhatsApp is running and its window state
+whatsapp search <contact>      Open a chat by contact name
+whatsapp read [limit]          Read visible messages in the open chat
+whatsapp send <contact> <msg>  Send a message (always asks for confirmation)
+whatsapp reply <msg>           Reply in the current chat (confirmation required)
+whatsapp sendfile <contact> <path>  Send a document or image file (confirmation required)
+whatsapp call [contact] [video]     Start a voice or video call (confirmation required)
+whatsapp notifications         List unread WhatsApp conversations
+```
+
+Outlook desktop works the same way:
+
+```text
+outlook open|status|unread|read [limit]|search <query>
+outlook compose <to> <subject> <body>   (confirmation required)
+outlook reply <body>                    (confirmation required)
+outlook notifications
+```
+
+A background watcher polls both apps about every 20 seconds for unread
+conversations and queues announcements; the desktop app drains them with the
+`notifications` command and speaks them aloud when message announcements are
+enabled (Settings → "Speak new WhatsApp and Outlook messages").
+
+All desktop sends, replies, file transfers, and calls require confirmation and
+are written to the integration audit log under the `whatsapp-desktop` and
+`outlook` providers. Saved policies work too, for example:
+
+```text
+integration permission whatsapp-desktop * send_message Mom allow
+integration permission outlook * send_message boss@example.com confirm
+```
+
+Reads and notifications are allowed by default but can be denied with
+`deny`. `integration emergency-stop on` pauses desktop automation as well.
+
 ## Backend commands
 
 The interactive assistant supports commands including:
@@ -223,6 +280,7 @@ The interactive assistant supports commands including:
 - `permissions`, `permission`
 - `trash`, `restore <id>`
 - `integrations`, `connect`, `disconnect`, `configure`, `test`, `integration`
+- `whatsapp`, `outlook`, `notifications`
 - `tasks`, `cancel`, `remind`
 - `exit`
 
@@ -248,7 +306,9 @@ confirmation and moves files to recoverable workspace trash.
 - Application launching is limited to an allowlist.
 - File writes stay inside the selected workspace.
 - External folders can only receive read-only permission.
-- File deletion and all WhatsApp/SMS sends require confirmation.
+- File deletion and all WhatsApp/SMS/desktop sends require confirmation.
+- Desktop automation only drives the visible WhatsApp/Outlook windows and never
+  touches credentials, cookies, or app data stores.
 - Unknown email recipients require confirmation.
 - Persistent per-recipient email permissions can allow trusted contacts.
 - Google OAuth tokens are stored in the OS credential vault, not SQLite.

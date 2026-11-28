@@ -694,6 +694,36 @@ var aiTools = []chatTool{
 			}, "account", "event_id"),
 		},
 	},
+	{
+		Type: "function",
+		Function: chatToolFunction{
+			Name:        "whatsapp_desktop",
+			Description: "Control the installed WhatsApp Desktop app through Windows UI Automation: open it, check status, open a chat by contact name, read visible messages, send a message, reply in the current chat, send a document or image file, start a voice or video call, or list unread notifications. Sending, replying, file transfers, and calls always require user confirmation. Reads only what is visible in the app window.",
+			Parameters: objectSchema(map[string]any{
+				"action":  map[string]any{"type": "string", "enum": []string{"open", "status", "search", "read", "send", "reply", "send_file", "call", "notifications"}},
+				"contact": map[string]any{"type": "string", "description": "Contact or chat name as shown in WhatsApp"},
+				"message": map[string]any{"type": "string", "description": "Message body for send/reply"},
+				"path":    map[string]any{"type": "string", "description": "Absolute path to a file to send"},
+				"limit":   map[string]any{"type": "integer", "minimum": 1, "maximum": 100},
+				"video":   map[string]any{"type": "boolean", "description": "Start a video call instead of a voice call"},
+			}, "action"),
+		},
+	},
+	{
+		Type: "function",
+		Function: chatToolFunction{
+			Name:        "outlook_desktop",
+			Description: "Control the installed Microsoft Outlook desktop app through Windows UI Automation: open it, check status, read inbox messages, list unread mail, search mail, compose and send a new email, reply to the selected message, or list unread notifications. Composing and replying always require user confirmation.",
+			Parameters: objectSchema(map[string]any{
+				"action":  map[string]any{"type": "string", "enum": []string{"open", "status", "unread", "read", "search", "compose", "reply", "notifications"}},
+				"query":   map[string]any{"type": "string", "description": "Search query for the search action"},
+				"to":      map[string]any{"type": "string", "description": "Recipient email address for compose"},
+				"subject": map[string]any{"type": "string", "description": "Email subject for compose"},
+				"message": map[string]any{"type": "string", "description": "Email body for compose/reply"},
+				"limit":   map[string]any{"type": "integer", "minimum": 1, "maximum": 100},
+			}, "action"),
+		},
+	},
 }
 
 func calendarEventSchema(includeID bool) map[string]any {

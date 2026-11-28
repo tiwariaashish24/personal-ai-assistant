@@ -3,9 +3,11 @@ package integrations
 import "time"
 
 const (
-	Google    = "google"
-	WhatsApp  = "whatsapp"
-	TwilioSMS = "sms"
+	Google          = "google"
+	WhatsApp        = "whatsapp"
+	TwilioSMS       = "sms"
+	WhatsAppDesktop = "whatsapp-desktop"
+	Outlook         = "outlook"
 )
 
 type Account struct {

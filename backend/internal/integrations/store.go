@@ -272,7 +272,8 @@ func (s *Store) PermissionFor(provider, account, action, resource string) (strin
 		}
 	}
 	switch action {
-	case "read_email", "search_email", "read_calendar":
+	case "read_email", "search_email", "read_calendar",
+		"read_messages", "search_messages", "read_notifications", "open_app":
 		return Allow, nil
 	default:
 		return Confirm, nil
@@ -420,7 +421,9 @@ func validCommunicationAction(action string) bool {
 	case "read_email", "search_email", "send_email", "reply_email", "forward_email",
 		"archive_email", "trash_email", "download_attachment", "read_calendar",
 		"create_event", "update_event", "delete_event", "test_connection",
-		"connect_account", "disconnect_account", "send_message":
+		"connect_account", "disconnect_account", "send_message",
+		"open_app", "read_messages", "search_messages", "reply_message",
+		"send_file", "start_call", "read_notifications":
 		return true
 	default:
 		return false

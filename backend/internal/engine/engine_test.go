@@ -12,6 +12,7 @@ func newTestEngine(t *testing.T) (*Engine, string) {
 	t.Helper()
 	root := t.TempDir()
 	t.Setenv("JARVIS_DB_PATH", filepath.Join(t.TempDir(), "permissions.db"))
+	t.Setenv("JARVIS_DISABLE_DESKTOP_WATCHER", "1")
 	assistant, err := New(root)
 	if err != nil {
 		t.Fatal(err)

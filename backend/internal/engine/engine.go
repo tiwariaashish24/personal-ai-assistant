@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"jarvis/internal/config"
+	"jarvis/internal/desktop"
 	"jarvis/internal/integrations"
 	"jarvis/internal/permissions"
 	"jarvis/internal/reminders"
@@ -46,6 +47,9 @@ const helpText = `Commands:
   cancel task <id>              Cancel a running background task
   remind <duration> <message>   Schedule a reminder, e.g. remind 10m take a break
   system                        Show CPU, memory, and battery information
+  whatsapp <action> ...         Control WhatsApp Desktop (open, status, search, read, send, reply, sendfile, call, notifications)
+  outlook <action> ...          Control Outlook Desktop (open, status, unread, read, search, compose, reply, notifications)
+  notifications                 Show new WhatsApp/Outlook message notifications
   help                          Show this help
   exit                          Quit the assistant
 
@@ -66,16 +70,20 @@ type Result struct {
 }
 
 type Engine struct {
-	root         string
-	launch       func(string, ...string) error
-	openURL      func(string) error
-	ai           *aiAssistant
-	permissions  *permissions.Store
-	integrations *integrations.Manager
-	tasks        *TaskManager
-	reminders    *reminders.Store
-	pendingMu    sync.Mutex
-	pending      map[string]pendingAction
+	root           string
+	launch         func(string, ...string) error
+	openURL        func(string) error
+	ai             *aiAssistant
+	permissions    *permissions.Store
+	integrations   *integrations.Manager
+	tasks          *TaskManager
+	reminders      *reminders.Store
+	pendingMu      sync.Mutex
+	pending        map[string]pendingAction
+	desktop        *desktop.Client
+	desktopStateMu sync.Mutex
+	desktopState   *desktopState
+	desktopDone    chan struct{}
 }
 
 func (e *Engine) ClearConversation() {
@@ -141,8 +149,13 @@ func New(workspace string) (*Engine, error) {
 		integrations: integrationManager,
 		tasks:        NewTaskManager(),
 		reminders:    reminderStore,
+		desktop:      desktop.NewClient(),
+		desktopDone:  make(chan struct{}),
 	}
 	assistant.restoreReminders()
+	if os.Getenv("JARVIS_DISABLE_DESKTOP_WATCHER") == "" {
+		assistant.startDesktopWatcher(assistant.desktopDone)
+	}
 	return assistant, nil
 }
 
@@ -168,6 +181,9 @@ func (e *Engine) CancelConfirmation(input string) {
 }
 
 func (e *Engine) Close() error {
+	if e.desktopDone != nil {
+		close(e.desktopDone)
+	}
 	var closeErrors []error
 	if e.tasks != nil {
 		e.tasks.Close()
@@ -353,6 +369,15 @@ func (e *Engine) executeWithStream(input string, confirmed bool, onDelta func(st
 			return Result{}, errors.New("system monitoring is not permitted")
 		}
 		return Result{Output: systemSummary(platformStats())}, nil
+	case "whatsapp":
+		return e.whatsappCommand(fields, confirmed)
+	case "outlook":
+		return e.outlookCommand(fields, confirmed)
+	case "notifications":
+		if len(fields) != 1 {
+			return Result{}, errors.New("usage: notifications")
+		}
+		return e.notificationsCommand(), nil
 	default:
 		if strings.EqualFold(fields[0], "run") {
 			return Result{}, fmt.Errorf("%w: %s (type help for commands)", ErrUnknownCommand, fields[0])
@@ -420,7 +445,8 @@ func (e *Engine) listIntegrations() (Result, error) {
 		}
 	}
 	output.WriteString("  Gmail and Google Calendar: available after Google OAuth setup and account connection.\n")
-	output.WriteString("  WhatsApp and SMS: outbound text messages only; configure credentials with configure whatsapp or configure sms.")
+	output.WriteString("  WhatsApp and SMS: outbound text messages only; configure credentials with configure whatsapp or configure sms.\n")
+	output.WriteString("  WhatsApp Desktop and Outlook: local UI Automation control on Windows; see configure whatsapp-desktop or configure outlook.")
 	return Result{Output: output.String(), Data: statuses}, nil
 }
 
@@ -486,6 +512,21 @@ func (e *Engine) configureIntegration(provider string) (Result, error) {
 			"3. Restart JARVIS and run test sms.",
 			"Use only recipients who have consented to receive messages; carrier and regional rules apply.",
 			"JARVIS asks for confirmation before every send.",
+		}, "\n")}, nil
+	case integrations.WhatsAppDesktop:
+		return Result{Output: strings.Join([]string{
+			"WhatsApp Desktop automation (no Meta API needed):",
+			"1. Install WhatsApp from the Microsoft Store and link your personal account by scanning the QR code.",
+			"2. Open WhatsApp and confirm you can read and send messages manually.",
+			"3. Restart JARVIS. Commands: whatsapp open|status|search <contact>|read|send <contact> <message>|reply <message>|sendfile <contact> <path>|call [contact] [video]|notifications.",
+			"JARVIS controls the app window through Windows UI Automation and asks for confirmation before sending, replying, sending files, or starting calls.",
+		}, "\n")}, nil
+	case integrations.Outlook:
+		return Result{Output: strings.Join([]string{
+			"Outlook Desktop automation:",
+			"1. Install Microsoft Outlook desktop (classic or new Outlook) and sign in.",
+			"2. Restart JARVIS. Commands: outlook open|status|unread|read|search <query>|compose <to> <subject> <body>|reply <body>|notifications.",
+			"JARVIS controls the app window through Windows UI Automation and asks for confirmation before sending or replying.",
 		}, "\n")}, nil
 	case integrations.Google:
 	default:
@@ -597,8 +638,9 @@ func (e *Engine) manageIntegration(fields []string, confirmed bool) (Result, err
 		action := strings.ToLower(fields[4])
 		resource := strings.TrimSpace(fields[5])
 		decision := strings.ToLower(fields[6])
-		if provider != integrations.Google && provider != integrations.WhatsApp && provider != integrations.TwilioSMS {
-			return Result{}, errors.New("provider must be google, whatsapp, or sms")
+		if provider != integrations.Google && provider != integrations.WhatsApp && provider != integrations.TwilioSMS &&
+			provider != integrations.WhatsAppDesktop && provider != integrations.Outlook {
+			return Result{}, errors.New("provider must be google, whatsapp, sms, whatsapp-desktop, or outlook")
 		}
 		if account == "*" {
 			if err := e.integrations.SetPermission(provider, action, resource, decision); err != nil {
@@ -860,6 +902,8 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 		"archive_gmail", "trash_gmail", "download_gmail_attachment", "list_google_calendar",
 		"create_google_event", "update_google_event", "delete_google_event":
 		return e.runGoogleAITool(input, name, arguments)
+	case "whatsapp_desktop", "outlook_desktop":
+		return e.runDesktopAITool(input, name, arguments)
 	default:
 		return "", fmt.Errorf("unsupported AI tool %q", name)
 	}

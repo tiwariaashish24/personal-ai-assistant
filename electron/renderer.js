@@ -306,6 +306,7 @@ function renderVoiceSettings() {
   document.querySelector("#dnd-enabled").checked = voiceSettings?.doNotDisturb === true;
   document.querySelector("#task-announcements").checked = voiceSettings?.announceTaskCompletions !== false;
   document.querySelector("#reminder-announcements").checked = voiceSettings?.announceReminders !== false;
+  document.querySelector("#message-announcements").checked = voiceSettings?.announceMessages !== false;
   document.querySelector("#quiet-hours-start").value = voiceSettings?.quietHoursStart || "22:00";
   document.querySelector("#quiet-hours-end").value = voiceSettings?.quietHoursEnd || "08:00";
   document.querySelector("#proactive-cooldown").value = String(voiceSettings?.proactiveCooldownMinutes || 30);
@@ -855,12 +856,15 @@ function renderIntegrations(statuses) {
 
     const connectedAccounts = Array.isArray(status.accounts) ? status.accounts : [];
     const isGoogle = status.provider === "google";
+    const isDesktop = status.provider === "whatsapp-desktop" || status.provider === "outlook";
     const summary = document.createElement("p");
     summary.textContent = connectedAccounts.length
       ? `${connectedAccounts.length} account${connectedAccounts.length === 1 ? "" : "s"} connected`
       : status.configured
-        ? isGoogle ? "OAuth configured; no account connected" : "Credentials configured"
-        : isGoogle ? "OAuth client not configured" : "Credentials not configured";
+        ? isGoogle ? "OAuth configured; no account connected"
+          : isDesktop ? "Desktop automation available on Windows" : "Credentials configured"
+        : isGoogle ? "OAuth client not configured"
+          : isDesktop ? "Available on Windows only" : "Credentials not configured";
     card.append(summary);
     if (status.emergencyStopped) {
       const notice = document.createElement("p");
@@ -882,10 +886,12 @@ function renderIntegrations(statuses) {
     if (isGoogle) {
       addIntegrationButton(providerActions, "connect", undefined, status.provider);
       addIntegrationButton(providerActions, status.emergencyStopped ? "emergency-stop-off" : "emergency-stop-on", undefined, status.provider);
-    } else {
+    } else if (!isDesktop) {
       addIntegrationButton(providerActions, "test", undefined, status.provider);
     }
-    addIntegrationButton(providerActions, "configure", undefined, status.provider);
+    if (!isDesktop) {
+      addIntegrationButton(providerActions, "configure", undefined, status.provider);
+    }
     card.append(providerActions);
 
     for (const account of connectedAccounts) {
@@ -1015,6 +1021,46 @@ async function pollBackgroundTasks() {
     backgroundTasks.append(message);
   } finally {
     taskPollPending = false;
+  }
+}
+
+let notificationPollPending = false;
+
+async function pollDesktopNotifications() {
+  if (notificationPollPending || typeof window.jarvis.getNotifications !== "function") {
+    return;
+  }
+  notificationPollPending = true;
+  try {
+    const response = await window.jarvis.getNotifications();
+    const items = Array.isArray(response.data) ? response.data : [];
+    if (!items.length) {
+      return;
+    }
+    const lines = [];
+    for (const item of items) {
+      const who = item.contact || item.title || "someone";
+      const appName = item.app === "whatsapp" ? "WhatsApp" : "Outlook";
+      const body = item.body ? `: ${item.body}` : "";
+      lines.push(`New ${appName} message from ${who}${body}`);
+    }
+    const announcement = lines.join("\n");
+    addMessage("assistant", announcement);
+    const communicationPreferences = voiceSettings || voiceCore.VOICE_PREFERENCE_DEFAULTS;
+    const canSpeak = voiceCore.shouldSpeakProactive(
+      communicationPreferences, "message", new Date(), lastSuggestionAt,
+    );
+    if (canSpeak && !processing && voiceState !== "Speaking" && !activeConversation) {
+      try {
+        await speak(announcement);
+      } catch (error) {
+        setVoiceState("Error", `Message announcement speech failed: ${error.message}`);
+      }
+    }
+  } catch {
+    // Backend may be restarting; notifications are best-effort.
+  } finally {
+    notificationPollPending = false;
   }
 }
 
@@ -1253,6 +1299,7 @@ for (const [selector, key] of [
   ["#dnd-enabled", "doNotDisturb"],
   ["#task-announcements", "announceTaskCompletions"],
   ["#reminder-announcements", "announceReminders"],
+  ["#message-announcements", "announceMessages"],
 ]) {
   document.querySelector(selector).addEventListener("change", (event) => {
     void persistVoiceSetting(key, event.currentTarget.checked).catch(() => {
@@ -1365,6 +1412,10 @@ async function initializeDesktop() {
   taskPollTimer = window.setInterval(() => {
     void pollBackgroundTasks();
   }, 5000);
+  void pollDesktopNotifications();
+  window.setInterval(() => {
+    void pollDesktopNotifications();
+  }, 15000);
 }
 
 if (navigator.mediaDevices?.addEventListener) {
