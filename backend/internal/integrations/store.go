@@ -420,7 +420,7 @@ func validCommunicationAction(action string) bool {
 	case "read_email", "search_email", "send_email", "reply_email", "forward_email",
 		"archive_email", "trash_email", "download_attachment", "read_calendar",
 		"create_event", "update_event", "delete_event", "test_connection",
-		"connect_account", "disconnect_account":
+		"connect_account", "disconnect_account", "send_message":
 		return true
 	default:
 		return false

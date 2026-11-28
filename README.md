@@ -18,14 +18,17 @@ shell command execution.
 - Windows SAPI speech responses with interruption support.
 - Natural-language commands through Ollama by default, or OpenAI/OpenAI-compatible
   APIs when configured.
-- Safe application launching for Chrome, VS Code, and Notepad.
-- Workspace-safe file read, create, append, and recoverable delete operations.
+- Safe application launching for Chrome, Edge, Brave, Firefox, Opera, Vivaldi,
+  VS Code, and Notepad.
+- User-requested HTTP(S) webpage navigation in the default or a selected supported browser.
+- Workspace-safe file and folder listing/creation, read, append, and recoverable delete operations.
 - Recoverable trash and restoration for deleted workspace files.
 - Read-only permission rules for approved folders.
 - Background tasks, reminders, cancellable work, and in-memory task history.
 - Google OAuth integrations for Gmail and Google Calendar, including search,
   read, send/reply/forward/archive/trash, attachment downloads, event listing,
   and event management.
+- Confirmation-gated outbound WhatsApp Cloud API and Twilio SMS text messages.
 - Persistent integration policies, per-recipient email rules, activity audit
   entries, and communication emergency stop.
 - SQLite storage for permissions, accounts, and audit metadata.
@@ -151,7 +154,8 @@ Conversation history is held in memory for the process lifetime and can be
 cleared from the desktop app.
 
 AI actions are restricted to supported application launches, workspace-safe file
-operations, system information, Google integrations, and portfolio scaffolding.
+operations, system information, connected communication integrations, and
+portfolio scaffolding.
 AI cannot run arbitrary shell commands or delete files.
 
 ## Google integrations
@@ -189,12 +193,32 @@ messages or calendar events, downloading attachments, trashing mail, and
 deleting events require confirmation unless an explicit persistent policy
 allows them.
 
+## WhatsApp and SMS
+
+Copy the messaging keys from `.env.example` into the root `.env` file. Configure
+Meta's WhatsApp Cloud API with `JARVIS_WHATSAPP_ACCESS_TOKEN`,
+`JARVIS_WHATSAPP_PHONE_NUMBER_ID`, and the supported Graph API version. Configure
+Twilio with `JARVIS_TWILIO_ACCOUNT_SID`, `JARVIS_TWILIO_AUTH_TOKEN`, and an
+SMS-capable `JARVIS_TWILIO_FROM_NUMBER`. Keep credentials local; do not paste
+them into chat or commit them.
+
+Restart JARVIS, run `configure whatsapp` or `configure sms`, then verify with
+`test whatsapp` or `test sms`. Ask JARVIS to send a message using an E.164
+recipient number (for example `+14155552671`). It always shows the exact
+recipient and message for confirmation before sending, even if a saved
+permission allows that recipient. Only message people who have opted in.
+
+This first messaging slice supports outbound text only. Inbound message reading,
+media, and WhatsApp template messages need additional webhook/provider setup
+and are not included yet. `integration emergency-stop on` blocks all connected
+communication APIs.
+
 ## Backend commands
 
 The interactive assistant supports commands including:
 
 - `help`
-- `open`, `create`, `read`, `append`, `delete`
+- `open`, `browse`, `list`, `mkdir`, `create`, `read`, `append`, `delete`
 - `system`
 - `permissions`, `permission`
 - `trash`, `restore <id>`
@@ -209,6 +233,11 @@ Some supported Hindi commands include:
 - `फाइल बनाओ <नाम> <टेक्स्ट>`
 - `फाइल पढ़ो <नाम>`
 
+Use `browse https://example.com` to open a link in the default browser, or
+`browse edge https://example.com` to select Chrome, Edge, Brave, Firefox, Opera,
+or Vivaldi. This opens a webpage only; page reading, clicking, and typing are
+not yet supported.
+
 Writes remain inside the selected workspace. Reading outside the workspace
 requires explicit read-only folder approval. File deletion always requires
 confirmation and moves files to recoverable workspace trash.
@@ -219,11 +248,11 @@ confirmation and moves files to recoverable workspace trash.
 - Application launching is limited to an allowlist.
 - File writes stay inside the selected workspace.
 - External folders can only receive read-only permission.
-- File deletion and sensitive Google operations require confirmation.
+- File deletion and all WhatsApp/SMS sends require confirmation.
 - Unknown email recipients require confirmation.
 - Persistent per-recipient email permissions can allow trusted contacts.
-- OAuth tokens are stored in the OS credential vault, not SQLite.
-- Google communication can be blocked with the integration emergency stop.
+- Google OAuth tokens are stored in the OS credential vault, not SQLite.
+- All configured communication APIs can be blocked with the integration emergency stop.
 - Attachment downloads are limited to 25 MiB and remain workspace-bound.
 
 ## Testing

@@ -112,6 +112,89 @@ func TestCreateBytesPreservesBinaryFileContents(t *testing.T) {
 	}
 }
 
+func TestListFilesIsWorkspaceBoundAndHidesManagedTrash(t *testing.T) {
+	assistant, root := newTestEngine(t)
+	if err := os.Mkdir(filepath.Join(root, "docs"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "notes.txt"), []byte("private contents"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, trashDirectory), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := assistant.Execute("list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{"docs", "notes.txt"} {
+		if !strings.Contains(result.Output, expected) {
+			t.Fatalf("listing omitted %q: %s", expected, result.Output)
+		}
+	}
+	for _, unexpected := range []string{"private contents", trashDirectory} {
+		if strings.Contains(result.Output, unexpected) {
+			t.Fatalf("listing exposed %q: %s", unexpected, result.Output)
+		}
+	}
+
+	result, err = assistant.Execute(`list "docs"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(result.Output, "Contents of docs:") || !strings.Contains(result.Output, "(empty)") {
+		t.Fatalf("unexpected empty-directory listing: %s", result.Output)
+	}
+	if _, err := assistant.Execute("list .."); err == nil {
+		t.Fatal("expected listing outside the workspace to be rejected")
+	}
+
+	output, err := assistant.runAITool("list files", "list_files", []byte(`{"directory":"."}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output, "notes.txt") || strings.Contains(output, "private contents") {
+		t.Fatalf("AI listing returned unexpected content: %s", output)
+	}
+}
+
+func TestCreateDirectoryIsWorkspaceBound(t *testing.T) {
+	assistant, root := newTestEngine(t)
+	if err := os.Mkdir(filepath.Join(root, "parent"), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := assistant.Execute(`mkdir "parent/new folder"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Output != "Created folder parent/new folder." {
+		t.Fatalf("unexpected result: %s", result.Output)
+	}
+	info, err := os.Stat(filepath.Join(root, "parent", "new folder"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.IsDir() {
+		t.Fatal("created path is not a directory")
+	}
+	if _, err := assistant.Execute("mkdir ../outside"); err == nil {
+		t.Fatal("expected directory creation outside the workspace to be rejected")
+	}
+	if _, err := assistant.Execute(`mkdir "parent/new folder"`); err == nil {
+		t.Fatal("expected existing directory creation to fail")
+	}
+
+	output, err := assistant.runAITool("create a folder", "create_directory", []byte(`{"directory":"parent/ai-folder"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output, "Created folder") {
+		t.Fatalf("unexpected AI tool result: %s", output)
+	}
+}
+
 func TestReadNeedsApprovedFolderAndCanBeRevoked(t *testing.T) {
 	assistant, _ := newTestEngine(t)
 	folder := t.TempDir()
@@ -212,11 +295,63 @@ func TestCommandsAndAppAllowlist(t *testing.T) {
 	if launched != "vscode" {
 		t.Fatalf("launched %q, want vscode", launched)
 	}
+	if _, err := assistant.Execute("open edge"); err != nil {
+		t.Fatal(err)
+	}
+	if launched != "edge" {
+		t.Fatalf("launched %q, want edge", launched)
+	}
 	if _, err := assistant.Execute("open powershell"); err == nil {
 		t.Fatal("expected unsupported app to be rejected")
 	}
 	if _, err := assistant.Execute("run whoami"); !errors.Is(err, ErrUnknownCommand) {
 		t.Fatalf("expected unknown command error, got %v", err)
+	}
+}
+
+func TestBrowseOpensOnlyHTTPAndHTTPSURLs(t *testing.T) {
+	assistant, _ := newTestEngine(t)
+	opened := ""
+	assistant.openURL = func(value string) error {
+		opened = value
+		return nil
+	}
+	assistant.launch = func(name string, args ...string) error {
+		if name == "edge" && len(args) == 1 {
+			opened = args[0]
+			return nil
+		}
+		return errors.New("unexpected browser launch")
+	}
+
+	if _, err := assistant.Execute(`browse "https://example.com/path?q=jarvis"`); err != nil {
+		t.Fatal(err)
+	}
+	if opened != "https://example.com/path?q=jarvis" {
+		t.Fatalf("opened %q", opened)
+	}
+	if _, err := assistant.Execute(`browse edge "https://example.net"`); err != nil {
+		t.Fatal(err)
+	}
+	if opened != "https://example.net" {
+		t.Fatalf("selected browser opened %q", opened)
+	}
+	if _, err := assistant.Execute("browse javascript:alert(1)"); err == nil {
+		t.Fatal("expected non-web URL scheme to be rejected")
+	}
+	if _, err := assistant.Execute("browse https://"); err == nil {
+		t.Fatal("expected URL without a host to be rejected")
+	}
+
+	output, err := assistant.runAITool("open the example site", "open_website", []byte(`{"url":"https://example.org","browser":"edge"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opened != "https://example.org" || !strings.Contains(output, "in edge") {
+		t.Fatalf("unexpected AI browser result: %q, %q", output, opened)
+	}
+	if _, err := assistant.runAITool("open website", "open_website", []byte(`{"url":"file:///C:/Windows/win.ini"}`)); err == nil {
+		t.Fatal("expected AI tool to reject file URLs")
 	}
 	if _, err := assistant.Execute(`read "unfinished`); err == nil {
 		t.Fatal("expected unclosed quote error")

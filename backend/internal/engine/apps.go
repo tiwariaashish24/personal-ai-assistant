@@ -20,6 +20,46 @@ func startApplication(name string, args ...string) error {
 		} else {
 			candidates = []string{"google-chrome", "chromium", "chrome"}
 		}
+	case "edge":
+		if runtime.GOOS == "windows" {
+			candidates = []string{"msedge.exe",
+				filepath.Join(os.Getenv("ProgramFiles(x86)"), "Microsoft", "Edge", "Application", "msedge.exe"),
+				filepath.Join(os.Getenv("ProgramFiles"), "Microsoft", "Edge", "Application", "msedge.exe")}
+		} else {
+			candidates = []string{"microsoft-edge", "microsoft-edge-stable"}
+		}
+	case "brave":
+		if runtime.GOOS == "windows" {
+			candidates = []string{"brave.exe",
+				filepath.Join(os.Getenv("LOCALAPPDATA"), "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+				filepath.Join(os.Getenv("ProgramFiles"), "BraveSoftware", "Brave-Browser", "Application", "brave.exe")}
+		} else {
+			candidates = []string{"brave-browser", "brave"}
+		}
+	case "firefox":
+		if runtime.GOOS == "windows" {
+			candidates = []string{"firefox.exe",
+				filepath.Join(os.Getenv("ProgramFiles"), "Mozilla Firefox", "firefox.exe"),
+				filepath.Join(os.Getenv("ProgramFiles(x86)"), "Mozilla Firefox", "firefox.exe")}
+		} else {
+			candidates = []string{"firefox"}
+		}
+	case "opera":
+		if runtime.GOOS == "windows" {
+			candidates = []string{"opera.exe",
+				filepath.Join(os.Getenv("LOCALAPPDATA"), "Programs", "Opera", "launcher.exe"),
+				filepath.Join(os.Getenv("ProgramFiles"), "Opera", "launcher.exe")}
+		} else {
+			candidates = []string{"opera"}
+		}
+	case "vivaldi":
+		if runtime.GOOS == "windows" {
+			candidates = []string{"vivaldi.exe",
+				filepath.Join(os.Getenv("LOCALAPPDATA"), "Vivaldi", "Application", "vivaldi.exe"),
+				filepath.Join(os.Getenv("ProgramFiles"), "Vivaldi", "Application", "vivaldi.exe")}
+		} else {
+			candidates = []string{"vivaldi"}
+		}
 	case "vscode":
 		if runtime.GOOS == "windows" {
 			candidates = append(candidates, "Code.exe",
@@ -49,6 +89,15 @@ func startApplication(name string, args ...string) error {
 		return cmd.Process.Release()
 	}
 	return fmt.Errorf("%s was not found; install it or add it to PATH", name)
+}
+
+func isSupportedBrowser(name string) bool {
+	switch name {
+	case "chrome", "edge", "brave", "firefox", "opera", "vivaldi":
+		return true
+	default:
+		return false
+	}
 }
 
 func openURL(value string) error {

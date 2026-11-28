@@ -25,8 +25,14 @@ type Config struct {
 	// OpenAIKey is the API key used only by the OpenAI provider.
 	OpenAIKey string
 	// GoogleClientID and GoogleClientSecret configure the local Google OAuth app.
-	GoogleClientID     string
-	GoogleClientSecret string
+	GoogleClientID        string
+	GoogleClientSecret    string
+	WhatsAppAccessToken   string
+	WhatsAppPhoneNumberID string
+	WhatsAppAPIVersion    string
+	TwilioAccountSID      string
+	TwilioAuthToken       string
+	TwilioFromNumber      string
 }
 
 func Load() *Config {
@@ -34,16 +40,22 @@ func Load() *Config {
 	loadDotEnv("../.env")
 
 	cfg := &Config{
-		Addr:               envOr("JARVIS_API_ADDR", "127.0.0.1:8080"),
-		DBPath:             envOr("JARVIS_DB_PATH", defaultDBPath()),
-		NodeServiceURL:     envOr("JARVIS_NODE_URL", "http://127.0.0.1:8787"),
-		EnableVoice:        envOr("JARVIS_VOICE", "true") != "false",
-		AIProvider:         envOr("JARVIS_AI_PROVIDER", "ollama"),
-		AIBaseURL:          os.Getenv("JARVIS_AI_BASE_URL"),
-		AIModel:            os.Getenv("JARVIS_AI_MODEL"),
-		OpenAIKey:          os.Getenv("OPENAI_API_KEY"),
-		GoogleClientID:     os.Getenv("JARVIS_GOOGLE_CLIENT_ID"),
-		GoogleClientSecret: os.Getenv("JARVIS_GOOGLE_CLIENT_SECRET"),
+		Addr:                  envOr("JARVIS_API_ADDR", "127.0.0.1:8080"),
+		DBPath:                envOr("JARVIS_DB_PATH", defaultDBPath()),
+		NodeServiceURL:        envOr("JARVIS_NODE_URL", "http://127.0.0.1:8787"),
+		EnableVoice:           envOr("JARVIS_VOICE", "true") != "false",
+		AIProvider:            envOr("JARVIS_AI_PROVIDER", "ollama"),
+		AIBaseURL:             os.Getenv("JARVIS_AI_BASE_URL"),
+		AIModel:               os.Getenv("JARVIS_AI_MODEL"),
+		OpenAIKey:             os.Getenv("OPENAI_API_KEY"),
+		GoogleClientID:        os.Getenv("JARVIS_GOOGLE_CLIENT_ID"),
+		GoogleClientSecret:    os.Getenv("JARVIS_GOOGLE_CLIENT_SECRET"),
+		WhatsAppAccessToken:   os.Getenv("JARVIS_WHATSAPP_ACCESS_TOKEN"),
+		WhatsAppPhoneNumberID: os.Getenv("JARVIS_WHATSAPP_PHONE_NUMBER_ID"),
+		WhatsAppAPIVersion:    envOr("JARVIS_WHATSAPP_API_VERSION", "v22.0"),
+		TwilioAccountSID:      os.Getenv("JARVIS_TWILIO_ACCOUNT_SID"),
+		TwilioAuthToken:       os.Getenv("JARVIS_TWILIO_AUTH_TOKEN"),
+		TwilioFromNumber:      os.Getenv("JARVIS_TWILIO_FROM_NUMBER"),
 	}
 	return cfg
 }

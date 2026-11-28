@@ -823,10 +823,11 @@ async function handleTranscript(transcript) {
   return true;
 }
 
-function addIntegrationButton(container, action, account) {
+function addIntegrationButton(container, action, account, provider = "google") {
   const button = document.createElement("button");
   button.type = "button";
   button.dataset.integrationAction = action;
+  button.dataset.integrationProvider = provider;
   if (account) {
     button.dataset.account = account;
   }
@@ -853,12 +854,13 @@ function renderIntegrations(statuses) {
     card.append(title);
 
     const connectedAccounts = Array.isArray(status.accounts) ? status.accounts : [];
+    const isGoogle = status.provider === "google";
     const summary = document.createElement("p");
     summary.textContent = connectedAccounts.length
       ? `${connectedAccounts.length} account${connectedAccounts.length === 1 ? "" : "s"} connected`
       : status.configured
-        ? "OAuth configured; no account connected"
-        : "OAuth client not configured";
+        ? isGoogle ? "OAuth configured; no account connected" : "Credentials configured"
+        : isGoogle ? "OAuth client not configured" : "Credentials not configured";
     card.append(summary);
     if (status.emergencyStopped) {
       const notice = document.createElement("p");
@@ -877,11 +879,13 @@ function renderIntegrations(statuses) {
 
     const providerActions = document.createElement("div");
     providerActions.className = "integration-actions";
-    if (status.provider === "google") {
-      addIntegrationButton(providerActions, "connect");
-      addIntegrationButton(providerActions, status.emergencyStopped ? "emergency-stop-off" : "emergency-stop-on");
+    if (isGoogle) {
+      addIntegrationButton(providerActions, "connect", undefined, status.provider);
+      addIntegrationButton(providerActions, status.emergencyStopped ? "emergency-stop-off" : "emergency-stop-on", undefined, status.provider);
+    } else {
+      addIntegrationButton(providerActions, "test", undefined, status.provider);
     }
-    addIntegrationButton(providerActions, "configure");
+    addIntegrationButton(providerActions, "configure", undefined, status.provider);
     card.append(providerActions);
 
     for (const account of connectedAccounts) {
@@ -890,8 +894,8 @@ function renderIntegrations(statuses) {
       card.append(accountRow);
       const accountActions = document.createElement("div");
       accountActions.className = "integration-actions";
-      addIntegrationButton(accountActions, "test", account.email);
-      addIntegrationButton(accountActions, "disconnect", account.email);
+      addIntegrationButton(accountActions, "test", account.email, status.provider);
+      addIntegrationButton(accountActions, "disconnect", account.email, status.provider);
       card.append(accountActions);
     }
     integrationsList.append(card);
@@ -1014,20 +1018,37 @@ async function pollBackgroundTasks() {
   }
 }
 
-async function runIntegrationAction(action, account) {
+async function runIntegrationAction(action, account, provider) {
+  if (!["google", "whatsapp", "sms"].includes(provider)) {
+    return;
+  }
   let command;
   if (action === "connect") {
-    command = "connect google";
+    if (provider !== "google") {
+      return;
+    }
+    command = `connect ${provider}`;
   } else if (action === "emergency-stop-on") {
+    if (provider !== "google") {
+      return;
+    }
     command = "integration emergency-stop on";
   } else if (action === "emergency-stop-off") {
+    if (provider !== "google") {
+      return;
+    }
     command = "integration emergency-stop off";
   } else if (action === "configure") {
-    command = "configure google";
-  } else if (action === "test" && account) {
-    command = `test google "${account}"`;
+    command = `configure ${provider}`;
+  } else if (action === "test" && provider === "google" && account) {
+    command = `test ${provider} "${account}"`;
+  } else if (action === "test" && (provider === "whatsapp" || provider === "sms")) {
+    command = `test ${provider}`;
   } else if (action === "disconnect" && account) {
-    command = `disconnect google "${account}"`;
+    if (provider !== "google") {
+      return;
+    }
+    command = `disconnect ${provider} "${account}"`;
   } else {
     return;
   }
@@ -1263,7 +1284,11 @@ document.querySelector("#refresh-integrations").addEventListener("click", () => 
 integrationsList.addEventListener("click", (event) => {
   const button = event.target.closest("[data-integration-action]");
   if (button) {
-    void runIntegrationAction(button.dataset.integrationAction, button.dataset.account);
+    void runIntegrationAction(
+      button.dataset.integrationAction,
+      button.dataset.account,
+      button.dataset.integrationProvider,
+    );
   }
 });
 backgroundTasks.addEventListener("click", (event) => {

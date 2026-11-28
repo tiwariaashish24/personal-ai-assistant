@@ -11,7 +11,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -60,15 +59,29 @@ type GoogleOAuthConfig struct {
 }
 
 type Manager struct {
-	store  *Store
-	vault  CredentialVault
-	google GoogleOAuthConfig
+	store     *Store
+	vault     CredentialVault
+	google    GoogleOAuthConfig
+	messaging MessagingConfig
 }
 
-func NewManager(store *Store, vault CredentialVault, google GoogleOAuthConfig) (*Manager, error) {
+func NewManager(store *Store, vault CredentialVault, google GoogleOAuthConfig, messagingConfigs ...MessagingConfig) (*Manager, error) {
 	if store == nil || vault == nil {
 		return nil, errors.New("integration store and credential vault are required")
 	}
+	if len(messagingConfigs) > 1 {
+		return nil, errors.New("only one messaging configuration may be supplied")
+	}
+	var messaging MessagingConfig
+	if len(messagingConfigs) == 1 {
+		messaging = messagingConfigs[0]
+	}
+	messaging.WhatsApp.AccessToken = strings.TrimSpace(messaging.WhatsApp.AccessToken)
+	messaging.WhatsApp.PhoneNumberID = strings.TrimSpace(messaging.WhatsApp.PhoneNumberID)
+	messaging.WhatsApp.APIVersion = strings.TrimSpace(messaging.WhatsApp.APIVersion)
+	messaging.Twilio.AccountSID = strings.TrimSpace(messaging.Twilio.AccountSID)
+	messaging.Twilio.AuthToken = strings.TrimSpace(messaging.Twilio.AuthToken)
+	messaging.Twilio.FromNumber = strings.TrimSpace(messaging.Twilio.FromNumber)
 	if google.AuthURL == "" {
 		google.AuthURL = "https://accounts.google.com/o/oauth2/v2/auth"
 	}
@@ -84,36 +97,39 @@ func NewManager(store *Store, vault CredentialVault, google GoogleOAuthConfig) (
 	if google.CalendarAPIBase == "" {
 		google.CalendarAPIBase = "https://www.googleapis.com/calendar/v3"
 	}
+	if messaging.WhatsApp.APIBase == "" {
+		messaging.WhatsApp.APIBase = "https://graph.facebook.com"
+	}
+	if messaging.WhatsApp.APIVersion == "" {
+		messaging.WhatsApp.APIVersion = "v22.0"
+	}
+	if messaging.Twilio.APIBase == "" {
+		messaging.Twilio.APIBase = "https://api.twilio.com"
+	}
 	for _, endpoint := range []string{
 		google.AuthURL, google.TokenURL, google.ProfileURL, google.GmailAPIBase, google.CalendarAPIBase,
+		messaging.WhatsApp.APIBase, messaging.Twilio.APIBase,
 	} {
-		parsed, err := url.ParseRequestURI(endpoint)
-		if err != nil || parsed.Host == "" || parsed.User != nil {
-			return nil, fmt.Errorf("integration endpoint must be an absolute URL: %q", endpoint)
-		}
-		if parsed.Scheme == "https" {
-			continue
-		}
-		ip := net.ParseIP(parsed.Hostname())
-		if parsed.Scheme != "http" || parsed.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback()) {
-			return nil, fmt.Errorf("integration endpoint must use HTTPS or loopback HTTP: %q", endpoint)
+		if err := validateIntegrationEndpoint(endpoint); err != nil {
+			return nil, err
 		}
 	}
 	return &Manager{
-		store:  store,
-		vault:  vault,
-		google: google,
+		store:     store,
+		vault:     vault,
+		google:    google,
+		messaging: messaging,
 	}, nil
 }
 
-func NewSystemManager(databasePath, clientID, clientSecret string) (*Manager, error) {
+func NewSystemManager(databasePath, clientID, clientSecret string, messaging MessagingConfig) (*Manager, error) {
 	store, err := OpenStore(databasePath)
 	if err != nil {
 		return nil, err
 	}
 	manager, err := NewManager(store, systemVault{}, GoogleOAuthConfig{
 		ClientID: clientID, ClientSecret: clientSecret,
-	})
+	}, messaging)
 	if err != nil {
 		_ = store.Close()
 		return nil, err
@@ -154,6 +170,18 @@ func (m *Manager) Status() ([]ProviderStatus, error) {
 			"Gmail: search, read, send, reply, forward, archive, trash, attachment download",
 			"Google Calendar: list, create, update, and delete events",
 		},
+	}, {
+		Provider:         WhatsApp,
+		Name:             "WhatsApp Cloud API",
+		Configured:       m.WhatsAppConfigured(),
+		EmergencyStopped: emergencyStopped,
+		Capabilities:     []string{"WhatsApp: send text messages"},
+	}, {
+		Provider:         TwilioSMS,
+		Name:             "Twilio SMS",
+		Configured:       m.TwilioConfigured(),
+		EmergencyStopped: emergencyStopped,
+		Capabilities:     []string{"SMS: send text messages"},
 	}}, nil
 }
 
