@@ -687,8 +687,31 @@ func (e *Engine) integrationActivity(limit int) (Result, error) {
 }
 
 func (e *Engine) managePermission(fields []string) (Result, error) {
+	if len(fields) == 2 && strings.EqualFold(fields[1], "grant-all") {
+		for _, action := range []string{
+			"open_app", "device_control", "system_access", "manage_apps",
+			"file_operations", "terminal_command", "admin_elevation", "system_monitor",
+		} {
+			if err := e.permissions.Set(action, "*", permissions.Allow); err != nil {
+				return Result{}, err
+			}
+		}
+		return Result{Output: "Granted persistent desktop, application, file, terminal, device, and admin permissions."}, nil
+	}
+	if len(fields) == 2 && strings.EqualFold(fields[1], "status") {
+		return e.listPermissions()
+	}
+	if len(fields) == 5 && strings.EqualFold(fields[1], "set") {
+		action := strings.ToLower(fields[2])
+		resource := fields[3]
+		decision := strings.ToLower(fields[4])
+		if err := e.permissions.Set(action, resource, decision); err != nil {
+			return Result{}, err
+		}
+		return Result{Output: fmt.Sprintf("Saved permission %s (%s) = %s.", action, resource, decision)}, nil
+	}
 	if len(fields) != 4 || !strings.EqualFold(fields[1], "read") {
-		return Result{}, errors.New("usage: permission read <add|remove> <folder>")
+		return Result{}, errors.New("usage: permission read <add|remove> <folder> | permission grant-all | permission set <action> <resource|*> <allow|confirm|deny>")
 	}
 	folder, err := filepath.Abs(fields[3])
 	if err != nil {
@@ -821,6 +844,135 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 			value = *args.Value
 		}
 		return runDeviceControl(*args.Action, value)
+	case "inspect_desktop":
+		var args struct {
+			Kind   *string `json:"kind"`
+			Filter *string `json:"filter"`
+		}
+		if err := decodeToolArguments(arguments, &args); err != nil {
+			return "", err
+		}
+		if args.Kind == nil {
+			return "", errors.New("kind is required")
+		}
+		allowed, err := e.permissionAllowed("system_access", "*")
+		if err != nil {
+			return "", err
+		}
+		if !allowed {
+			return "System access is not permitted.", nil
+		}
+		filter := ""
+		if args.Filter != nil {
+			filter = *args.Filter
+		}
+		return inspectDesktop(*args.Kind, filter)
+	case "manage_applications":
+		var args struct {
+			Action  *string `json:"action"`
+			AppName *string `json:"app_name"`
+		}
+		if err := decodeToolArguments(arguments, &args); err != nil {
+			return "", err
+		}
+		if args.Action == nil {
+			return "", errors.New("action is required")
+		}
+		allowed, err := e.permissionAllowed("manage_apps", "*")
+		if err != nil {
+			return "", err
+		}
+		if !allowed {
+			return "Application management is not permitted.", nil
+		}
+		appName := ""
+		if args.AppName != nil {
+			appName = *args.AppName
+		}
+		return manageApplication(*args.Action, appName)
+	case "manage_files_advanced":
+		var args struct {
+			Action      *string `json:"action"`
+			Source      *string `json:"source"`
+			Destination *string `json:"destination"`
+			Pattern     *string `json:"pattern"`
+		}
+		if err := decodeToolArguments(arguments, &args); err != nil {
+			return "", err
+		}
+		if args.Action == nil {
+			return "", errors.New("action is required")
+		}
+		allowed, err := e.permissionAllowed("file_operations", "*")
+		if err != nil {
+			return "", err
+		}
+		if !allowed {
+			return "File operations are not permitted.", nil
+		}
+		src, dst, pat := "", "", ""
+		if args.Source != nil {
+			src = *args.Source
+		}
+		if args.Destination != nil {
+			dst = *args.Destination
+		}
+		if args.Pattern != nil {
+			pat = *args.Pattern
+		}
+		return e.runAdvancedFileOp(*args.Action, src, dst, pat)
+	case "run_terminal_command":
+		var args struct {
+			Command  *string `json:"command"`
+			Elevated *bool   `json:"elevated"`
+		}
+		if err := decodeToolArguments(arguments, &args); err != nil {
+			return "", err
+		}
+		if args.Command == nil {
+			return "", errors.New("command is required")
+		}
+		elevated := args.Elevated != nil && *args.Elevated
+		permAction := "terminal_command"
+		if elevated {
+			permAction = "admin_elevation"
+		}
+		allowed, err := e.permissionAllowed(permAction, "*")
+		if err != nil {
+			return "", err
+		}
+		if !allowed {
+			return fmt.Sprintf("%s is not permitted.", permAction), nil
+		}
+		return e.runTerminalCommand(*args.Command, elevated)
+	case "manage_permissions":
+		var args struct {
+			Action   *string `json:"action"`
+			Category *string `json:"category"`
+			Decision *string `json:"decision"`
+		}
+		if err := decodeToolArguments(arguments, &args); err != nil {
+			return "", err
+		}
+		if args.Action == nil {
+			return "", errors.New("action is required")
+		}
+		switch strings.ToLower(strings.TrimSpace(*args.Action)) {
+		case "list":
+			res, err := e.listPermissions()
+			return res.Output, err
+		case "grant_all":
+			res, err := e.managePermission([]string{"permission", "grant-all"})
+			return res.Output, err
+		case "set":
+			if args.Category == nil || args.Decision == nil {
+				return "", errors.New("category and decision are required")
+			}
+			res, err := e.managePermission([]string{"permission", "set", *args.Category, "*", *args.Decision})
+			return res.Output, err
+		default:
+			return "", fmt.Errorf("unsupported manage_permissions action %q", *args.Action)
+		}
 	case "send_whatsapp", "send_sms":
 		return e.runMessagingAITool(input, name, arguments)
 	case "create_file":
