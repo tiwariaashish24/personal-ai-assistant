@@ -582,7 +582,9 @@ async function startCapture() {
       mutedOutput.gain.value = 0;
       segmenter = new voiceCore.VoiceActivitySegmenter({
         sampleRate: context.sampleRate,
-        silenceMs: 400,
+        threshold: 0.018, // ignore quiet room/fan noise while catching normal speech
+        silenceMs: 950,   // allow natural pauses in 10+ word prompts without splitting
+        minimumMs: 220,   // ignore very short pops / clicks
         maximumMs: 30000,
       });
       bargeInDetector = new voiceCore.VoiceOnsetDetector({
@@ -632,6 +634,7 @@ async function startCapture() {
           }
           // Do not accumulate JARVIS's own speaker output into the VAD segmenter.
           segmenter.reset();
+          document.body.classList.remove("is-user-speaking");
           updatePipelineDiagnostic("vad", "paused while JARVIS is speaking");
           return;
         }
@@ -639,10 +642,12 @@ async function startCapture() {
         bargeInRequested = false;
         if (Date.now() < postSpeechCooldownUntil) {
           segmenter.reset();
+          document.body.classList.remove("is-user-speaking");
           return;
         }
         const segmentWasActive = segmenter.active;
         const utterance = segmenter.push(input);
+        document.body.classList.toggle("is-user-speaking", Boolean(segmenter.active));
         if (!segmentWasActive && (segmenter.active || utterance) && voiceState === "Speaking") {
           segmentCapturedWhileSpeaking = true;
         }

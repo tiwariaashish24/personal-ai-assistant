@@ -779,6 +779,7 @@ function createWindow() {
     minHeight: 600,
     show: false,
     backgroundColor: "#080d19",
+    autoHideMenuBar: true,
     title: "JARVIS",
     webPreferences: {
       contextIsolation: true,
@@ -832,7 +833,7 @@ if (singleInstanceLock) {
       } catch {}
     }
     voiceRuntime = new VoiceRuntime({
-      voiceDirectory,
+      voiceDirectory: resolvedVoiceDirectory,
       keepModelLoaded: true,
       onState: (state) => {
         const nextState = state === "Speaking"
