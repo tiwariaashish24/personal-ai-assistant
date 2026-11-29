@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https: http://127.0.0.1:7485; img-src 'self' data:" />
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https: http://127.0.0.1:7485; img-src 'self' data: blob:" />
     <title>JARVIS Voice Assistant</title>
     <link rel="stylesheet" href="styles.css" />
     <script src="vendor/glowdots/index.global.js" defer></script>
@@ -15,12 +15,11 @@
     <script src="renderer.js" defer></script>
   </head>
   <body>
-    <div id="fx-background" aria-hidden="true"></div>
-    <main class="app-shell">
+    <main class="app-shell hud-shell">
       <header class="topbar">
         <div class="brand" aria-label="JARVIS">
           <span class="brand-mark" aria-hidden="true">J</span>
-          <span>JARVIS <small>PERSONAL ASSISTANT</small></span>
+          <span>JARVIS <small>VOICE INTELLIGENCE</small></span>
         </div>
         <div class="topbar-actions">
           <label class="language-picker">
@@ -38,14 +37,13 @@
         </div>
       </header>
 
-      <section class="assistant-panel" aria-labelledby="assistant-title">
+      <section class="assistant-panel hud-center" aria-labelledby="assistant-title">
         <div class="orb-wrap" aria-hidden="true">
           <div id="fx-orb"></div>
         </div>
         <p id="status" class="status" role="status"
           aria-live="polite">Offline</p>
-        <p id="voice-detail" class="voice-detail">Install the offline voice
-          runtime to begin.</p>
+        <p id="voice-detail" class="voice-detail">Starting voice runtime…</p>
         <h1 id="assistant-title">At your service.</h1>
         <p class="subtitle">Say <strong>“Hey Jarvis”</strong> once, then speak
           naturally.</p>
@@ -59,151 +57,160 @@
           <button id="mute-button" class="mute-button" type="button">Mute
             microphone</button>
         </div>
-        <label class="microphone-picker" for="microphone-device">
-          <span>Input device</span>
-          <select id="microphone-device">
-            <option value>System default</option>
-          </select>
-        </label>
-        <div class="input-level">
-          <label for="input-level-meter">Input level</label>
-          <meter id="input-level-meter" min="0" max="1" value="0"></meter>
-          <output id="input-level-label">-inf dBFS</output>
+      </section>
+
+      <!-- Hidden by default; opened on demand from the minimal footer -->
+      <section id="hud-drawer" class="hud-drawer" hidden aria-label="Assistant panels">
+        <div class="hud-drawer-header">
+          <div class="hud-drawer-tabs" role="tablist">
+            <button type="button" class="hud-tab is-active" data-drawer-tab="console">Console</button>
+            <button type="button" class="hud-tab" data-drawer-tab="settings">Settings</button>
+            <button type="button" class="hud-tab" data-drawer-tab="apps">Apps &amp; Tasks</button>
+            <button type="button" class="hud-tab" data-drawer-tab="diagnostics">Diagnostics</button>
+          </div>
+          <button id="hud-drawer-close" class="clear-button" type="button">Close</button>
         </div>
-        <p id="microphone-privacy" class="hint">Microphone starts only after
-          local voice setup and permission.</p>
-      </section>
 
-      <section class="pipeline-panel" aria-labelledby="pipeline-title">
-        <h2 id="pipeline-title">Voice pipeline status</h2>
-        <pre id="voice-pipeline-status" aria-live="polite"></pre>
-        <details>
-          <summary>Latest raw Whisper transcript (temporary)</summary>
-          <output id="raw-transcript">No transcript received yet.</output>
-        </details>
-      </section>
+        <div class="hud-tab-pane is-active" data-drawer-pane="console">
+          <section class="command-panel inner-panel" aria-label="Command input">
+            <form id="command-form">
+              <label class="sr-only" for="command-input">Type a command</label>
+              <input
+                id="command-input"
+                type="text"
+                autocomplete="off"
+                placeholder="Ask JARVIS anything or type a command…" />
+              <button type="submit">Send</button>
+            </form>
+            <p class="examples">
+              <button type="button" data-command="system">System status</button>
+              <span>·</span>
+              <button type="button" data-command="permissions">Permissions</button>
+              <span>·</span>
+              <button type="button" data-command="permission grant-all">Grant all access</button>
+              <span>·</span>
+              <button type="button" data-command="help">Help</button>
+            </p>
+          </section>
 
-      <details class="settings-panel">
-        <summary>Voice and communication settings</summary>
-        <div class="settings-grid">
-          <label for="whisper-model">Whisper model</label>
-          <select id="whisper-model">
-            <option value="base">Whisper Base</option>
-            <option value="small">Whisper Small</option>
-          </select>
-          <label class="settings-toggle" for="proactive-enabled">
-            <input id="proactive-enabled" type="checkbox" checked />
-            Context-aware suggestions
-          </label>
-          <label class="settings-toggle" for="dnd-enabled">
-            <input id="dnd-enabled" type="checkbox" />
-            Do not disturb
-          </label>
-          <label class="settings-toggle" for="task-announcements">
-            <input id="task-announcements" type="checkbox" checked />
-            Speak task completions
-          </label>
-          <label class="settings-toggle" for="reminder-announcements">
-            <input id="reminder-announcements" type="checkbox" checked />
-            Speak reminders
-          </label>
-          <label class="settings-toggle" for="message-announcements">
-            <input id="message-announcements" type="checkbox" checked />
-            Speak new WhatsApp and Outlook messages
-          </label>
-          <label for="quiet-hours-start">Quiet hours start</label>
-          <input id="quiet-hours-start" type="time" value="22:00" />
-          <label for="quiet-hours-end">Quiet hours end</label>
-          <input id="quiet-hours-end" type="time" value="08:00" />
-          <label for="proactive-cooldown">Suggestion cooldown (minutes)</label>
-          <input id="proactive-cooldown" type="number" min="1" max="1440"
-            value="30" />
+          <section class="conversation-panel inner-panel" aria-labelledby="conversation-title">
+            <div class="section-heading">
+              <h2 id="conversation-title">Conversation</h2>
+              <button id="clear-button" class="clear-button"
+                type="button">Clear</button>
+            </div>
+            <div id="conversation" class="conversation" aria-live="polite">
+              <p class="empty-state">Your recent commands and JARVIS responses will
+                appear here.</p>
+            </div>
+          </section>
         </div>
-        <p class="hint">Quiet hours and do-not-disturb keep task and reminder
-          updates visible but silent.</p>
-      </details>
 
-      <details class="settings-panel diagnostics-panel">
-        <summary>Performance diagnostics</summary>
-        <button id="diagnostics-button" class="workspace-button"
-          type="button">Measure now</button>
-        <pre id="diagnostics-output"
-          class="diagnostics-output">Diagnostics run only when requested.</pre>
-        <pre id="latency-output"
-          class="diagnostics-output">Voice latency: not measured</pre>
-      </details>
-
-      <section class="command-panel" aria-label="Command input">
-        <form id="command-form">
-          <label class="sr-only" for="command-input">Type a command</label>
-          <input
-            id="command-input"
-            type="text"
-            autocomplete="off"
-            placeholder="Type a command…" />
-          <button type="submit">Send</button>
-        </form>
-        <p class="examples">
-          Try: <button type="button" data-command="open notepad">open
-            notepad</button>
-          <span>·</span>
-          <button type="button" data-command="system">system status</button>
-          <span>·</span>
-          <button type="button" data-command="permissions">permissions</button>
-          <span>·</span>
-          <button type="button" data-command="remind 10m take a break">remind me
-            in 10 minutes</button>
-          <span>·</span>
-          <button type="button" data-command="help">help</button>
-        </p>
-      </section>
-
-      <section class="tasks-panel" aria-labelledby="tasks-title">
-        <div class="section-heading">
-          <div>
-            <h2 id="tasks-title">Background tasks</h2>
-            <p class="integrations-intro">Reminders and longer-running work
-              continue while the dashboard is hidden.</p>
+        <div class="hud-tab-pane" data-drawer-pane="settings" hidden>
+          <div class="settings-panel inner-panel">
+            <div class="audio-settings-row">
+              <label class="microphone-picker" for="microphone-device">
+                <span>Input device</span>
+                <select id="microphone-device">
+                  <option value>System default</option>
+                </select>
+              </label>
+              <div class="input-level">
+                <label for="input-level-meter">Input level</label>
+                <meter id="input-level-meter" min="0" max="1" value="0"></meter>
+              </div>
+            </div>
+            <div class="settings-grid">
+              <label for="whisper-model">Whisper model</label>
+              <select id="whisper-model">
+                <option value="base">Whisper Base</option>
+                <option value="small">Whisper Small</option>
+              </select>
+              <label class="settings-toggle" for="proactive-enabled">
+                <input id="proactive-enabled" type="checkbox" checked />
+                Context-aware suggestions
+              </label>
+              <label class="settings-toggle" for="dnd-enabled">
+                <input id="dnd-enabled" type="checkbox" />
+                Do not disturb
+              </label>
+              <label class="settings-toggle" for="task-announcements">
+                <input id="task-announcements" type="checkbox" checked />
+                Speak task completions
+              </label>
+              <label class="settings-toggle" for="reminder-announcements">
+                <input id="reminder-announcements" type="checkbox" checked />
+                Speak reminders
+              </label>
+              <label class="settings-toggle" for="message-announcements">
+                <input id="message-announcements" type="checkbox" checked />
+                Speak new WhatsApp and Outlook messages
+              </label>
+              <label for="quiet-hours-start">Quiet hours start</label>
+              <input id="quiet-hours-start" type="time" value="22:00" />
+              <label for="quiet-hours-end">Quiet hours end</label>
+              <input id="quiet-hours-end" type="time" value="08:00" />
+              <label for="proactive-cooldown">Suggestion cooldown (minutes)</label>
+              <input id="proactive-cooldown" type="number" min="1" max="1440"
+                value="30" />
+            </div>
+            <p id="microphone-privacy" class="hint">Microphone runs locally; quiet hours keep updates visible but silent.</p>
           </div>
         </div>
-        <div id="background-tasks" class="background-tasks" aria-live="polite">
-          <p class="empty-state">No background tasks yet.</p>
-        </div>
-      </section>
 
-      <section class="integrations-panel" aria-labelledby="integrations-title">
-        <div class="section-heading">
-          <div>
-            <h2 id="integrations-title">Connected applications</h2>
-            <p class="integrations-intro">Connect services using their official
-              authorization flow. Credentials stay in the OS credential
-              vault.</p>
+        <div class="hud-tab-pane" data-drawer-pane="apps" hidden>
+          <section class="tasks-panel inner-panel" aria-labelledby="tasks-title">
+            <div class="section-heading">
+              <h2 id="tasks-title">Background tasks</h2>
+            </div>
+            <div id="background-tasks" class="background-tasks" aria-live="polite">
+              <p class="empty-state">No background tasks yet.</p>
+            </div>
+          </section>
+          <section class="integrations-panel inner-panel" aria-labelledby="integrations-title">
+            <div class="section-heading">
+              <h2 id="integrations-title">Connected applications</h2>
+              <button id="refresh-integrations" class="clear-button"
+                type="button">Refresh</button>
+            </div>
+            <div id="integrations-list" class="integrations-list"
+              aria-live="polite">
+              <p class="empty-state">Loading connection status…</p>
+            </div>
+          </section>
+        </div>
+
+        <div class="hud-tab-pane" data-drawer-pane="diagnostics" hidden>
+          <div class="diagnostics-panel inner-panel">
+            <pre id="voice-pipeline-status" aria-live="polite"></pre>
+            <div class="diagnostics-actions">
+              <button id="diagnostics-button" class="workspace-button"
+                type="button">Measure latency</button>
+            </div>
+            <pre id="diagnostics-output"
+              class="diagnostics-output">Diagnostics run only when requested.</pre>
+            <pre id="latency-output"
+              class="diagnostics-output">Voice latency: not measured</pre>
+            <details class="raw-transcript-box">
+              <summary>Latest raw transcript</summary>
+              <output id="raw-transcript">No transcript received yet.</output>
+            </details>
           </div>
-          <button id="refresh-integrations" class="clear-button"
-            type="button">Refresh</button>
-        </div>
-        <div id="integrations-list" class="integrations-list"
-          aria-live="polite">
-          <p class="empty-state">Loading connection status…</p>
         </div>
       </section>
 
-      <section class="conversation-panel" aria-labelledby="conversation-title">
-        <div class="section-heading">
-          <h2 id="conversation-title">Conversation</h2>
-          <button id="clear-button" class="clear-button"
-            type="button">Clear</button>
+      <footer class="hud-footer">
+        <div class="hud-footer-meta">
+          <span class="hud-meta-item">Workspace: <span id="workspace-path">Loading…</span></span>
+          <span class="hud-meta-sep">·</span>
+          <span class="hud-meta-item"><span id="microphone-indicator">Mic: Standby</span> (<output id="input-level-label">-inf dBFS</output>)</span>
         </div>
-        <div id="conversation" class="conversation" aria-live="polite">
-          <p class="empty-state">Your recent commands and JARVIS responses will
-            appear here.</p>
-        </div>
-      </section>
-
-      <footer>
-        <span class="privacy-indicator"><i></i> <span
-            id="microphone-indicator">Microphone is off</span></span>
-        <span id="workspace-path" class="workspace-path"></span>
+        <nav class="hud-footer-links" aria-label="Secondary views">
+          <button type="button" class="hud-footer-link" data-open-drawer="console">Console</button>
+          <button type="button" class="hud-footer-link" data-open-drawer="settings">Settings</button>
+          <button type="button" class="hud-footer-link" data-open-drawer="apps">Apps</button>
+          <button type="button" class="hud-footer-link" data-open-drawer="diagnostics">Diagnostics</button>
+        </nav>
       </footer>
     </main>
   </body>
