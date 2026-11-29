@@ -237,8 +237,11 @@ func (e *Engine) executeWithStream(input string, confirmed bool, onDelta func(st
 			return e.respondToAIStream(originalInput, onDelta)
 		}
 		app := strings.ToLower(fields[1])
-		if !isSupportedBrowser(app) && app != "vscode" && app != "notepad" {
-			return Result{}, errors.New("app must be a supported browser, vscode, or notepad")
+		if !isSupportedApp(app) {
+			if url, ok := webAppURL(app); ok {
+				return e.browse(url)
+			}
+			return Result{}, errors.New("app must be a supported browser, vscode, notepad, or calculator")
 		}
 		allowed, err := e.permissionAllowed("open_app", "*")
 		if err != nil {
@@ -756,8 +759,12 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 			return "", errors.New("app is required")
 		}
 		app := strings.ToLower(strings.TrimSpace(*args.App))
-		if !isSupportedBrowser(app) && app != "vscode" && app != "notepad" {
-			return "", errors.New("app must be a supported browser, vscode, or notepad")
+		if !isSupportedApp(app) {
+			if url, ok := webAppURL(app); ok {
+				result, err := e.browseInBrowser("", url)
+				return result.Output, err
+			}
+			return fmt.Sprintf("Cannot open %q directly. Supported desktop apps are chrome, edge, brave, firefox, opera, vivaldi, vscode, notepad, and calculator. For websites, use open_website with an https:// URL.", app), nil
 		}
 		var launchArgs []string
 		if args.Directory != nil {
@@ -791,6 +798,29 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 		}
 		result, err := e.browseInBrowser(browser, *args.URL)
 		return result.Output, err
+	case "device_control":
+		var args struct {
+			Action *string `json:"action"`
+			Value  *string `json:"value"`
+		}
+		if err := decodeToolArguments(arguments, &args); err != nil {
+			return "", err
+		}
+		if args.Action == nil {
+			return "", errors.New("action is required")
+		}
+		allowed, err := e.permissionAllowed("device_control", "*")
+		if err != nil {
+			return "", err
+		}
+		if !allowed {
+			return "Device control is not permitted.", nil
+		}
+		value := ""
+		if args.Value != nil {
+			value = *args.Value
+		}
+		return runDeviceControl(*args.Action, value)
 	case "send_whatsapp", "send_sms":
 		return e.runMessagingAITool(input, name, arguments)
 	case "create_file":

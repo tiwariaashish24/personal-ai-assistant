@@ -6,10 +6,10 @@ function agentDebugLog(location, message, data, hypothesisId) {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Debug-Session-Id": "d05751" },
     body: JSON.stringify(payload),
-  }).catch(() => {});
+  }).catch(() => { });
   try {
     window.jarvis.debugAgentLog(payload);
-  } catch {}
+  } catch { }
 }
 // #endregion
 const microphoneButton = document.querySelector("#microphone-button");
@@ -64,6 +64,8 @@ let activeCommandStartedAt = 0;
 // Two-way conversation: track when JARVIS finishes speaking so we can
 // immediately open listening again without requiring another wake phrase.
 let isSpeaking = false;
+let awaitingBackend = false;
+let postSpeechCooldownUntil = 0;
 const latencyMetrics = {
   transcriptionMs: null,
   firstAiTokenMs: null,
@@ -231,11 +233,13 @@ async function speak(text) {
     throw error;
   } finally {
     isSpeaking = false;
-    spokenEchoWindowUntil = Date.now() + 2500;
-    // After JARVIS finishes speaking, if we're in an active conversation and
-    // not still processing, switch back to Listening so the user can speak
-    // naturally without saying "Hey Jarvis" again.
-    if (listening && activeConversation && !processing) {
+    postSpeechCooldownUntil = Date.now() + 700;
+    spokenEchoWindowUntil = Date.now() + 2000;  // 2 s echo suppression after JARVIS speaks
+    // After JARVIS finishes speaking, if no more sentences are queued and we're
+    // in an active conversation, switch back to Listening immediately so the
+    // user can speak naturally without saying "Hey Jarvis" again.
+    const moreQueued = Boolean(activeSpeechQueue && activeSpeechQueue.queue.length > 0 && !activeSpeechQueue.cancelled);
+    if (listening && activeConversation && !moreQueued && !awaitingBackend) {
       setVoiceState("Listening");
       refreshConversationSession();
     }
@@ -246,6 +250,7 @@ async function interruptCurrentSpeech() {
   updatePipelineDiagnostic("speech", "cancelled by voice interruption");
   currentSpokenText = "";
   spokenEchoWindowUntil = 0;
+  postSpeechCooldownUntil = 0;
   isSpeaking = false;
   if (activeSpeechQueue) {
     await activeSpeechQueue.cancel();
@@ -566,11 +571,15 @@ async function startCapture() {
       mutedOutput.gain.value = 0;
       segmenter = new voiceCore.VoiceActivitySegmenter({
         sampleRate: context.sampleRate,
-        maximumMs: 30000,
+        threshold: 0.018, // ignore quiet room/fan noise while catching normal speech
+        silenceMs: 320,   // snappy end-of-speech detection
+        minimumMs: 220,   // ignore very short pops / clicks
+        maximumMs: 20000, // cap at 20 s to avoid huge Whisper payloads
       });
       bargeInDetector = new voiceCore.VoiceOnsetDetector({
         sampleRate: context.sampleRate,
-        minimumMs: 180,
+        threshold: 0.035, // avoid self-barge-in from speaker playback
+        minimumMs: 160,
       });
       let resolveFirstFrame;
       const firstAudioFrame = new Promise((resolve) => {
@@ -605,16 +614,23 @@ async function startCapture() {
           inputLevelUpdatedAt = Date.now();
           updateInputLevel(input);
         }
-        if (voiceState === "Speaking") {
+        if (isSpeaking || voiceState === "Speaking") {
           if (!bargeInRequested && bargeInDetector.push(input)) {
             bargeInRequested = true;
             void interruptCurrentSpeech().catch((error) => {
               reportVoiceError("speech", new Error(`Could not interrupt speech: ${error.message}`));
             });
           }
-        } else {
-          bargeInDetector.reset();
-          bargeInRequested = false;
+          // Do not accumulate JARVIS's own speaker output into the VAD segmenter.
+          segmenter.reset();
+          updatePipelineDiagnostic("vad", "paused while JARVIS is speaking");
+          return;
+        }
+        bargeInDetector.reset();
+        bargeInRequested = false;
+        if (Date.now() < postSpeechCooldownUntil) {
+          segmenter.reset();
+          return;
         }
         const utterance = segmenter.push(input);
         if (segmenter.active) {
@@ -630,11 +646,18 @@ async function startCapture() {
           updatePipelineDiagnostic("lastUtterance", `${durationSeconds.toFixed(2)} seconds`);
           const speechLike = voiceCore.isSpeechLikeAudio(utterance, context.sampleRate);
           // #region agent log
-          agentDebugLog("renderer.js:vad", "utterance segmented", { durationSeconds, speechLike, voiceState, activeConversation, processing }, "D");
+          agentDebugLog("renderer.js:vad", "utterance segmented", { durationSeconds, speechLike, voiceState, activeConversation, processing, awaitingBackend }, "D");
           // #endregion
           if (speechLike) {
-            updatePipelineDiagnostic("vad", "utterance accepted; sending to Whisper");
-            queueTranscription(utterance, context.sampleRate);
+            // Only hold utterances while waiting for the backend/AI to start
+            // responding; once speaking starts or backend finishes, accept
+            // follow-ups and barge-ins immediately.
+            if (awaitingBackend && !isSpeaking && voiceState !== "Speaking") {
+              updatePipelineDiagnostic("vad", "utterance held — JARVIS is thinking");
+            } else {
+              updatePipelineDiagnostic("vad", "utterance accepted; sending to Whisper");
+              queueTranscription(utterance, context.sampleRate);
+            }
           } else {
             updatePipelineDiagnostic("vad", "utterance rejected by speech-quality filter");
           }
@@ -790,10 +813,13 @@ function queueTranscription(samples, sampleRate) {
         return;
       }
       const now = Date.now();
+      // Extend dedup window to 10 s — Whisper can take 2–3 s, so two
+      // back-to-back segments of the same phrase land well within 10 s.
       if (voiceCore.isDuplicateTranscript(
         transcript,
         lastAcceptedTranscript,
         now - lastAcceptedTranscriptAt,
+        10000,
       )) {
         updatePipelineDiagnostic("transcription", "duplicate transcript suppressed");
         return;
@@ -869,6 +895,19 @@ async function handleTranscript(transcript) {
     await speak(languagePicker.value === "hi-IN" ? "जी, बताइए।" : "Yes, I'm listening.");
     return true;
   }
+  // ── REPEAT-COMMAND GUARD ─────────────────────────────────────────────────
+  // If JARVIS is already thinking / speaking about a previous voice command,
+  // drop duplicate transcripts of the same phrase rather than queuing them
+  // again. The user can speak a *different* phrase to interrupt or barge in.
+  if (processing) {
+    const normalizedNew = voiceCore.normalizeSpeechText(command);
+    const normalizedLast = voiceCore.normalizeSpeechText(lastAcceptedTranscript);
+    if (normalizedNew && normalizedNew === normalizedLast) {
+      updatePipelineDiagnostic("wakeWord", "command dropped — already processing identical request");
+      return false;
+    }
+  }
+  // ────────────────────────────────────────────────────────────────────────
   void enqueueCommand(command, true, preservedTranscript).catch((error) => {
     setVoiceState("Error", `Could not queue the spoken command: ${error.message}`);
   });
@@ -1016,7 +1055,7 @@ async function pollBackgroundTasks() {
       const createdDuringSession = Date.parse(task.createdAt) >= rendererStartedAt;
       const changedSinceObserved = taskBaselineLoaded && previousStatus && previousStatus !== task.status;
       if (task.status === "completed" && task.output && !announcedTaskIds.has(task.id) &&
-          (changedSinceObserved || (!previousStatus && createdDuringSession))) {
+        (changedSinceObserved || (!previousStatus && createdDuringSession))) {
         announcedTaskIds.add(task.id);
         addMessage("assistant", task.output);
         const notificationKind = task.description?.toLowerCase().startsWith("reminder:")
@@ -1041,7 +1080,7 @@ async function pollBackgroundTasks() {
           voiceCore.shouldSpeakProactive(communicationPreferences, "suggestion", new Date(), lastSuggestionAt);
         if (canSuggest) {
           lastSuggestionAt = Date.now();
-          void persistVoiceSetting("lastSuggestionAt", lastSuggestionAt).catch(() => {});
+          void persistVoiceSetting("lastSuggestionAt", lastSuggestionAt).catch(() => { });
           addMessage("assistant", suggestion);
           try {
             await speak(suggestion);
@@ -1050,8 +1089,8 @@ async function pollBackgroundTasks() {
           }
         }
       } else if ((task.status === "failed" || task.status === "timed_out") &&
-          !announcedTaskIds.has(task.id) &&
-          (changedSinceObserved || (!previousStatus && createdDuringSession))) {
+        !announcedTaskIds.has(task.id) &&
+        (changedSinceObserved || (!previousStatus && createdDuringSession))) {
         announcedTaskIds.add(task.id);
         addMessage("assistant", `${task.description}: ${task.error}`);
       }
@@ -1177,6 +1216,7 @@ async function executeCommand(command, spoken = true, originalTranscript = comma
   }) : undefined;
   activeSpeechQueue = speechQueue;
   processing = true;
+  awaitingBackend = true;
   discardAssistantStream();
   document.body.classList.remove("is-awake");
   addMessage("user", originalTranscript || trimmed);
@@ -1185,6 +1225,7 @@ async function executeCommand(command, spoken = true, originalTranscript = comma
     updatePipelineDiagnostic("backend", `${spoken ? "spoken" : "typed"} command sent to Go backend`);
     updatePipelineDiagnostic("ai", "dispatched to Go backend; awaiting response");
     const result = await window.jarvis.executeCommand(trimmed, true);
+    awaitingBackend = false;
     updatePipelineDiagnostic("backend", "Go backend responded successfully");
     updatePipelineDiagnostic(
       "ai",
@@ -1201,6 +1242,7 @@ async function executeCommand(command, spoken = true, originalTranscript = comma
       await speechQueue?.finish();
     }
   } catch (error) {
+    awaitingBackend = false;
     const interrupted = speechQueue?.cancelled === true;
     updatePipelineDiagnostic("ai", interrupted ? "cancelled by user" : "request failed; see backend error");
     if (!pipelineDiagnostics.backend.includes("responded successfully")) {
@@ -1220,6 +1262,7 @@ async function executeCommand(command, spoken = true, originalTranscript = comma
       }
     }
   } finally {
+    awaitingBackend = false;
     processing = false;
     if (activeSpeechQueue === speechQueue) {
       activeSpeechQueue = undefined;
@@ -1348,7 +1391,7 @@ microphonePicker.addEventListener("change", () => {
     } else if (listening) {
       await stopCapture();
     }
-  }).catch(() => {});
+  }).catch(() => { });
 });
 whisperModelPicker.addEventListener("change", () => {
   void persistVoiceSetting("whisperModel", whisperModelPicker.value).then((updated) => {

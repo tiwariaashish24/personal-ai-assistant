@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 )
 
 func startApplication(name string, args ...string) error {
@@ -73,6 +74,66 @@ func startApplication(name string, args ...string) error {
 		} else {
 			return errors.New("notepad is only available on Windows")
 		}
+	case "calculator":
+		if runtime.GOOS == "windows" {
+			candidates = []string{"calc.exe"}
+		} else {
+			candidates = []string{"gnome-calculator", "kcalc", "xcalc"}
+		}
+	case "explorer":
+		if runtime.GOOS == "windows" {
+			candidates = []string{"explorer.exe"}
+		} else {
+			candidates = []string{"xdg-open"}
+		}
+	case "paint":
+		if runtime.GOOS == "windows" {
+			candidates = []string{"mspaint.exe"}
+		} else {
+			return errors.New("paint is only available on Windows")
+		}
+	case "taskmanager":
+		if runtime.GOOS == "windows" {
+			candidates = []string{"taskmgr.exe"}
+		} else {
+			return errors.New("task manager is only available on Windows")
+		}
+	case "snippingtool":
+		if runtime.GOOS == "windows" {
+			candidates = []string{"SnippingTool.exe", "snippingtool.exe"}
+		} else {
+			return errors.New("snipping tool is only available on Windows")
+		}
+	case "settings":
+		return openURL("ms-settings:")
+	case "clock":
+		return openURL("ms-clock:")
+	case "camera":
+		return openURL("microsoft.windows.camera:")
+	case "store":
+		return openURL("ms-windows-store:")
+	case "spotify":
+		if runtime.GOOS == "windows" {
+			candidates = []string{"Spotify.exe",
+				filepath.Join(os.Getenv("APPDATA"), "Spotify", "Spotify.exe")}
+		} else {
+			candidates = []string{"spotify"}
+		}
+	case "discord":
+		if runtime.GOOS == "windows" {
+			candidates = []string{"Discord.exe",
+				filepath.Join(os.Getenv("LOCALAPPDATA"), "Discord", "Update.exe")}
+		} else {
+			candidates = []string{"discord"}
+		}
+	case "vlc":
+		if runtime.GOOS == "windows" {
+			candidates = []string{"vlc.exe",
+				filepath.Join(os.Getenv("ProgramFiles"), "VideoLAN", "VLC", "vlc.exe"),
+				filepath.Join(os.Getenv("ProgramFiles(x86)"), "VideoLAN", "VLC", "vlc.exe")}
+		} else {
+			candidates = []string{"vlc"}
+		}
 	default:
 		return errors.New("application is not allowed")
 	}
@@ -98,6 +159,56 @@ func isSupportedBrowser(name string) bool {
 	default:
 		return false
 	}
+}
+
+// isSupportedApp returns true for every app name the backend can open.
+func isSupportedApp(name string) bool {
+	if isSupportedBrowser(name) {
+		return true
+	}
+	switch name {
+	case "vscode", "notepad", "calculator", "explorer", "paint", "taskmanager",
+		"snippingtool", "settings", "clock", "camera", "store", "spotify", "discord", "vlc":
+		return true
+	default:
+		return false
+	}
+}
+
+// webAppURL maps common web-service names to their canonical URL so JARVIS can
+// open them in the browser when the user asks to "open youtube", etc.
+func webAppURL(name string) (string, bool) {
+	urls := map[string]string{
+		"youtube":     "https://www.youtube.com",
+		"spotify":     "https://open.spotify.com",
+		"gmail":       "https://mail.google.com",
+		"google":      "https://www.google.com",
+		"maps":        "https://maps.google.com",
+		"whatsapp":    "https://web.whatsapp.com",
+		"twitter":     "https://twitter.com",
+		"x":           "https://x.com",
+		"instagram":   "https://www.instagram.com",
+		"facebook":    "https://www.facebook.com",
+		"github":      "https://github.com",
+		"netflix":     "https://www.netflix.com",
+		"amazon":      "https://www.amazon.com",
+		"reddit":      "https://www.reddit.com",
+		"linkedin":    "https://www.linkedin.com",
+		"chatgpt":     "https://chat.openai.com",
+		"wikipedia":   "https://www.wikipedia.org",
+		"drive":       "https://drive.google.com",
+		"docs":        "https://docs.google.com",
+		"sheets":      "https://sheets.google.com",
+		"calendar":    "https://calendar.google.com",
+		"meet":        "https://meet.google.com",
+		"zoom":        "https://zoom.us",
+		"discord":     "https://discord.com/app",
+		"slack":       "https://app.slack.com",
+		"notion":      "https://www.notion.so",
+		"stackoverflow": "https://stackoverflow.com",
+	}
+	url, ok := urls[strings.ToLower(strings.TrimSpace(name))]
+	return url, ok
 }
 
 func openURL(value string) error {

@@ -51,7 +51,10 @@
     if (!text || text.length > 1000 || words.length === 0 || words.length > 100) {
       return false;
     }
-    if (/^(?:thanks?\s+for\s+watching|please\s+subscribe|subtitles?\s+by)\b/iu.test(text)) {
+    if (/^(?:thanks?\s+for\s+watching|please\s+subscribe|subtitles?\s+by|you|thank\s+you|thanks|bye|goodbye|hmm+|uh+|um+|ah+|oh+)\.?$/iu.test(text)) {
+      return false;
+    }
+    if (words.length === 1 && words[0].length <= 2 && !/^\d+$/u.test(words[0]) && !/^(?:hi|no|ok|go)$/iu.test(words[0])) {
       return false;
     }
     for (let size = 1; size <= Math.min(4, Math.floor(words.length / 3)); size += 1) {
@@ -260,7 +263,7 @@
       onError = () => {},
       maxSentences = 12,
       maxQueuedCharacters = 2400,
-      maxSentenceCharacters = 320,
+      maxSentenceCharacters = 120,  // speak first chunk sooner during streaming
     } = {}) {
       if (typeof speak !== "function") {
         throw new TypeError("a speech function is required");
@@ -729,6 +732,7 @@
     normalizeCommand,
     normalizeVoicePreferences,
     normalizeSpeechText,
+    sanitizeTranscript,
     resolveConversationCommand,
     resemblesEcho,
     resampleTo16k,

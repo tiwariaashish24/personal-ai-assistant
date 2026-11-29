@@ -44,10 +44,10 @@ func (e *Engine) runMessagingAITool(input, name string, arguments json.RawMessag
 		return "", fmt.Errorf("%s message cannot exceed %d characters", providerName, maxLength)
 	}
 	if name == "send_whatsapp" && !e.integrations.WhatsAppConfigured() {
-		return "", errors.New("WhatsApp Cloud API is not configured; run configure whatsapp")
+		return "WhatsApp Cloud API is not configured yet. Let the user know they can configure it from Connections.", nil
 	}
 	if name == "send_sms" && !e.integrations.TwilioConfigured() {
-		return "", errors.New("Twilio SMS is not configured; run configure sms")
+		return "Twilio SMS is not configured yet. Let the user know they can configure it from Connections.", nil
 	}
 
 	prompt := fmt.Sprintf("Send this %s message to %s?\n\n%s", providerName, recipient, body)
