@@ -431,20 +431,48 @@
   }
 
   function extractWakeCommand(value) {
-    const text = String(value || "").normalize("NFKC");
-    // Require a greeting prefix so ordinary mentions of the name don't trigger.
-    // Whisper mishearings like "hey service" or "hey jervis" still activate.
-    const pattern = /(?:^|[\s,.;:!?।-])(?:(?:hey|hi|okay|ok|hay)\s*(?:jarvis|jervis|jarbis|jarvas|jarves|jarvish|jaarvish|service|sarvis|charvis|travis|jarviss|jarviz)|hejaarvish|hejarvis|hajarvis|heads\s+are\s+wish|he\s+is\s+our\s+wish|हे\s*जार्विस|है\s*जार्विस|\.\s*जार्विस)(?=$|[\s,.;:!?।-])/iu;
+    const text = String(value || "").normalize("NFKC").trim();
+    const pattern = /^(?:(?:(?:hey|hi|okay|ok|hay|here'?s|here\s+is|he'?s|he\s+is|हे|है)[\s,.:;!?।-]*)?(?:jarvis|jervis|jarvice|javis|jarves|jarbis|jarvas|jarvish|jaarvish|jarwis|jarviss|jarviz|zavis|service|sarvis|charvis|travis|जार्विस)|hejaarvish|hejarvis|hajarvis|heads\s+are\s+wish|he\s+is\s+our\s+wish|(?:hey|here'?s|here\s+is)[\s,]+(?:our|are|a)\s+wis)(?=$|[\s,.;:!?।-])/iu;
     const match = pattern.exec(text);
-    if (!match) {
+    const wakeEnd = match ? match.index + match[0].length : fuzzyWakeEnd(text);
+    if (wakeEnd < 0) {
       return { activated: false, command: "" };
     }
     return {
       activated: true,
-      command: (text.slice(0, match.index) + text.slice(match.index + match[0].length))
+      command: text.slice(wakeEnd)
         .replace(/^[\s,.:;!?।-]+/, "")
+        .replace(/[.।]+$/u, "")
         .trim(),
     };
+  }
+
+  function editDistance(a, b) {
+    let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
+    for (let i = 1; i <= a.length; i += 1) {
+      const current = [i];
+      for (let j = 1; j <= b.length; j += 1) {
+        current[j] = Math.min(
+          previous[j] + 1,
+          current[j - 1] + 1,
+          previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1),
+        );
+      }
+      previous = current;
+    }
+    return previous[b.length];
+  }
+
+  function fuzzyWakeEnd(text) {
+    const wordPattern = /[\p{L}']+/gu;
+    let word;
+    for (let index = 0; index < 2 && (word = wordPattern.exec(text)); index += 1) {
+      const letters = word[0].toLocaleLowerCase().replace(/'/g, "");
+      if (letters.length >= 4 && letters.length <= 8 && editDistance(letters, "jarvis") <= 2) {
+        return word.index + word[0].length;
+      }
+    }
+    return -1;
   }
 
   function resolveConversationCommand(value, conversationActive) {
