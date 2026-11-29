@@ -70,6 +70,7 @@ func Open(path string) (*Store, error) {
 func (s *Store) Initialize(workspace string) error {
 	defaults := []Entry{
 		{Action: "open_app", Resource: "*", Decision: Allow},
+		{Action: "device_control", Resource: "*", Decision: Allow},
 		{Action: "read_file", Resource: workspace, Decision: Allow},
 		{Action: "create_file", Resource: workspace, Decision: Allow},
 		{Action: "append_file", Resource: workspace, Decision: Allow},

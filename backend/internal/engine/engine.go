@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -13,13 +14,17 @@ import (
 	"time"
 
 	"jarvis/internal/config"
+	"jarvis/internal/desktop"
 	"jarvis/internal/integrations"
 	"jarvis/internal/permissions"
 	"jarvis/internal/reminders"
 )
 
 const helpText = `Commands:
-  open <chrome|vscode|notepad>  Open an installed application
+  open <browser|vscode|notepad>  Open an installed, supported application
+  browse [browser] <http(s)-url> Open a webpage in a browser
+  list [directory]              List files and folders in the workspace
+  mkdir <directory>             Create a folder in the workspace
   create <file> <text>          Create a new file
   read <file>                   Read a file
   append <file> <text>          Append text to a file
@@ -32,8 +37,8 @@ const helpText = `Commands:
   integrations                 Show connected communication accounts
   connect google               Connect Gmail and Google Calendar
   disconnect google <email>    Revoke a connected Google account
-  configure google             Show Google Cloud OAuth setup
-  test google <email>          Test a Google account connection
+  configure <google|whatsapp|sms> Show provider setup instructions
+  test <google|whatsapp|sms>    Test a configured provider
   integration permissions     Show saved communication policies
   integration permission <provider> <account|*> <action> <recipient|*> <allow|confirm|deny>
   integration activity [limit] Show recent communication activity
@@ -42,6 +47,9 @@ const helpText = `Commands:
   cancel task <id>              Cancel a running background task
   remind <duration> <message>   Schedule a reminder, e.g. remind 10m take a break
   system                        Show CPU, memory, and battery information
+  whatsapp <action> ...         Control WhatsApp Desktop (open, status, search, read, send, reply, sendfile, call, notifications)
+  outlook <action> ...          Control Outlook Desktop (open, status, unread, read, search, compose, reply, notifications)
+  notifications                 Show new WhatsApp/Outlook message notifications
   help                          Show this help
   exit                          Quit the assistant
 
@@ -62,16 +70,20 @@ type Result struct {
 }
 
 type Engine struct {
-	root         string
-	launch       func(string, ...string) error
-	openURL      func(string) error
-	ai           *aiAssistant
-	permissions  *permissions.Store
-	integrations *integrations.Manager
-	tasks        *TaskManager
-	reminders    *reminders.Store
-	pendingMu    sync.Mutex
-	pending      map[string]pendingAction
+	root           string
+	launch         func(string, ...string) error
+	openURL        func(string) error
+	ai             *aiAssistant
+	permissions    *permissions.Store
+	integrations   *integrations.Manager
+	tasks          *TaskManager
+	reminders      *reminders.Store
+	pendingMu      sync.Mutex
+	pending        map[string]pendingAction
+	desktop        *desktop.Client
+	desktopStateMu sync.Mutex
+	desktopState   *desktopState
+	desktopDone    chan struct{}
 }
 
 func (e *Engine) ClearConversation() {
@@ -106,7 +118,18 @@ func New(workspace string) (*Engine, error) {
 		_ = permissionStore.Close()
 		return nil, fmt.Errorf("initialize permissions: %w", err)
 	}
-	integrationManager, err := integrations.NewSystemManager(cfg.DBPath, cfg.GoogleClientID, cfg.GoogleClientSecret)
+	integrationManager, err := integrations.NewSystemManager(cfg.DBPath, cfg.GoogleClientID, cfg.GoogleClientSecret, integrations.MessagingConfig{
+		WhatsApp: integrations.WhatsAppConfig{
+			AccessToken:   cfg.WhatsAppAccessToken,
+			PhoneNumberID: cfg.WhatsAppPhoneNumberID,
+			APIVersion:    cfg.WhatsAppAPIVersion,
+		},
+		Twilio: integrations.TwilioConfig{
+			AccountSID: cfg.TwilioAccountSID,
+			AuthToken:  cfg.TwilioAuthToken,
+			FromNumber: cfg.TwilioFromNumber,
+		},
+	})
 	if err != nil {
 		_ = permissionStore.Close()
 		return nil, fmt.Errorf("initialize communication integrations: %w", err)
@@ -126,8 +149,13 @@ func New(workspace string) (*Engine, error) {
 		integrations: integrationManager,
 		tasks:        NewTaskManager(),
 		reminders:    reminderStore,
+		desktop:      desktop.NewClient(),
+		desktopDone:  make(chan struct{}),
 	}
 	assistant.restoreReminders()
+	if os.Getenv("JARVIS_DISABLE_DESKTOP_WATCHER") == "" {
+		assistant.startDesktopWatcher(assistant.desktopDone)
+	}
 	return assistant, nil
 }
 
@@ -153,6 +181,9 @@ func (e *Engine) CancelConfirmation(input string) {
 }
 
 func (e *Engine) Close() error {
+	if e.desktopDone != nil {
+		close(e.desktopDone)
+	}
 	var closeErrors []error
 	if e.tasks != nil {
 		e.tasks.Close()
@@ -206,8 +237,11 @@ func (e *Engine) executeWithStream(input string, confirmed bool, onDelta func(st
 			return e.respondToAIStream(originalInput, onDelta)
 		}
 		app := strings.ToLower(fields[1])
-		if app != "chrome" && app != "vscode" && app != "notepad" {
-			return Result{}, errors.New("app must be chrome, vscode, or notepad")
+		if !isSupportedApp(app) {
+			if url, ok := webAppURL(app); ok {
+				return e.browse(url)
+			}
+			return Result{}, errors.New("app must be a supported browser, vscode, notepad, or calculator")
 		}
 		allowed, err := e.permissionAllowed("open_app", "*")
 		if err != nil {
@@ -220,6 +254,28 @@ func (e *Engine) executeWithStream(input string, confirmed bool, onDelta func(st
 			return Result{}, fmt.Errorf("open %s: %w", app, err)
 		}
 		return Result{Output: "Opening " + app + "."}, nil
+	case "browse":
+		if len(fields) == 2 {
+			return e.browse(fields[1])
+		}
+		if len(fields) == 3 {
+			return e.browseInBrowser(fields[1], fields[2])
+		}
+		return Result{}, errors.New("usage: browse [browser] <http(s)-url>")
+	case "list":
+		if len(fields) > 2 {
+			return Result{}, errors.New("usage: list [directory]")
+		}
+		directory := "."
+		if len(fields) == 2 {
+			directory = fields[1]
+		}
+		return e.listFiles(directory)
+	case "mkdir":
+		if len(fields) != 2 {
+			return Result{}, errors.New("usage: mkdir <directory>")
+		}
+		return e.createDirectory(fields[1])
 	case "create":
 		if len(fields) < 3 || (len(fields) > 3 && originalInput == input) ||
 			(len(fields) > 1 && (strings.EqualFold(fields[1], "a") || strings.EqualFold(fields[1], "an") || strings.EqualFold(fields[1], "the"))) {
@@ -293,8 +349,11 @@ func (e *Engine) executeWithStream(input string, confirmed bool, onDelta func(st
 		}
 		return e.configureIntegration(fields[1])
 	case "test":
-		if len(fields) != 3 || !strings.EqualFold(fields[1], "google") {
-			return Result{}, errors.New("usage: test google <email>")
+		if len(fields) == 2 && (strings.EqualFold(fields[1], integrations.WhatsApp) || strings.EqualFold(fields[1], integrations.TwilioSMS)) {
+			return e.testIntegration(fields[1], "")
+		}
+		if len(fields) != 3 || !strings.EqualFold(fields[1], integrations.Google) {
+			return Result{}, errors.New("usage: test google <email> | test whatsapp | test sms")
 		}
 		return e.testIntegration(fields[1], fields[2])
 	case "integration":
@@ -313,6 +372,15 @@ func (e *Engine) executeWithStream(input string, confirmed bool, onDelta func(st
 			return Result{}, errors.New("system monitoring is not permitted")
 		}
 		return Result{Output: systemSummary(platformStats())}, nil
+	case "whatsapp":
+		return e.whatsappCommand(fields, confirmed)
+	case "outlook":
+		return e.outlookCommand(fields, confirmed)
+	case "notifications":
+		if len(fields) != 1 {
+			return Result{}, errors.New("usage: notifications")
+		}
+		return e.notificationsCommand(), nil
 	default:
 		if strings.EqualFold(fields[0], "run") {
 			return Result{}, fmt.Errorf("%w: %s (type help for commands)", ErrUnknownCommand, fields[0])
@@ -351,7 +419,8 @@ func (e *Engine) listPermissions() (Result, error) {
 	}
 	output.WriteString("Automatic: approved reads, workspace writes, allowlisted apps, and system monitoring.\n")
 	output.WriteString("Confirmation: file deletion moves items to recoverable trash.\n")
-	output.WriteString("Unavailable: email, notifications, file organization, reminders, downloads, and system settings need integrations.\n")
+	output.WriteString("Not available yet: notification reading and automated browser interactions need dedicated setup.\n")
+	output.WriteString("Confirmation is always required for file deletion and WhatsApp/SMS sending.\n")
 	output.WriteString("Transfers require mandatory authentication and a payment integration; permanent deletion is not exposed.")
 	return Result{Output: output.String()}, nil
 }
@@ -379,13 +448,14 @@ func (e *Engine) listIntegrations() (Result, error) {
 		}
 	}
 	output.WriteString("  Gmail and Google Calendar: available after Google OAuth setup and account connection.\n")
-	output.WriteString("  Outlook and other services: not implemented yet; they are not being simulated.")
+	output.WriteString("  WhatsApp and SMS: outbound text messages only; configure credentials with configure whatsapp or configure sms.\n")
+	output.WriteString("  WhatsApp Desktop and Outlook: local UI Automation control on Windows; see configure whatsapp-desktop or configure outlook.")
 	return Result{Output: output.String(), Data: statuses}, nil
 }
 
 func (e *Engine) connectIntegration(provider string) (Result, error) {
 	if !strings.EqualFold(provider, integrations.Google) {
-		return Result{}, fmt.Errorf("provider %q is not implemented yet; Google is the first supported integration", provider)
+		return Result{}, fmt.Errorf("provider %q does not use OAuth connection; configure it, then use test %s", provider, provider)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -426,8 +496,44 @@ func (e *Engine) disconnectIntegration(provider, email string) (Result, error) {
 }
 
 func (e *Engine) configureIntegration(provider string) (Result, error) {
-	if !strings.EqualFold(provider, integrations.Google) {
-		return Result{}, fmt.Errorf("provider %q is not implemented yet", provider)
+	switch strings.ToLower(provider) {
+	case integrations.WhatsApp:
+		return Result{Output: strings.Join([]string{
+			"WhatsApp Cloud API setup:",
+			"1. Create a Meta app with the WhatsApp product and configure a WhatsApp Business phone number.",
+			"2. Create an access token with the required WhatsApp messaging permissions and copy the Phone Number ID.",
+			"3. Set JARVIS_WHATSAPP_ACCESS_TOKEN, JARVIS_WHATSAPP_PHONE_NUMBER_ID, and JARVIS_WHATSAPP_API_VERSION in the root .env file.",
+			"4. Restart JARVIS and run test whatsapp.",
+			"Messages can be sent only to recipients who have opted in, and Meta's messaging-window/template rules still apply.",
+			"JARVIS asks for confirmation before every send.",
+		}, "\n")}, nil
+	case integrations.TwilioSMS:
+		return Result{Output: strings.Join([]string{
+			"Twilio SMS setup:",
+			"1. Create a Twilio account and obtain an Account SID, Auth Token, and SMS-capable sender number.",
+			"2. Set JARVIS_TWILIO_ACCOUNT_SID, JARVIS_TWILIO_AUTH_TOKEN, and JARVIS_TWILIO_FROM_NUMBER in the root .env file.",
+			"3. Restart JARVIS and run test sms.",
+			"Use only recipients who have consented to receive messages; carrier and regional rules apply.",
+			"JARVIS asks for confirmation before every send.",
+		}, "\n")}, nil
+	case integrations.WhatsAppDesktop:
+		return Result{Output: strings.Join([]string{
+			"WhatsApp Desktop automation (no Meta API needed):",
+			"1. Install WhatsApp from the Microsoft Store and link your personal account by scanning the QR code.",
+			"2. Open WhatsApp and confirm you can read and send messages manually.",
+			"3. Restart JARVIS. Commands: whatsapp open|status|search <contact>|read|send <contact> <message>|reply <message>|sendfile <contact> <path>|call [contact] [video]|notifications.",
+			"JARVIS controls the app window through Windows UI Automation and asks for confirmation before sending, replying, sending files, or starting calls.",
+		}, "\n")}, nil
+	case integrations.Outlook:
+		return Result{Output: strings.Join([]string{
+			"Outlook Desktop automation:",
+			"1. Install Microsoft Outlook desktop (classic or new Outlook) and sign in.",
+			"2. Restart JARVIS. Commands: outlook open|status|unread|read|search <query>|compose <to> <subject> <body>|reply <body>|notifications.",
+			"JARVIS controls the app window through Windows UI Automation and asks for confirmation before sending or replying.",
+		}, "\n")}, nil
+	case integrations.Google:
+	default:
+		return Result{}, fmt.Errorf("provider %q is not implemented", provider)
 	}
 	return Result{Output: strings.Join([]string{
 		"Google OAuth setup:",
@@ -442,8 +548,42 @@ func (e *Engine) configureIntegration(provider string) (Result, error) {
 }
 
 func (e *Engine) testIntegration(provider, email string) (Result, error) {
-	if !strings.EqualFold(provider, integrations.Google) {
-		return Result{}, fmt.Errorf("provider %q is not implemented yet", provider)
+	switch strings.ToLower(provider) {
+	case integrations.WhatsApp:
+		output, err := e.executeAndAudit(integrations.AuditEvent{
+			Provider: integrations.WhatsApp,
+			Account:  "default",
+			Action:   "test_connection",
+			Target:   integrations.WhatsApp,
+		}, func() (string, error) {
+			if err := e.integrations.TestWhatsApp(context.Background()); err != nil {
+				return "", err
+			}
+			return "WhatsApp Cloud API connection is working.", nil
+		})
+		if err != nil {
+			return Result{}, err
+		}
+		return Result{Output: output}, nil
+	case integrations.TwilioSMS:
+		output, err := e.executeAndAudit(integrations.AuditEvent{
+			Provider: integrations.TwilioSMS,
+			Account:  "default",
+			Action:   "test_connection",
+			Target:   integrations.TwilioSMS,
+		}, func() (string, error) {
+			if err := e.integrations.TestTwilio(context.Background()); err != nil {
+				return "", err
+			}
+			return "Twilio SMS connection is working.", nil
+		})
+		if err != nil {
+			return Result{}, err
+		}
+		return Result{Output: output}, nil
+	case integrations.Google:
+	default:
+		return Result{}, fmt.Errorf("provider %q is not implemented", provider)
 	}
 	output, err := e.executeAndAudit(integrations.AuditEvent{
 		Provider: integrations.Google,
@@ -466,7 +606,7 @@ func (e *Engine) manageIntegration(fields []string, confirmed bool) (Result, err
 			if err := e.integrations.SetEmergencyStopped(true); err != nil {
 				return Result{}, err
 			}
-			return Result{Output: "Emergency stop enabled; Google communication APIs are blocked."}, nil
+			return Result{Output: "Emergency stop enabled; communication APIs are blocked."}, nil
 		case "off":
 			if !confirmed {
 				return Result{Confirmation: "Turn off the communication emergency stop?"}, nil
@@ -474,7 +614,7 @@ func (e *Engine) manageIntegration(fields []string, confirmed bool) (Result, err
 			if err := e.integrations.SetEmergencyStopped(false); err != nil {
 				return Result{}, err
 			}
-			return Result{Output: "Emergency stop disabled; saved Google permissions are active again."}, nil
+			return Result{Output: "Emergency stop disabled; saved communication permissions are active again."}, nil
 		default:
 			return Result{}, errors.New("usage: integration emergency-stop <on|off>")
 		}
@@ -501,8 +641,9 @@ func (e *Engine) manageIntegration(fields []string, confirmed bool) (Result, err
 		action := strings.ToLower(fields[4])
 		resource := strings.TrimSpace(fields[5])
 		decision := strings.ToLower(fields[6])
-		if provider != integrations.Google {
-			return Result{}, errors.New("only the google provider is currently implemented")
+		if provider != integrations.Google && provider != integrations.WhatsApp && provider != integrations.TwilioSMS &&
+			provider != integrations.WhatsAppDesktop && provider != integrations.Outlook {
+			return Result{}, errors.New("provider must be google, whatsapp, sms, whatsapp-desktop, or outlook")
 		}
 		if account == "*" {
 			if err := e.integrations.SetPermission(provider, action, resource, decision); err != nil {
@@ -617,12 +758,17 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 		if args.App == nil {
 			return "", errors.New("app is required")
 		}
-		if *args.App != "chrome" && *args.App != "vscode" && *args.App != "notepad" {
-			return "", errors.New("app must be chrome, vscode, or notepad")
+		app := strings.ToLower(strings.TrimSpace(*args.App))
+		if !isSupportedApp(app) {
+			if url, ok := webAppURL(app); ok {
+				result, err := e.browseInBrowser("", url)
+				return result.Output, err
+			}
+			return fmt.Sprintf("Cannot open %q directly. Supported desktop apps are chrome, edge, brave, firefox, opera, vivaldi, vscode, notepad, and calculator. For websites, use open_website with an https:// URL.", app), nil
 		}
 		var launchArgs []string
 		if args.Directory != nil {
-			if *args.App != "vscode" {
+			if app != "vscode" {
 				return "", errors.New("a directory can only be opened with vscode")
 			}
 			directory, err := e.workspaceDirectory(*args.Directory)
@@ -631,10 +777,52 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 			}
 			launchArgs = append(launchArgs, directory)
 		}
-		if err := e.launch(*args.App, launchArgs...); err != nil {
-			return "", fmt.Errorf("open %s: %w", *args.App, err)
+		if err := e.launch(app, launchArgs...); err != nil {
+			return "", fmt.Errorf("open %s: %w", app, err)
 		}
-		return "Opening " + *args.App + ".", nil
+		return "Opening " + app + ".", nil
+	case "open_website":
+		var args struct {
+			URL     *string `json:"url"`
+			Browser *string `json:"browser"`
+		}
+		if err := decodeToolArguments(arguments, &args); err != nil {
+			return "", err
+		}
+		if args.URL == nil {
+			return "", errors.New("url is required")
+		}
+		browser := ""
+		if args.Browser != nil {
+			browser = *args.Browser
+		}
+		result, err := e.browseInBrowser(browser, *args.URL)
+		return result.Output, err
+	case "device_control":
+		var args struct {
+			Action *string `json:"action"`
+			Value  *string `json:"value"`
+		}
+		if err := decodeToolArguments(arguments, &args); err != nil {
+			return "", err
+		}
+		if args.Action == nil {
+			return "", errors.New("action is required")
+		}
+		allowed, err := e.permissionAllowed("device_control", "*")
+		if err != nil {
+			return "", err
+		}
+		if !allowed {
+			return "Device control is not permitted.", nil
+		}
+		value := ""
+		if args.Value != nil {
+			value = *args.Value
+		}
+		return runDeviceControl(*args.Action, value)
+	case "send_whatsapp", "send_sms":
+		return e.runMessagingAITool(input, name, arguments)
 	case "create_file":
 		var args struct {
 			File *string `json:"file"`
@@ -662,6 +850,31 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 			return "", errors.New("file is required")
 		}
 		result, err := e.read(*args.File)
+		return result.Output, err
+	case "list_files":
+		var args struct {
+			Directory *string `json:"directory"`
+		}
+		if err := decodeToolArguments(arguments, &args); err != nil {
+			return "", err
+		}
+		directory := "."
+		if args.Directory != nil {
+			directory = *args.Directory
+		}
+		result, err := e.listFiles(directory)
+		return result.Output, err
+	case "create_directory":
+		var args struct {
+			Directory *string `json:"directory"`
+		}
+		if err := decodeToolArguments(arguments, &args); err != nil {
+			return "", err
+		}
+		if args.Directory == nil || *args.Directory == "" {
+			return "", errors.New("directory is required")
+		}
+		result, err := e.createDirectory(*args.Directory)
 		return result.Output, err
 	case "append_file":
 		var args struct {
@@ -719,6 +932,8 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 		"archive_gmail", "trash_gmail", "download_gmail_attachment", "list_google_calendar",
 		"create_google_event", "update_google_event", "delete_google_event":
 		return e.runGoogleAITool(input, name, arguments)
+	case "whatsapp_desktop", "outlook_desktop":
+		return e.runDesktopAITool(input, name, arguments)
 	default:
 		return "", fmt.Errorf("unsupported AI tool %q", name)
 	}
@@ -1053,6 +1268,98 @@ func (e *Engine) read(name string) (Result, error) {
 		return Result{}, fmt.Errorf("read file: %w", err)
 	}
 	return Result{Output: string(content)}, nil
+}
+
+func (e *Engine) listFiles(directory string) (Result, error) {
+	path, err := e.workspaceDirectory(directory)
+	if err != nil {
+		return Result{}, err
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return Result{}, fmt.Errorf("list workspace directory: %w", err)
+	}
+
+	const maxEntries = 100
+	var output strings.Builder
+	fmt.Fprintf(&output, "Contents of %s:\n", directory)
+	shown := 0
+	for _, entry := range entries {
+		if filepath.Clean(directory) == "." && strings.EqualFold(entry.Name(), trashDirectory) {
+			continue
+		}
+		if shown == maxEntries {
+			fmt.Fprintf(&output, "\nShowing the first %d entries; use a subdirectory to narrow the listing.", maxEntries)
+			break
+		}
+		output.WriteString(entry.Name())
+		switch {
+		case entry.Type()&os.ModeSymlink != 0:
+			output.WriteString(" [symbolic link]")
+		case entry.IsDir():
+			output.WriteString(" [folder]")
+		}
+		output.WriteByte('\n')
+		shown++
+	}
+	if shown == 0 {
+		output.WriteString("(empty)")
+	}
+	return Result{Output: strings.TrimRight(output.String(), "\n")}, nil
+}
+
+func (e *Engine) browse(value string) (Result, error) {
+	return e.browseInBrowser("", value)
+}
+
+func (e *Engine) browseInBrowser(browser, value string) (Result, error) {
+	target, err := url.ParseRequestURI(value)
+	if err != nil || target.Host == "" || target.User != nil {
+		return Result{}, errors.New("URL must be an absolute HTTP or HTTPS address")
+	}
+	if scheme := strings.ToLower(target.Scheme); scheme != "http" && scheme != "https" {
+		return Result{}, errors.New("URL must use HTTP or HTTPS")
+	}
+	browser = strings.ToLower(strings.TrimSpace(browser))
+	if browser == "" {
+		if err := e.openURL(target.String()); err != nil {
+			return Result{}, fmt.Errorf("open webpage: %w", err)
+		}
+		return Result{Output: "Opened " + target.String() + " in your default browser."}, nil
+	}
+	if !isSupportedBrowser(browser) {
+		return Result{}, errors.New("browser must be chrome, edge, brave, firefox, opera, or vivaldi")
+	}
+	if err := e.launch(browser, target.String()); err != nil {
+		return Result{}, fmt.Errorf("open webpage: %w", err)
+	}
+	return Result{Output: "Opened " + target.String() + " in " + browser + "."}, nil
+}
+
+func (e *Engine) createDirectory(name string) (Result, error) {
+	allowed, err := e.permissionAllowed("create_file", e.root)
+	if err != nil {
+		return Result{}, err
+	}
+	if !allowed {
+		return Result{}, errors.New("creating folders is not permitted in this workspace")
+	}
+	relative, err := e.relativePath(name)
+	if err != nil {
+		return Result{}, err
+	}
+	parent, err := e.workspaceDirectory(filepath.Dir(relative))
+	if err != nil {
+		return Result{}, err
+	}
+	path := filepath.Join(parent, filepath.Base(relative))
+	if !withinRoot(e.root, path) {
+		return Result{}, errors.New("directory path must stay inside the workspace")
+	}
+	if err := os.Mkdir(path, 0755); err != nil {
+		return Result{}, fmt.Errorf("create directory: %w", err)
+	}
+	return Result{Output: "Created folder " + name + "."}, nil
 }
 
 func (e *Engine) append(name, content string) (Result, error) {

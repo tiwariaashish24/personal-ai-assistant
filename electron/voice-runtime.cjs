@@ -5,6 +5,23 @@ const http = require("node:http");
 const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
+const readline = require("node:readline");
+
+// #region agent log
+function agentDebugLog(payload) {
+  try {
+    appendFileSync(
+      path.join(__dirname, "..", "debug-d05751.log"),
+      `${JSON.stringify({ sessionId: "d05751", timestamp: Date.now(), ...payload })}\n`,
+    );
+  } catch {}
+  fetch("http://127.0.0.1:7485/ingest/4c2f2983-d537-441e-95ea-664c06b9414d", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Debug-Session-Id": "d05751" },
+    body: JSON.stringify({ sessionId: "d05751", timestamp: Date.now(), ...payload }),
+  }).catch(() => {});
+}
+// #endregion
 
 const maxAudioBytes = 1024 * 1024;
 const maxOutputBytes = 64 * 1024;
@@ -54,6 +71,10 @@ class VoiceRuntime {
     this.speechQueue = [];
     this.speechPump = null;
     this.interruptedSpeech = new WeakSet();
+    this.speechServerStarting = null;
+    this.speechServerDead = true;
+    this.speechServerReady = null;
+    this.speechPending = null;
     this.binaryPath = "";
     this.modelPath = "";
     this.modelPaths = {};
@@ -321,7 +342,8 @@ class VoiceRuntime {
         "-t", String(this.whisperThreads),
         "-nth", this.noSpeechThreshold || "0.6",
         "-et", "2.4",
-        "-lpt", "-1.0",
+        "-bs", "1",
+        "-bo", "1",
         "-sns",
         "-nt",
         "-np",
@@ -445,93 +467,221 @@ class VoiceRuntime {
     this.speechPump = pumping;
   }
 
+  // A single long-lived PowerShell host speaks every utterance, avoiding a
+  // ~1s process startup per sentence. Requests are JSON lines on stdin;
+  // JARVIS_READY/JARVIS_DONE/JARVIS_ERROR markers come back on stdout.
+  static get speechServerScript() {
+    return [
+      "$ErrorActionPreference = 'Continue'",
+      "try {",
+      "  Add-Type -AssemblyName System.Speech",
+      "  $synth = New-Object System.Speech.Synthesis.SpeechSynthesizer",
+      "  $synth.Rate = 1",
+      "  [Console]::Out.WriteLine('JARVIS_READY')",
+      "  [Console]::Out.Flush()",
+      "  while ($true) {",
+      "    $line = [Console]::In.ReadLine()",
+      "    if ($null -eq $line) { break }",
+      "    try {",
+      "      $req = $line | ConvertFrom-Json",
+      "      $text = [System.Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($req.text))",
+      "      $voice = ''",
+      "      if ($req.voice) { $voice = [System.Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($req.voice)) }",
+      "      if ($voice) {",
+      "        try { $synth.SelectVoice($voice) } catch {}",
+      "      } else {",
+      "        $culture = if ($text -match '[\\u0900-\\u097F]') { 'hi' } else { 'en' }",
+      "        $installed = $synth.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name.StartsWith($culture) } | Select-Object -First 1",
+      "        if ($installed) { try { $synth.SelectVoice($installed.VoiceInfo.Name) } catch {} }",
+      "      }",
+      "      $synth.Speak($text)",
+      "      [Console]::Out.WriteLine('JARVIS_DONE')",
+      "    } catch {",
+      "      [Console]::Out.WriteLine('JARVIS_ERROR:' + $_.Exception.Message)",
+      "    }",
+      "    [Console]::Out.Flush()",
+      "  }",
+      "  $synth.Dispose()",
+      "} catch {",
+      "  [Console]::Out.WriteLine('JARVIS_ERROR:' + $_.Exception.Message)",
+      "  [Console]::Out.Flush()",
+      "}",
+    ].join("\n");
+  }
+
+  ensureSpeechServer() {
+    if (this.platform !== "win32") {
+      return Promise.reject(new Error("Offline SAPI speech output is available on Windows only."));
+    }
+    if (this.speechProcess && !this.speechServerDead) {
+      return Promise.resolve(this.speechProcess);
+    }
+    if (this.speechServerStarting) {
+      return this.speechServerStarting;
+    }
+    this.speechServerStarting = this.startSpeechServer()
+      .then((child) => {
+        this.speechServerStarting = null;
+        return child;
+      })
+      .catch((error) => {
+        this.speechServerStarting = null;
+        throw error;
+      });
+    return this.speechServerStarting;
+  }
+
+  startSpeechServer() {
+    return new Promise((resolve, reject) => {
+      const powershell = path.join(
+        this.environment.SystemRoot || "C:\\Windows",
+        "System32",
+        "WindowsPowerShell",
+        "v1.0",
+        "powershell.exe",
+      );
+      const encodedScript = Buffer.from(VoiceRuntime.speechServerScript, "utf16le").toString("base64");
+      const child = this.spawnProcess(powershell, [
+        "-NoLogo", "-NoProfile", "-NonInteractive",
+        "-EncodedCommand", encodedScript,
+      ], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+      let stderr = "";
+      let settled = false;
+      const fail = (error) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        this.speechServerDead = true;
+        try { child.kill(); } catch {}
+        // #region agent log
+        agentDebugLog({ location: "voice-runtime.cjs:startSpeechServer", message: "sapi server failed to start", data: { error: error.message, stderr: stderr.slice(0, 300) }, hypothesisId: "E" });
+        // #endregion
+        reject(error);
+      };
+      child.stderr.setEncoding("utf8");
+      child.stderr.on("data", (chunk) => {
+        stderr = (stderr + chunk).slice(-maxOutputBytes);
+      });
+      const lines = readline.createInterface({ input: child.stdout });
+      child.once("error", (error) => {
+        fail(new Error(`Could not start Windows SAPI speech: ${error.message}`));
+      });
+      child.once("close", (code) => {
+        this.speechServerDead = true;
+        if (this.speechProcess === child) {
+          this.speechProcess = null;
+        }
+        const ready = this.speechServerReady;
+        if (ready && ready.child === child) {
+          this.speechServerReady = null;
+          ready.reject(new Error("Windows SAPI speech server exited during startup."));
+        }
+        const pending = this.speechPending;
+        if (pending && pending.child === child) {
+          this.speechPending = null;
+          if (this.interruptedSpeech.has(child)) {
+            this.interruptedSpeech.delete(child);
+            pending.finish();
+          } else {
+            pending.finish(new Error(
+              `Windows SAPI speech failed${stderr.trim() ? `: ${stderr.trim()}` : ` (exit ${code})`}`,
+            ));
+          }
+        }
+        if (!settled) {
+          settled = true;
+          reject(new Error(
+            `Windows SAPI speech server exited${stderr.trim() ? `: ${stderr.trim()}` : ` (exit ${code})`}`,
+          ));
+        }
+      });
+      const readyTimeout = setTimeout(() => {
+        fail(new Error("Windows SAPI speech server did not become ready."));
+      }, 10000);
+      this.speechServerReady = {
+        child,
+        resolve: (readyChild) => {
+          clearTimeout(readyTimeout);
+          settled = true;
+          this.speechServerDead = false;
+          this.speechProcess = readyChild;
+          this.speechServerReady = null;
+          resolve(readyChild);
+        },
+        reject: (error) => {
+          clearTimeout(readyTimeout);
+          fail(error);
+        },
+      };
+      lines.on("line", (line) => this.handleSpeechServerLine(child, String(line).trim()));
+    });
+  }
+
+  handleSpeechServerLine(child, line) {
+    const ready = this.speechServerReady;
+    if (line === "JARVIS_READY" && ready && ready.child === child) {
+      ready.resolve(child);
+      return;
+    }
+    const pending = this.speechPending;
+    if (!pending || pending.child !== child) {
+      return;
+    }
+    if (line === "JARVIS_DONE") {
+      this.speechPending = null;
+      pending.finish();
+    } else if (line.startsWith("JARVIS_ERROR:")) {
+      this.speechPending = null;
+      pending.finish(new Error(line.slice("JARVIS_ERROR:".length).trim() || "Windows SAPI speech failed."));
+    }
+  }
+
   speakOne(spokenText) {
     const startedAt = Date.now();
     this.speechLast = { status: "speaking", startedAt: new Date(startedAt).toISOString(), characters: spokenText.length };
     const textBase64 = Buffer.from(spokenText, "utf16le").toString("base64");
     const voiceBase64 = Buffer.from(this.sapiVoice, "utf16le").toString("base64");
-    const script = [
-      "$ErrorActionPreference = 'Stop'",
-      "Add-Type -AssemblyName System.Speech",
-      "$text = [System.Text.Encoding]::Unicode.GetString([System.Convert]::FromBase64String('" + textBase64 + "'))",
-      "$voice = [System.Text.Encoding]::Unicode.GetString([System.Convert]::FromBase64String('" + voiceBase64 + "'))",
-      "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer",
-      "if ($voice) { $s.SelectVoice($voice) } else {",
-      "  $culture = if ($text -match '[\\u0900-\\u097F]') { 'hi' } else { 'en' }",
-      "  $installed = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name.StartsWith($culture) } | Select-Object -First 1",
-      "  if ($installed) { $s.SelectVoice($installed.VoiceInfo.Name) }",
-      "}",
-      "$s.Speak($text)",
-      "$s.Dispose()",
-    ].join("; ");
-    const encodedScript = Buffer.from(script, "utf16le").toString("base64");
-    const powershell = path.join(
-      this.environment.SystemRoot || "C:\\Windows",
-      "System32",
-      "WindowsPowerShell",
-      "v1.0",
-      "powershell.exe",
-    );
+    const request = JSON.stringify({ text: textBase64, voice: voiceBase64 }) + "\n";
 
-    this.onState("Speaking");
-    return new Promise((resolve, reject) => {
-      let stderr = "";
-      let settled = false;
-      let timeout;
-      const finish = (error) => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        clearTimeout(timeout);
-        this.speechLast = {
-          ...this.speechLast,
-          status: this.interruptedSpeech.has(child) ? "interrupted" : error ? "failed" : "completed",
-          finishedAt: new Date().toISOString(),
-          durationMs: Date.now() - startedAt,
-          error: error ? error.message : "",
+    return this.ensureSpeechServer().then((child) => {
+      this.onState("Speaking");
+      return new Promise((resolve, reject) => {
+        let settled = false;
+        const finish = (error) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          clearTimeout(timeout);
+          this.speechLast = {
+            ...this.speechLast,
+            status: this.interruptedSpeech.has(child) ? "interrupted" : error ? "failed" : "completed",
+            finishedAt: new Date().toISOString(),
+            durationMs: Date.now() - startedAt,
+            error: error ? error.message : "",
+          };
+          // #region agent log
+          agentDebugLog({ location: "voice-runtime.cjs:speakOne", message: "sapi speak finished", data: { status: this.speechLast.status, characters: spokenText.length, durationMs: this.speechLast.durationMs, error: this.speechLast.error, speechServerDead: this.speechServerDead }, hypothesisId: "E" });
+          // #endregion
+          if (error) {
+            reject(error);
+          } else {
+            resolve();
+          }
         };
-        if (error) {
-          reject(error);
-        } else {
-          resolve();
-        }
-      };
-      const child = this.spawnProcess(powershell, [
-        "-NoLogo", "-NoProfile", "-NonInteractive",
-        "-EncodedCommand", encodedScript,
-      ], { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
-      this.speechProcess = child;
-      timeout = setTimeout(() => {
-        this.interruptedSpeech.add(child);
-        if (this.speechProcess === child) {
-          this.speechProcess = null;
-        }
-        child.kill();
-        finish(new Error("Windows SAPI speech timed out."));
-      }, Math.max(30000, Math.min(180000, spokenText.length * 150)));
-      child.stderr.setEncoding("utf8");
-      child.stderr.on("data", (chunk) => {
-        stderr = (stderr + chunk).slice(-maxOutputBytes);
-      });
-      child.once("error", (error) => {
-        this.speechProcess = null;
-        if (this.interruptedSpeech.has(child)) {
-          this.interruptedSpeech.delete(child);
-          finish();
-        } else {
-          finish(new Error(`Could not start Windows SAPI speech: ${error.message}`));
-        }
-      });
-      child.once("close", (code) => {
-        if (this.speechProcess === child) {
-          this.speechProcess = null;
-        }
-        if (code === 0 || this.interruptedSpeech.has(child)) {
-          this.interruptedSpeech.delete(child);
-          finish();
-        } else {
-          finish(new Error(`Windows SAPI speech failed${stderr.trim() ? `: ${stderr.trim()}` : ` (exit ${code})`}`));
+        const timeout = setTimeout(() => {
+          this.interruptedSpeech.add(child);
+          this.speechServerDead = true;
+          try { child.kill(); } catch {}
+          finish(new Error("Windows SAPI speech timed out."));
+        }, Math.max(30000, Math.min(180000, spokenText.length * 150)));
+        this.speechPending = { child, finish };
+        try {
+          child.stdin.write(request);
+        } catch (error) {
+          this.speechPending = null;
+          finish(new Error(`Could not send text to Windows SAPI speech: ${error.message}`));
         }
       });
     });
@@ -545,9 +695,10 @@ class VoiceRuntime {
     }
     if (child) {
       this.interruptedSpeech.add(child);
+      this.speechServerDead = true;
       this.speechProcess = null;
       this.speechLast = { ...this.speechLast, status: "interrupting", interruptedAt: new Date().toISOString() };
-      child.kill();
+      try { child.kill(); } catch {}
       this.onState("Listening");
     }
     return Boolean(child || queued.length);

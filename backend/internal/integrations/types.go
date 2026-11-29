@@ -2,7 +2,13 @@ package integrations
 
 import "time"
 
-const Google = "google"
+const (
+	Google          = "google"
+	WhatsApp        = "whatsapp"
+	TwilioSMS       = "sms"
+	WhatsAppDesktop = "whatsapp-desktop"
+	Outlook         = "outlook"
+)
 
 type Account struct {
 	Provider    string    `json:"provider"`

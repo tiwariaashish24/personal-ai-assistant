@@ -21,6 +21,7 @@
     lastSuggestionAt: 0,
     announceTaskCompletions: true,
     announceReminders: true,
+    announceMessages: true,
   });
 
   function normalizeSpeechText(value) {
@@ -50,7 +51,10 @@
     if (!text || text.length > 1000 || words.length === 0 || words.length > 100) {
       return false;
     }
-    if (/^(?:thanks?\s+for\s+watching|please\s+subscribe|subtitles?\s+by)\b/iu.test(text)) {
+    if (/^(?:thanks?\s+for\s+watching|please\s+subscribe|subtitles?\s+by|you|thank\s+you|thanks|bye|goodbye|hmm+|uh+|um+|ah+|oh+)\.?$/iu.test(text)) {
+      return false;
+    }
+    if (words.length === 1 && words[0].length <= 2 && !/^\d+$/u.test(words[0]) && !/^(?:hi|no|ok|go)$/iu.test(words[0])) {
       return false;
     }
     for (let size = 1; size <= Math.min(4, Math.floor(words.length / 3)); size += 1) {
@@ -76,7 +80,7 @@
   function normalizeVoicePreferences(saved = {}) {
     const preferences = { ...VOICE_PREFERENCE_DEFAULTS };
     for (const key of ["startAtLogin", "listeningEnabled", "muted", "proactiveSuggestionsEnabled",
-      "doNotDisturb", "announceTaskCompletions", "announceReminders"]) {
+      "doNotDisturb", "announceTaskCompletions", "announceReminders", "announceMessages"]) {
       if (typeof saved[key] === "boolean") {
         preferences[key] = saved[key];
       }
@@ -138,6 +142,9 @@
     }
     if (kind === "task") {
       return preferences.announceTaskCompletions;
+    }
+    if (kind === "message") {
+      return preferences.announceMessages !== false;
     }
     if (kind === "suggestion") {
       return preferences.proactiveSuggestionsEnabled &&
@@ -256,7 +263,7 @@
       onError = () => {},
       maxSentences = 12,
       maxQueuedCharacters = 2400,
-      maxSentenceCharacters = 320,
+      maxSentenceCharacters = 120,  // speak first chunk sooner during streaming
     } = {}) {
       if (typeof speak !== "function") {
         throw new TypeError("a speech function is required");
@@ -599,7 +606,7 @@
     constructor(options = {}) {
       this.sampleRate = options.sampleRate || TARGET_SAMPLE_RATE;
       this.threshold = options.threshold ?? 0.012;
-      this.silenceSamples = Math.floor(this.sampleRate * (options.silenceMs || 700) / 1000);
+      this.silenceSamples = Math.floor(this.sampleRate * (options.silenceMs || 600) / 1000);
       this.minimumSamples = Math.floor(this.sampleRate * (options.minimumMs || 180) / 1000);
       this.maximumSamples = Math.floor(this.sampleRate * (options.maximumMs || 12000) / 1000);
       this.preRollSamples = Math.floor(this.sampleRate * (options.preRollMs || 240) / 1000);
@@ -757,6 +764,7 @@
     sanitizeTranscript,
     normalizeVoicePreferences,
     normalizeSpeechText,
+    sanitizeTranscript,
     resolveConversationCommand,
     resemblesEcho,
     resampleTo16k,

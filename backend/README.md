@@ -7,13 +7,17 @@ go run ./cmd/jarvis
 ```
 
 Use `-workspace <directory>` to choose where file commands may operate. The
-assistant supports `help`, `open`, `create`, `read`, `append`, `delete`,
+assistant supports `help`, `open`, `browse`, `list`, `mkdir`, `create`, `read`, `append`, `delete`,
 `system`, `permissions`, `permission`, `trash`, `restore`, `integrations`,
 `connect`, `disconnect`, `configure`, `test`, `integration`, `tasks`, `cancel`,
 `remind`, and `exit`. Writes
 stay inside the workspace; reading another folder requires explicit approval.
-Application launching is limited to Chrome, VS Code, and Notepad; arbitrary
-shell commands are not supported.
+Browser navigation supports Chrome, Edge, Brave, Firefox, Opera, and Vivaldi;
+VS Code and Notepad are also allowlisted. Arbitrary shell commands are not
+supported.
+Use `browse https://example.com` to use the default browser or
+`browse edge https://example.com` to choose a browser. JARVIS does not yet read
+pages or click/type on them.
 
 The Electron desktop app connects over the assistant's `-stdio` JSON-lines mode.
 Some common Hindi commands are supported, including `क्रोम खोलो`,
@@ -43,10 +47,16 @@ and open that folder in VS Code; dependencies are installed separately with
 `npm install`.
 After Google OAuth connection, it can search/read Gmail, send/reply/forward/
 archive/trash messages, download attachments into the workspace, and manage
-Google Calendar events. Sending to untrusted recipients and changes to messages
-or events require confirmation by default. Moving messages to Trash and deleting
-calendar events always require confirmation; downloaded attachments are limited
-to 25 MiB.
+Google Calendar events. It can also send outbound text through WhatsApp Cloud
+API and Twilio SMS after their credentials are configured. Every WhatsApp/SMS
+send requires confirmation showing the recipient and message. Only message
+recipients who have opted in. Incoming messages and media are not implemented.
+
+Configure WhatsApp with `JARVIS_WHATSAPP_ACCESS_TOKEN`,
+`JARVIS_WHATSAPP_PHONE_NUMBER_ID`, and `JARVIS_WHATSAPP_API_VERSION` in the
+root `.env`; configure Twilio with `JARVIS_TWILIO_ACCOUNT_SID`,
+`JARVIS_TWILIO_AUTH_TOKEN`, and `JARVIS_TWILIO_FROM_NUMBER`. Use
+`configure whatsapp`, `configure sms`, `test whatsapp`, and `test sms`.
 
 Permission policies persist in SQLite under the OS user configuration directory
 in `JARVIS/jarvis.db`; set `JARVIS_DB_PATH` to override it. The selected
@@ -103,8 +113,8 @@ Attachment downloads require confirmation by default; an account-scoped
 `download_attachment` allow policy enables automatic downloads within the 25 MiB
 limit and selected workspace.
 
-Outlook, Telegram, Discord, WhatsApp, Meta, LinkedIn, X, and SMS are not
-implemented in this phase and are not simulated. Email forwarding currently
-forwards message text and headers; provider attachments are not copied.
+Outlook, Telegram, Discord, LinkedIn, and X are not implemented in this phase
+and are not simulated. Email forwarding currently forwards message text and
+headers; provider attachments are not copied.
 Transfers still require mandatory authentication and a payment integration;
 permanent file deletion is not exposed.

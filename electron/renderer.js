@@ -58,6 +58,11 @@ let lastAcceptedTranscriptAt = 0;
 let lastSuggestionAt = 0;
 let inputLevelUpdatedAt = 0;
 let activeCommandStartedAt = 0;
+// Two-way conversation: track when JARVIS finishes speaking so we can
+// immediately open listening again without requiring another wake phrase.
+let isSpeaking = false;
+let awaitingBackend = false;
+let postSpeechCooldownUntil = 0;
 const latencyMetrics = {
   transcriptionMs: null,
   firstAiTokenMs: null,
@@ -216,6 +221,7 @@ async function speak(text) {
   bargeInRequested = false;
   currentSpokenText = text;
   spokenEchoWindowUntil = Number.POSITIVE_INFINITY;
+  isSpeaking = true;
   setVoiceState("Speaking");
   try {
     await window.jarvis.speak(text);
@@ -224,7 +230,17 @@ async function speak(text) {
     reportVoiceError("speech", error);
     throw error;
   } finally {
-    spokenEchoWindowUntil = Date.now() + 5000;
+    isSpeaking = false;
+    postSpeechCooldownUntil = Date.now() + 700;
+    spokenEchoWindowUntil = Date.now() + 2000;  // 2 s echo suppression after JARVIS speaks
+    // After JARVIS finishes speaking, if no more sentences are queued and we're
+    // in an active conversation, switch back to Listening immediately so the
+    // user can speak naturally without saying "Hey Jarvis" again.
+    const moreQueued = Boolean(activeSpeechQueue && activeSpeechQueue.queue.length > 0 && !activeSpeechQueue.cancelled);
+    if (listening && activeConversation && !moreQueued && !awaitingBackend) {
+      setVoiceState("Listening");
+      refreshConversationSession();
+    }
   }
 }
 
@@ -232,6 +248,8 @@ async function interruptCurrentSpeech() {
   updatePipelineDiagnostic("speech", "cancelled by voice interruption");
   currentSpokenText = "";
   spokenEchoWindowUntil = 0;
+  postSpeechCooldownUntil = 0;
+  isSpeaking = false;
   if (activeSpeechQueue) {
     await activeSpeechQueue.cancel();
     return;
@@ -317,6 +335,7 @@ function renderVoiceSettings() {
   document.querySelector("#dnd-enabled").checked = voiceSettings?.doNotDisturb === true;
   document.querySelector("#task-announcements").checked = voiceSettings?.announceTaskCompletions !== false;
   document.querySelector("#reminder-announcements").checked = voiceSettings?.announceReminders !== false;
+  document.querySelector("#message-announcements").checked = voiceSettings?.announceMessages !== false;
   document.querySelector("#quiet-hours-start").value = voiceSettings?.quietHoursStart || "22:00";
   document.querySelector("#quiet-hours-end").value = voiceSettings?.quietHoursEnd || "08:00";
   document.querySelector("#proactive-cooldown").value = String(voiceSettings?.proactiveCooldownMinutes || 30);
@@ -568,7 +587,8 @@ async function startCapture() {
       });
       bargeInDetector = new voiceCore.VoiceOnsetDetector({
         sampleRate: context.sampleRate,
-        minimumMs: 180,
+        threshold: 0.035, // avoid self-barge-in from speaker playback
+        minimumMs: 160,
       });
       let resolveFirstFrame;
       const firstAudioFrame = new Promise((resolve) => {
@@ -603,16 +623,23 @@ async function startCapture() {
           inputLevelUpdatedAt = Date.now();
           updateInputLevel(input);
         }
-        if (voiceState === "Speaking") {
+        if (isSpeaking || voiceState === "Speaking") {
           if (!bargeInRequested && bargeInDetector.push(input)) {
             bargeInRequested = true;
             void interruptCurrentSpeech().catch((error) => {
               reportVoiceError("speech", new Error(`Could not interrupt speech: ${error.message}`));
             });
           }
-        } else {
-          bargeInDetector.reset();
-          bargeInRequested = false;
+          // Do not accumulate JARVIS's own speaker output into the VAD segmenter.
+          segmenter.reset();
+          updatePipelineDiagnostic("vad", "paused while JARVIS is speaking");
+          return;
+        }
+        bargeInDetector.reset();
+        bargeInRequested = false;
+        if (Date.now() < postSpeechCooldownUntil) {
+          segmenter.reset();
+          return;
         }
         const segmentWasActive = segmenter.active;
         const utterance = segmenter.push(input);
@@ -851,10 +878,13 @@ function queueTranscription(samples, sampleRate) {
         return;
       }
       const now = Date.now();
+      // Extend dedup window to 10 s — Whisper can take 2–3 s, so two
+      // back-to-back segments of the same phrase land well within 10 s.
       if (voiceCore.isDuplicateTranscript(
         transcript,
         lastAcceptedTranscript,
         now - lastAcceptedTranscriptAt,
+        10000,
       )) {
         updatePipelineDiagnostic("transcription", "duplicate transcript suppressed");
         return;
@@ -869,7 +899,9 @@ function queueTranscription(samples, sampleRate) {
       failed = true;
       reportVoiceError("transcription", error);
     } finally {
-      if (voiceCore.shouldRestoreListeningStatus({ listening, voiceState, processing, failed })) {
+      // Restore listening state only when JARVIS is not currently speaking
+      // (the speak() function manages its own state transition back to Listening).
+      if (voiceCore.shouldRestoreListeningStatus({ listening, voiceState, processing, failed }) && !isSpeaking) {
         setVoiceState(activeConversation ? "Listening" : "Standby");
       }
     }
@@ -897,7 +929,9 @@ async function handleTranscript(transcript) {
     // #endregion
     return false;
   }
-  const mayBeEcho = voiceState === "Speaking" || Date.now() < spokenEchoWindowUntil;
+  // Echo suppression: use isSpeaking flag (live speaking) OR the echo window
+  // (shortly after speech). Both must match content to be suppressed.
+  const mayBeEcho = isSpeaking || voiceState === "Speaking" || Date.now() < spokenEchoWindowUntil;
   if (mayBeEcho && voiceCore.resemblesEcho(safeTranscript, currentSpokenText)) {
     // #region agent log
     agentDebugLog("E", "renderer.js:handleTranscript", "transcript rejected as echo", {
@@ -908,7 +942,9 @@ async function handleTranscript(transcript) {
     // #endregion
     return false;
   }
-  if (voiceState === "Speaking") {
+  // If JARVIS is currently speaking and the user's words don't look like an
+  // echo, treat it as a barge-in and interrupt.
+  if (isSpeaking || voiceState === "Speaking") {
     await interruptCurrentSpeech();
   }
   const wake = voiceCore.extractWakeCommand(safeTranscript);
@@ -961,10 +997,11 @@ async function handleTranscript(transcript) {
   return true;
 }
 
-function addIntegrationButton(container, action, account) {
+function addIntegrationButton(container, action, account, provider = "google") {
   const button = document.createElement("button");
   button.type = "button";
   button.dataset.integrationAction = action;
+  button.dataset.integrationProvider = provider;
   if (account) {
     button.dataset.account = account;
   }
@@ -991,12 +1028,16 @@ function renderIntegrations(statuses) {
     card.append(title);
 
     const connectedAccounts = Array.isArray(status.accounts) ? status.accounts : [];
+    const isGoogle = status.provider === "google";
+    const isDesktop = status.provider === "whatsapp-desktop" || status.provider === "outlook";
     const summary = document.createElement("p");
     summary.textContent = connectedAccounts.length
       ? `${connectedAccounts.length} account${connectedAccounts.length === 1 ? "" : "s"} connected`
       : status.configured
-        ? "OAuth configured; no account connected"
-        : "OAuth client not configured";
+        ? isGoogle ? "OAuth configured; no account connected"
+          : isDesktop ? "Desktop automation available on Windows" : "Credentials configured"
+        : isGoogle ? "OAuth client not configured"
+          : isDesktop ? "Available on Windows only" : "Credentials not configured";
     card.append(summary);
     if (status.emergencyStopped) {
       const notice = document.createElement("p");
@@ -1015,11 +1056,15 @@ function renderIntegrations(statuses) {
 
     const providerActions = document.createElement("div");
     providerActions.className = "integration-actions";
-    if (status.provider === "google") {
-      addIntegrationButton(providerActions, "connect");
-      addIntegrationButton(providerActions, status.emergencyStopped ? "emergency-stop-off" : "emergency-stop-on");
+    if (isGoogle) {
+      addIntegrationButton(providerActions, "connect", undefined, status.provider);
+      addIntegrationButton(providerActions, status.emergencyStopped ? "emergency-stop-off" : "emergency-stop-on", undefined, status.provider);
+    } else if (!isDesktop) {
+      addIntegrationButton(providerActions, "test", undefined, status.provider);
     }
-    addIntegrationButton(providerActions, "configure");
+    if (!isDesktop) {
+      addIntegrationButton(providerActions, "configure", undefined, status.provider);
+    }
     card.append(providerActions);
 
     for (const account of connectedAccounts) {
@@ -1028,8 +1073,8 @@ function renderIntegrations(statuses) {
       card.append(accountRow);
       const accountActions = document.createElement("div");
       accountActions.className = "integration-actions";
-      addIntegrationButton(accountActions, "test", account.email);
-      addIntegrationButton(accountActions, "disconnect", account.email);
+      addIntegrationButton(accountActions, "test", account.email, status.provider);
+      addIntegrationButton(accountActions, "disconnect", account.email, status.provider);
       card.append(accountActions);
     }
     integrationsList.append(card);
@@ -1093,7 +1138,7 @@ async function pollBackgroundTasks() {
       const createdDuringSession = Date.parse(task.createdAt) >= rendererStartedAt;
       const changedSinceObserved = taskBaselineLoaded && previousStatus && previousStatus !== task.status;
       if (task.status === "completed" && task.output && !announcedTaskIds.has(task.id) &&
-          (changedSinceObserved || (!previousStatus && createdDuringSession))) {
+        (changedSinceObserved || (!previousStatus && createdDuringSession))) {
         announcedTaskIds.add(task.id);
         addMessage("assistant", task.output);
         const notificationKind = task.description?.toLowerCase().startsWith("reminder:")
@@ -1118,7 +1163,7 @@ async function pollBackgroundTasks() {
           voiceCore.shouldSpeakProactive(communicationPreferences, "suggestion", new Date(), lastSuggestionAt);
         if (canSuggest) {
           lastSuggestionAt = Date.now();
-          void persistVoiceSetting("lastSuggestionAt", lastSuggestionAt).catch(() => {});
+          void persistVoiceSetting("lastSuggestionAt", lastSuggestionAt).catch(() => { });
           addMessage("assistant", suggestion);
           try {
             await speak(suggestion);
@@ -1127,8 +1172,8 @@ async function pollBackgroundTasks() {
           }
         }
       } else if ((task.status === "failed" || task.status === "timed_out") &&
-          !announcedTaskIds.has(task.id) &&
-          (changedSinceObserved || (!previousStatus && createdDuringSession))) {
+        !announcedTaskIds.has(task.id) &&
+        (changedSinceObserved || (!previousStatus && createdDuringSession))) {
         announcedTaskIds.add(task.id);
         addMessage("assistant", `${task.description}: ${task.error}`);
       }
@@ -1152,20 +1197,77 @@ async function pollBackgroundTasks() {
   }
 }
 
-async function runIntegrationAction(action, account) {
+let notificationPollPending = false;
+
+async function pollDesktopNotifications() {
+  if (notificationPollPending || typeof window.jarvis.getNotifications !== "function") {
+    return;
+  }
+  notificationPollPending = true;
+  try {
+    const response = await window.jarvis.getNotifications();
+    const items = Array.isArray(response.data) ? response.data : [];
+    if (!items.length) {
+      return;
+    }
+    const lines = [];
+    for (const item of items) {
+      const who = item.contact || item.title || "someone";
+      const appName = item.app === "whatsapp" ? "WhatsApp" : "Outlook";
+      const body = item.body ? `: ${item.body}` : "";
+      lines.push(`New ${appName} message from ${who}${body}`);
+    }
+    const announcement = lines.join("\n");
+    addMessage("assistant", announcement);
+    const communicationPreferences = voiceSettings || voiceCore.VOICE_PREFERENCE_DEFAULTS;
+    const canSpeak = voiceCore.shouldSpeakProactive(
+      communicationPreferences, "message", new Date(), lastSuggestionAt,
+    );
+    if (canSpeak && !processing && voiceState !== "Speaking" && !activeConversation) {
+      try {
+        await speak(announcement);
+      } catch (error) {
+        setVoiceState("Error", `Message announcement speech failed: ${error.message}`);
+      }
+    }
+  } catch {
+    // Backend may be restarting; notifications are best-effort.
+  } finally {
+    notificationPollPending = false;
+  }
+}
+
+async function runIntegrationAction(action, account, provider) {
+  if (!["google", "whatsapp", "sms"].includes(provider)) {
+    return;
+  }
   let command;
   if (action === "connect") {
-    command = "connect google";
+    if (provider !== "google") {
+      return;
+    }
+    command = `connect ${provider}`;
   } else if (action === "emergency-stop-on") {
+    if (provider !== "google") {
+      return;
+    }
     command = "integration emergency-stop on";
   } else if (action === "emergency-stop-off") {
+    if (provider !== "google") {
+      return;
+    }
     command = "integration emergency-stop off";
   } else if (action === "configure") {
-    command = "configure google";
-  } else if (action === "test" && account) {
-    command = `test google "${account}"`;
+    command = `configure ${provider}`;
+  } else if (action === "test" && provider === "google" && account) {
+    command = `test ${provider} "${account}"`;
+  } else if (action === "test" && (provider === "whatsapp" || provider === "sms")) {
+    command = `test ${provider}`;
   } else if (action === "disconnect" && account) {
-    command = `disconnect google "${account}"`;
+    if (provider !== "google") {
+      return;
+    }
+    command = `disconnect ${provider} "${account}"`;
   } else {
     return;
   }
@@ -1186,6 +1288,13 @@ async function executeCommand(command, spoken = true, originalTranscript = comma
   const speechQueue = spoken ? new voiceCore.StreamingSpeechQueue({
     speak,
     interrupt: () => window.jarvis.interruptSpeech(),
+    onFirstSpeak: () => {
+      // As soon as the first sentence starts playing, mark us as speaking so
+      // the barge-in detector activates and the UI reflects the speaking state.
+      if (voiceState !== "Speaking") {
+        setVoiceState("Speaking");
+      }
+    },
     onError: (error) => reportVoiceError("speech", new Error(`Spoken response was stopped: ${error.message}`)),
   }) : undefined;
   activeSpeechQueue = speechQueue;
@@ -1207,6 +1316,7 @@ async function executeCommand(command, spoken = true, originalTranscript = comma
     updatePipelineDiagnostic("backend", `${spoken ? "spoken" : "typed"} command sent to Go backend`);
     updatePipelineDiagnostic("ai", "dispatched to Go backend; awaiting response");
     const result = await window.jarvis.executeCommand(trimmed, true);
+    awaitingBackend = false;
     updatePipelineDiagnostic("backend", "Go backend responded successfully");
     updatePipelineDiagnostic(
       "ai",
@@ -1260,6 +1370,7 @@ async function executeCommand(command, spoken = true, originalTranscript = comma
       }
     }
   } finally {
+    awaitingBackend = false;
     processing = false;
     if (activeSpeechQueue === speechQueue) {
       activeSpeechQueue = undefined;
@@ -1389,7 +1500,7 @@ microphonePicker.addEventListener("change", () => {
     } else if (listening) {
       await stopCapture();
     }
-  }).catch(() => {});
+  }).catch(() => { });
 });
 whisperModelPicker.addEventListener("change", () => {
   void persistVoiceSetting("whisperModel", whisperModelPicker.value).then((updated) => {
@@ -1404,6 +1515,7 @@ for (const [selector, key] of [
   ["#dnd-enabled", "doNotDisturb"],
   ["#task-announcements", "announceTaskCompletions"],
   ["#reminder-announcements", "announceReminders"],
+  ["#message-announcements", "announceMessages"],
 ]) {
   document.querySelector(selector).addEventListener("change", (event) => {
     void persistVoiceSetting(key, event.currentTarget.checked).catch(() => {
@@ -1435,7 +1547,11 @@ document.querySelector("#refresh-integrations").addEventListener("click", () => 
 integrationsList.addEventListener("click", (event) => {
   const button = event.target.closest("[data-integration-action]");
   if (button) {
-    void runIntegrationAction(button.dataset.integrationAction, button.dataset.account);
+    void runIntegrationAction(
+      button.dataset.integrationAction,
+      button.dataset.account,
+      button.dataset.integrationProvider,
+    );
   }
 });
 backgroundTasks.addEventListener("click", (event) => {
@@ -1488,6 +1604,9 @@ window.jarvis.onAssistantDelta((update) => {
 });
 
 async function initializeDesktop() {
+  // #region agent log
+  agentDebugLog("renderer.js:initializeDesktop", "desktop renderer started", { hasJarvis: Boolean(window.jarvis), hasVoiceCore: Boolean(voiceCore) }, "F");
+  // #endregion
   renderPipelineDiagnostics();
   try {
     voiceSettings = await window.jarvis.getVoiceSettings();
@@ -1523,6 +1642,10 @@ async function initializeDesktop() {
   taskPollTimer = window.setInterval(() => {
     void pollBackgroundTasks();
   }, 5000);
+  void pollDesktopNotifications();
+  window.setInterval(() => {
+    void pollDesktopNotifications();
+  }, 15000);
 }
 
 if (navigator.mediaDevices?.addEventListener) {

@@ -18,14 +18,20 @@ shell command execution.
 - Windows SAPI speech responses with interruption support.
 - Natural-language commands through Ollama by default, or OpenAI/OpenAI-compatible
   APIs when configured.
-- Safe application launching for Chrome, VS Code, and Notepad.
-- Workspace-safe file read, create, append, and recoverable delete operations.
+- Safe application launching for Chrome, Edge, Brave, Firefox, Opera, Vivaldi,
+  VS Code, and Notepad.
+- User-requested HTTP(S) webpage navigation in the default or a selected supported browser.
+- Workspace-safe file and folder listing/creation, read, append, and recoverable delete operations.
 - Recoverable trash and restoration for deleted workspace files.
 - Read-only permission rules for approved folders.
 - Background tasks, reminders, cancellable work, and in-memory task history.
 - Google OAuth integrations for Gmail and Google Calendar, including search,
   read, send/reply/forward/archive/trash, attachment downloads, event listing,
   and event management.
+- Confirmation-gated outbound WhatsApp Cloud API and Twilio SMS text messages.
+- WhatsApp Desktop and Outlook desktop automation through Windows UI
+  Automation: open chats, read visible messages, send/reply with confirmation,
+  send files, start calls, and announce incoming-message notifications.
 - Persistent integration policies, per-recipient email rules, activity audit
   entries, and communication emergency stop.
 - SQLite storage for permissions, accounts, and audit metadata.
@@ -35,6 +41,7 @@ shell command execution.
 
 ```text
 backend/       Go command engine, integrations, permissions, tasks, and CLI
+backend/internal/desktop/  Windows UI Automation client and PowerShell helper
 electron/      Electron desktop app, renderer UI, voice runtime, Whisper installer
 .env.example   Environment variable template
 whisper/       Local Whisper binaries/models used by the installer, ignored by git
@@ -151,7 +158,8 @@ Conversation history is held in memory for the process lifetime and can be
 cleared from the desktop app.
 
 AI actions are restricted to supported application launches, workspace-safe file
-operations, system information, Google integrations, and portfolio scaffolding.
+operations, system information, connected communication integrations, and
+portfolio scaffolding.
 AI cannot run arbitrary shell commands or delete files.
 
 ## Google integrations
@@ -189,16 +197,90 @@ messages or calendar events, downloading attachments, trashing mail, and
 deleting events require confirmation unless an explicit persistent policy
 allows them.
 
+## WhatsApp and SMS
+
+Copy the messaging keys from `.env.example` into the root `.env` file. Configure
+Meta's WhatsApp Cloud API with `JARVIS_WHATSAPP_ACCESS_TOKEN`,
+`JARVIS_WHATSAPP_PHONE_NUMBER_ID`, and the supported Graph API version. Configure
+Twilio with `JARVIS_TWILIO_ACCOUNT_SID`, `JARVIS_TWILIO_AUTH_TOKEN`, and an
+SMS-capable `JARVIS_TWILIO_FROM_NUMBER`. Keep credentials local; do not paste
+them into chat or commit them.
+
+Restart JARVIS, run `configure whatsapp` or `configure sms`, then verify with
+`test whatsapp` or `test sms`. Ask JARVIS to send a message using an E.164
+recipient number (for example `+14155552671`). It always shows the exact
+recipient and message for confirmation before sending, even if a saved
+permission allows that recipient. Only message people who have opted in.
+
+This first messaging slice supports outbound text only. Inbound message reading,
+media, and WhatsApp template messages need additional webhook/provider setup
+and are not included yet. `integration emergency-stop on` blocks all connected
+communication APIs.
+
+## WhatsApp Desktop and Outlook automation
+
+For personal WhatsApp, JARVIS can also drive the installed **WhatsApp Desktop**
+app directly — no Meta developer account, access token, or business verification
+is required. Install WhatsApp from the Microsoft Store, open it, and link your
+account by scanning the QR code. Confirm you can read and send messages manually,
+then restart JARVIS.
+
+The backend controls the app window through Windows UI Automation
+(`backend/internal/desktop/scripts/uia.ps1`, executed via `powershell.exe`).
+Because WhatsApp Desktop is an Electron app with a limited accessibility tree,
+these actions are best-effort and depend on the visible window contents.
+
+Commands:
+
+```text
+whatsapp open                  Launch WhatsApp Desktop (or restore it from the tray)
+whatsapp status                Show whether WhatsApp is running and its window state
+whatsapp search <contact>      Open a chat by contact name
+whatsapp read [limit]          Read visible messages in the open chat
+whatsapp send <contact> <msg>  Send a message (always asks for confirmation)
+whatsapp reply <msg>           Reply in the current chat (confirmation required)
+whatsapp sendfile <contact> <path>  Send a document or image file (confirmation required)
+whatsapp call [contact] [video]     Start a voice or video call (confirmation required)
+whatsapp notifications         List unread WhatsApp conversations
+```
+
+Outlook desktop works the same way:
+
+```text
+outlook open|status|unread|read [limit]|search <query>
+outlook compose <to> <subject> <body>   (confirmation required)
+outlook reply <body>                    (confirmation required)
+outlook notifications
+```
+
+A background watcher polls both apps about every 20 seconds for unread
+conversations and queues announcements; the desktop app drains them with the
+`notifications` command and speaks them aloud when message announcements are
+enabled (Settings → "Speak new WhatsApp and Outlook messages").
+
+All desktop sends, replies, file transfers, and calls require confirmation and
+are written to the integration audit log under the `whatsapp-desktop` and
+`outlook` providers. Saved policies work too, for example:
+
+```text
+integration permission whatsapp-desktop * send_message Mom allow
+integration permission outlook * send_message boss@example.com confirm
+```
+
+Reads and notifications are allowed by default but can be denied with
+`deny`. `integration emergency-stop on` pauses desktop automation as well.
+
 ## Backend commands
 
 The interactive assistant supports commands including:
 
 - `help`
-- `open`, `create`, `read`, `append`, `delete`
+- `open`, `browse`, `list`, `mkdir`, `create`, `read`, `append`, `delete`
 - `system`
 - `permissions`, `permission`
 - `trash`, `restore <id>`
 - `integrations`, `connect`, `disconnect`, `configure`, `test`, `integration`
+- `whatsapp`, `outlook`, `notifications`
 - `tasks`, `cancel`, `remind`
 - `exit`
 
@@ -208,6 +290,11 @@ Some supported Hindi commands include:
 - `सिस्टम जानकारी`
 - `फाइल बनाओ <नाम> <टेक्स्ट>`
 - `फाइल पढ़ो <नाम>`
+
+Use `browse https://example.com` to open a link in the default browser, or
+`browse edge https://example.com` to select Chrome, Edge, Brave, Firefox, Opera,
+or Vivaldi. This opens a webpage only; page reading, clicking, and typing are
+not yet supported.
 
 Writes remain inside the selected workspace. Reading outside the workspace
 requires explicit read-only folder approval. File deletion always requires
@@ -219,11 +306,13 @@ confirmation and moves files to recoverable workspace trash.
 - Application launching is limited to an allowlist.
 - File writes stay inside the selected workspace.
 - External folders can only receive read-only permission.
-- File deletion and sensitive Google operations require confirmation.
+- File deletion and all WhatsApp/SMS/desktop sends require confirmation.
+- Desktop automation only drives the visible WhatsApp/Outlook windows and never
+  touches credentials, cookies, or app data stores.
 - Unknown email recipients require confirmation.
 - Persistent per-recipient email permissions can allow trusted contacts.
-- OAuth tokens are stored in the OS credential vault, not SQLite.
-- Google communication can be blocked with the integration emergency stop.
+- Google OAuth tokens are stored in the OS credential vault, not SQLite.
+- All configured communication APIs can be blocked with the integration emergency stop.
 - Attachment downloads are limited to 25 MiB and remain workspace-bound.
 
 ## Testing

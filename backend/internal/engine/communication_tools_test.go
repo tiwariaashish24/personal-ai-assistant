@@ -128,6 +128,132 @@ func TestUnknownGmailRecipientRequiresAndUsesExactConfirmation(t *testing.T) {
 	}
 }
 
+func TestSMSRequiresConfirmationAndAuditsSuccessfulSend(t *testing.T) {
+	assistant, _ := newTestEngine(t)
+	var sendCount int
+	apiServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodPost || request.URL.Path != "/2010-04-01/Accounts/AC123/Messages.json" {
+			http.NotFound(writer, request)
+			return
+		}
+		sendCount++
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(`{"sid":"SM123"}`))
+	}))
+	defer apiServer.Close()
+
+	if err := assistant.integrations.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err := integrations.OpenStore(filepath.Join(t.TempDir(), "integrations.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := integrations.NewManager(store, &testIntegrationVault{values: make(map[string][]byte)}, integrations.GoogleOAuthConfig{}, integrations.MessagingConfig{
+		Twilio: integrations.TwilioConfig{
+			AccountSID: "AC123",
+			AuthToken:  "token",
+			FromNumber: "+14155550100",
+			APIBase:    apiServer.URL,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assistant.integrations = manager
+
+	var completionRequests int
+	aiServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		completionRequests++
+		_, _ = writer.Write([]byte(`{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"sms-1","type":"function","function":{"name":"send_sms","arguments":"{\"recipient\":\"+14155552671\",\"body\":\"Hello there\"}"}}]}}]}`))
+	}))
+	defer aiServer.Close()
+	assistant.ai = &aiAssistant{client: aiServer.Client(), endpoint: aiServer.URL, model: "test"}
+
+	command := "send an SMS to +14155552671 saying Hello there"
+	result, err := assistant.Execute(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(result.Confirmation, "+14155552671") || !strings.Contains(result.Confirmation, "Hello there") || sendCount != 0 {
+		t.Fatalf("confirmation = %q, send count = %d", result.Confirmation, sendCount)
+	}
+	result, err = assistant.ExecuteConfirmed(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Output != "Sent SMS SM123 to +14155552671." || sendCount != 1 || completionRequests != 1 {
+		t.Fatalf("confirmed result = %#v, sends = %d, AI completions = %d", result, sendCount, completionRequests)
+	}
+	events, err := assistant.integrations.AuditTrail(10)
+	if err != nil || len(events) != 1 || events[0].Provider != integrations.TwilioSMS ||
+		events[0].Action != "send_message" || events[0].Result != "success" {
+		t.Fatalf("SMS audit events = %#v, error = %v", events, err)
+	}
+}
+
+func TestWhatsAppRequiresConfirmationBeforeSending(t *testing.T) {
+	assistant, _ := newTestEngine(t)
+	var sendCount int
+	apiServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodPost || request.URL.Path != "/v22.0/123456/messages" {
+			http.NotFound(writer, request)
+			return
+		}
+		sendCount++
+		if request.Header.Get("Authorization") != "Bearer whatsapp-token" {
+			t.Errorf("WhatsApp authorization = %q", request.Header.Get("Authorization"))
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(`{"messages":[{"id":"wamid.123"}]}`))
+	}))
+	defer apiServer.Close()
+
+	if err := assistant.integrations.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err := integrations.OpenStore(filepath.Join(t.TempDir(), "integrations.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := integrations.NewManager(store, &testIntegrationVault{values: make(map[string][]byte)}, integrations.GoogleOAuthConfig{}, integrations.MessagingConfig{
+		WhatsApp: integrations.WhatsAppConfig{
+			AccessToken:   "whatsapp-token",
+			PhoneNumberID: "123456",
+			APIVersion:    "v22.0",
+			APIBase:       apiServer.URL,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assistant.integrations = manager
+
+	var completionRequests int
+	aiServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		completionRequests++
+		_, _ = writer.Write([]byte(`{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"wa-1","type":"function","function":{"name":"send_whatsapp","arguments":"{\"recipient\":\"+14155552671\",\"body\":\"Hello there\"}"}}]}}]}`))
+	}))
+	defer aiServer.Close()
+	assistant.ai = &aiAssistant{client: aiServer.Client(), endpoint: aiServer.URL, model: "test"}
+
+	command := "send a WhatsApp message to +14155552671 saying Hello there"
+	result, err := assistant.Execute(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(result.Confirmation, "+14155552671") || !strings.Contains(result.Confirmation, "Hello there") || sendCount != 0 {
+		t.Fatalf("confirmation = %q, send count = %d", result.Confirmation, sendCount)
+	}
+	result, err = assistant.ExecuteConfirmed(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Output != "Sent WhatsApp message wamid.123 to +14155552671." || sendCount != 1 || completionRequests != 1 {
+		t.Fatalf("confirmed result = %#v, sends = %d, AI completions = %d", result, sendCount, completionRequests)
+	}
+}
+
 func TestGoogleActionFailureIsAudited(t *testing.T) {
 	assistant, _ := newTestEngine(t)
 	_, err := assistant.executeAndAudit(integrations.AuditEvent{
