@@ -5,14 +5,17 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https: http://127.0.0.1:7298; img-src 'self' data:"
-    />
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https: http://127.0.0.1:7485; img-src 'self' data:" />
     <title>JARVIS Voice Assistant</title>
     <link rel="stylesheet" href="styles.css" />
+    <script src="vendor/glowdots/index.global.js" defer></script>
+    <script src="vendor/glowdots/shapes.global.js" defer></script>
+    <script src="fx.js" defer></script>
     <script src="voice-core.js" defer></script>
     <script src="renderer.js" defer></script>
   </head>
   <body>
+    <div id="fx-background" aria-hidden="true"></div>
     <main class="app-shell">
       <header class="topbar">
         <div class="brand" aria-label="JARVIS">
@@ -28,33 +31,38 @@
               <option value="en-IN">Hinglish</option>
             </select>
           </label>
-          <button id="workspace-button" class="workspace-button" type="button">Workspace</button>
-          <button id="integrations-button" class="workspace-button" type="button">Connections</button>
+          <button id="workspace-button" class="workspace-button"
+            type="button">Workspace</button>
+          <button id="integrations-button" class="workspace-button"
+            type="button">Connections</button>
         </div>
       </header>
 
       <section class="assistant-panel" aria-labelledby="assistant-title">
         <div class="orb-wrap" aria-hidden="true">
-          <div id="orb" class="orb">
-            <span></span>
-          </div>
+          <div id="fx-orb"></div>
         </div>
-        <p id="status" class="status" role="status" aria-live="polite">Offline</p>
-        <p id="voice-detail" class="voice-detail">Install the offline voice runtime to begin.</p>
+        <p id="status" class="status" role="status"
+          aria-live="polite">Offline</p>
+        <p id="voice-detail" class="voice-detail">Install the offline voice
+          runtime to begin.</p>
         <h1 id="assistant-title">At your service.</h1>
-        <p class="subtitle">Say <strong>“Hey Jarvis”</strong> once, then speak naturally.</p>
+        <p class="subtitle">Say <strong>“Hey Jarvis”</strong> once, then speak
+          naturally.</p>
 
         <div class="voice-controls">
-          <button id="microphone-button" class="microphone-button" type="button">
+          <button id="microphone-button" class="microphone-button"
+            type="button">
             <span class="mic-icon" aria-hidden="true"></span>
             <span id="microphone-label">Pause listening</span>
           </button>
-          <button id="mute-button" class="mute-button" type="button">Mute microphone</button>
+          <button id="mute-button" class="mute-button" type="button">Mute
+            microphone</button>
         </div>
         <label class="microphone-picker" for="microphone-device">
           <span>Input device</span>
           <select id="microphone-device">
-            <option value="">System default</option>
+            <option value>System default</option>
           </select>
         </label>
         <div class="input-level">
@@ -62,7 +70,8 @@
           <meter id="input-level-meter" min="0" max="1" value="0"></meter>
           <output id="input-level-label">-inf dBFS</output>
         </div>
-        <p id="microphone-privacy" class="hint">Microphone starts only after local voice setup and permission.</p>
+        <p id="microphone-privacy" class="hint">Microphone starts only after
+          local voice setup and permission.</p>
       </section>
 
       <section class="pipeline-panel" aria-labelledby="pipeline-title">
@@ -107,16 +116,21 @@
           <label for="quiet-hours-end">Quiet hours end</label>
           <input id="quiet-hours-end" type="time" value="08:00" />
           <label for="proactive-cooldown">Suggestion cooldown (minutes)</label>
-          <input id="proactive-cooldown" type="number" min="1" max="1440" value="30" />
+          <input id="proactive-cooldown" type="number" min="1" max="1440"
+            value="30" />
         </div>
-        <p class="hint">Quiet hours and do-not-disturb keep task and reminder updates visible but silent.</p>
+        <p class="hint">Quiet hours and do-not-disturb keep task and reminder
+          updates visible but silent.</p>
       </details>
 
       <details class="settings-panel diagnostics-panel">
         <summary>Performance diagnostics</summary>
-        <button id="diagnostics-button" class="workspace-button" type="button">Measure now</button>
-        <pre id="diagnostics-output" class="diagnostics-output">Diagnostics run only when requested.</pre>
-        <pre id="latency-output" class="diagnostics-output">Voice latency: not measured</pre>
+        <button id="diagnostics-button" class="workspace-button"
+          type="button">Measure now</button>
+        <pre id="diagnostics-output"
+          class="diagnostics-output">Diagnostics run only when requested.</pre>
+        <pre id="latency-output"
+          class="diagnostics-output">Voice latency: not measured</pre>
       </details>
 
       <section class="command-panel" aria-label="Command input">
@@ -126,18 +140,19 @@
             id="command-input"
             type="text"
             autocomplete="off"
-            placeholder="Type a command…"
-          />
+            placeholder="Type a command…" />
           <button type="submit">Send</button>
         </form>
         <p class="examples">
-          Try: <button type="button" data-command="open notepad">open notepad</button>
+          Try: <button type="button" data-command="open notepad">open
+            notepad</button>
           <span>·</span>
           <button type="button" data-command="system">system status</button>
           <span>·</span>
           <button type="button" data-command="permissions">permissions</button>
           <span>·</span>
-          <button type="button" data-command="remind 10m take a break">remind me in 10 minutes</button>
+          <button type="button" data-command="remind 10m take a break">remind me
+            in 10 minutes</button>
           <span>·</span>
           <button type="button" data-command="help">help</button>
         </p>
@@ -147,7 +162,8 @@
         <div class="section-heading">
           <div>
             <h2 id="tasks-title">Background tasks</h2>
-            <p class="integrations-intro">Reminders and longer-running work continue while the dashboard is hidden.</p>
+            <p class="integrations-intro">Reminders and longer-running work
+              continue while the dashboard is hidden.</p>
           </div>
         </div>
         <div id="background-tasks" class="background-tasks" aria-live="polite">
@@ -159,11 +175,15 @@
         <div class="section-heading">
           <div>
             <h2 id="integrations-title">Connected applications</h2>
-            <p class="integrations-intro">Connect services using their official authorization flow. Credentials stay in the OS credential vault.</p>
+            <p class="integrations-intro">Connect services using their official
+              authorization flow. Credentials stay in the OS credential
+              vault.</p>
           </div>
-          <button id="refresh-integrations" class="clear-button" type="button">Refresh</button>
+          <button id="refresh-integrations" class="clear-button"
+            type="button">Refresh</button>
         </div>
-        <div id="integrations-list" class="integrations-list" aria-live="polite">
+        <div id="integrations-list" class="integrations-list"
+          aria-live="polite">
           <p class="empty-state">Loading connection status…</p>
         </div>
       </section>
@@ -171,15 +191,18 @@
       <section class="conversation-panel" aria-labelledby="conversation-title">
         <div class="section-heading">
           <h2 id="conversation-title">Conversation</h2>
-          <button id="clear-button" class="clear-button" type="button">Clear</button>
+          <button id="clear-button" class="clear-button"
+            type="button">Clear</button>
         </div>
         <div id="conversation" class="conversation" aria-live="polite">
-          <p class="empty-state">Your recent commands and JARVIS responses will appear here.</p>
+          <p class="empty-state">Your recent commands and JARVIS responses will
+            appear here.</p>
         </div>
       </section>
 
       <footer>
-        <span class="privacy-indicator"><i></i> <span id="microphone-indicator">Microphone is off</span></span>
+        <span class="privacy-indicator"><i></i> <span
+            id="microphone-indicator">Microphone is off</span></span>
         <span id="workspace-path" class="workspace-path"></span>
       </footer>
     </main>
