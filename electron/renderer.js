@@ -1,4 +1,17 @@
 const voiceCore = window.JarvisVoiceCore;
+// #region agent log
+function agentDebugLog(location, message, data, hypothesisId) {
+  const payload = { sessionId: "d05751", location, message, data, timestamp: Date.now(), hypothesisId };
+  fetch("http://127.0.0.1:7485/ingest/4c2f2983-d537-441e-95ea-664c06b9414d", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Debug-Session-Id": "d05751" },
+    body: JSON.stringify(payload),
+  }).catch(() => {});
+  try {
+    window.jarvis.debugAgentLog(payload);
+  } catch {}
+}
+// #endregion
 const microphoneButton = document.querySelector("#microphone-button");
 const microphoneLabel = document.querySelector("#microphone-label");
 const muteButton = document.querySelector("#mute-button");
@@ -48,6 +61,9 @@ let lastAcceptedTranscriptAt = 0;
 let lastSuggestionAt = 0;
 let inputLevelUpdatedAt = 0;
 let activeCommandStartedAt = 0;
+// Two-way conversation: track when JARVIS finishes speaking so we can
+// immediately open listening again without requiring another wake phrase.
+let isSpeaking = false;
 const latencyMetrics = {
   transcriptionMs: null,
   firstAiTokenMs: null,
@@ -205,6 +221,7 @@ async function speak(text) {
   bargeInRequested = false;
   currentSpokenText = text;
   spokenEchoWindowUntil = Number.POSITIVE_INFINITY;
+  isSpeaking = true;
   setVoiceState("Speaking");
   try {
     await window.jarvis.speak(text);
@@ -213,7 +230,15 @@ async function speak(text) {
     reportVoiceError("speech", error);
     throw error;
   } finally {
-    spokenEchoWindowUntil = Date.now() + 5000;
+    isSpeaking = false;
+    spokenEchoWindowUntil = Date.now() + 2500;
+    // After JARVIS finishes speaking, if we're in an active conversation and
+    // not still processing, switch back to Listening so the user can speak
+    // naturally without saying "Hey Jarvis" again.
+    if (listening && activeConversation && !processing) {
+      setVoiceState("Listening");
+      refreshConversationSession();
+    }
   }
 }
 
@@ -221,6 +246,7 @@ async function interruptCurrentSpeech() {
   updatePipelineDiagnostic("speech", "cancelled by voice interruption");
   currentSpokenText = "";
   spokenEchoWindowUntil = 0;
+  isSpeaking = false;
   if (activeSpeechQueue) {
     await activeSpeechQueue.cancel();
     return;
@@ -602,7 +628,11 @@ async function startCapture() {
         if (utterance) {
           const durationSeconds = utterance.length / context.sampleRate;
           updatePipelineDiagnostic("lastUtterance", `${durationSeconds.toFixed(2)} seconds`);
-          if (voiceCore.isSpeechLikeAudio(utterance, context.sampleRate)) {
+          const speechLike = voiceCore.isSpeechLikeAudio(utterance, context.sampleRate);
+          // #region agent log
+          agentDebugLog("renderer.js:vad", "utterance segmented", { durationSeconds, speechLike, voiceState, activeConversation, processing }, "D");
+          // #endregion
+          if (speechLike) {
             updatePipelineDiagnostic("vad", "utterance accepted; sending to Whisper");
             queueTranscription(utterance, context.sampleRate);
           } else {
@@ -694,10 +724,14 @@ function refreshConversationSession() {
   document.body.classList.add("is-awake");
   window.clearTimeout(conversationTimer);
   conversationTimer = window.setTimeout(() => {
-    if (processing || voiceState === "Speaking") {
+    // Extend the session while JARVIS is still speaking or processing.
+    if (processing || isSpeaking || voiceState === "Speaking") {
       refreshConversationSession();
       return;
     }
+    // #region agent log
+    agentDebugLog("renderer.js:sessionTimeout", "conversation session expired", { voiceState, processing, listening }, "B");
+    // #endregion
     activeConversation = false;
     updateSessionDiagnostic();
     document.body.classList.remove("is-awake");
@@ -723,6 +757,7 @@ function queueTranscription(samples, sampleRate) {
     let failed = false;
     const durationSeconds = samples.length / sampleRate;
     updatePipelineDiagnostic("transcription", `encoding ${durationSeconds.toFixed(2)} second utterance`);
+    // Don't interrupt the Speaking state — barge-in is handled separately.
     if (voiceState !== "Speaking") {
       setVoiceState("Thinking", "Checking speech locally.");
     }
@@ -746,7 +781,11 @@ function queueTranscription(samples, sampleRate) {
         "transcription",
         transcript ? `transcript received in ${latencyMetrics.transcriptionMs} ms` : "Whisper returned no text",
       );
-      if (!voiceCore.isValidTranscript(transcript)) {
+      const valid = voiceCore.isValidTranscript(transcript);
+      // #region agent log
+      agentDebugLog("renderer.js:transcribe", "whisper transcript", { transcript: String(transcript || "").slice(0, 200), valid, voiceState, activeConversation, processing }, "A");
+      // #endregion
+      if (!valid) {
         updatePipelineDiagnostic("wakeWord", "transcript rejected as empty, invalid, or hallucinated");
         return;
       }
@@ -769,7 +808,9 @@ function queueTranscription(samples, sampleRate) {
       failed = true;
       reportVoiceError("transcription", error);
     } finally {
-      if (voiceCore.shouldRestoreListeningStatus({ listening, voiceState, processing, failed })) {
+      // Restore listening state only when JARVIS is not currently speaking
+      // (the speak() function manages its own state transition back to Listening).
+      if (voiceCore.shouldRestoreListeningStatus({ listening, voiceState, processing, failed }) && !isSpeaking) {
         setVoiceState(activeConversation ? "Listening" : "Standby");
       }
     }
@@ -789,11 +830,18 @@ async function handleTranscript(transcript) {
   if (!listening || !safeTranscript) {
     return false;
   }
-  const mayBeEcho = voiceState === "Speaking" || Date.now() < spokenEchoWindowUntil;
+  // Echo suppression: use isSpeaking flag (live speaking) OR the echo window
+  // (shortly after speech). Both must match content to be suppressed.
+  const mayBeEcho = isSpeaking || voiceState === "Speaking" || Date.now() < spokenEchoWindowUntil;
   if (mayBeEcho && voiceCore.resemblesEcho(safeTranscript, currentSpokenText)) {
+    // #region agent log
+    agentDebugLog("renderer.js:handleTranscript", "transcript dropped as echo", { safeTranscript: safeTranscript.slice(0, 200), voiceState, activeConversation, echoWindowMs: spokenEchoWindowUntil - Date.now() }, "C");
+    // #endregion
     return false;
   }
-  if (voiceState === "Speaking") {
+  // If JARVIS is currently speaking and the user's words don't look like an
+  // echo, treat it as a barge-in and interrupt.
+  if (isSpeaking || voiceState === "Speaking") {
     await interruptCurrentSpeech();
   }
   const wake = voiceCore.extractWakeCommand(safeTranscript);
@@ -804,6 +852,9 @@ async function handleTranscript(transcript) {
   );
   const resolvedCommand = voiceCore.resolveConversationCommand(safeTranscript, activeConversation);
   const command = resolvedCommand === null ? null : voiceCore.normalizeCommand(resolvedCommand);
+  // #region agent log
+  agentDebugLog("renderer.js:handleTranscript", "transcript routing", { safeTranscript: safeTranscript.slice(0, 200), wakeActivated: wake.activated, wakeCommand: String(wake.command || "").slice(0, 200), hadActiveConversation, command, voiceState, processing }, "A");
+  // #endregion
   if (command === null) {
     return false;
   }
@@ -1115,6 +1166,13 @@ async function executeCommand(command, spoken = true, originalTranscript = comma
   const speechQueue = spoken ? new voiceCore.StreamingSpeechQueue({
     speak,
     interrupt: () => window.jarvis.interruptSpeech(),
+    onFirstSpeak: () => {
+      // As soon as the first sentence starts playing, mark us as speaking so
+      // the barge-in detector activates and the UI reflects the speaking state.
+      if (voiceState !== "Speaking") {
+        setVoiceState("Speaking");
+      }
+    },
     onError: (error) => reportVoiceError("speech", new Error(`Spoken response was stopped: ${error.message}`)),
   }) : undefined;
   activeSpeechQueue = speechQueue;
@@ -1167,10 +1225,16 @@ async function executeCommand(command, spoken = true, originalTranscript = comma
       activeSpeechQueue = undefined;
     }
     activeCommandStartedAt = 0;
-    if (listening && activeConversation) {
+    // #region agent log
+    agentDebugLog("renderer.js:executeCommand", "command finished", { trimmed: trimmed.slice(0, 200), spoken, listening, activeConversation, voiceState, processing }, "F");
+    // #endregion
+    // If we're in an active conversation and not currently speaking (speech
+    // already finished and handled its own state transition in speak()), reset
+    // to Listening so the user can follow up naturally.
+    if (listening && activeConversation && voiceState !== "Speaking" && !isSpeaking) {
       refreshConversationSession();
-    }
-    if (listening && voiceState !== "Speaking" && voiceState !== "Error") {
+      setVoiceState("Listening");
+    } else if (listening && voiceState !== "Speaking" && voiceState !== "Error" && !isSpeaking) {
       setVoiceState(activeConversation ? "Listening" : "Standby");
     }
   }
@@ -1377,6 +1441,9 @@ window.jarvis.onAssistantDelta((update) => {
 });
 
 async function initializeDesktop() {
+  // #region agent log
+  agentDebugLog("renderer.js:initializeDesktop", "desktop renderer started", { hasJarvis: Boolean(window.jarvis), hasVoiceCore: Boolean(voiceCore) }, "F");
+  // #endregion
   renderPipelineDiagnostics();
   try {
     voiceSettings = await window.jarvis.getVoiceSettings();

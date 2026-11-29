@@ -429,7 +429,9 @@
 
   function extractWakeCommand(value) {
     const text = String(value || "").normalize("NFKC");
-    const pattern = /(?:^|[\s,!?।])(?:hey\s+jarvis|hi\s+jarvis|okay\s+jarvis|ok\s+jarvis|हे\s*जार्विस|है\s*जार्विस|\.\s*जार्विस)(?=$|[\s,!?।])/iu;
+    // Require a greeting prefix so ordinary mentions of the name don't trigger.
+    // Whisper mishearings like "hey service" or "hey jervis" still activate.
+    const pattern = /(?:^|[\s,!?।])(?:(?:hey|hi|okay|ok|hay)\s+(?:jarvis|jervis|jarbis|jarvas|service|sarvis|charvis|jarviss|jarviz)|हे\s*जार्विस|है\s*जार्विस|\.\s*जार्विस)(?=$|[\s,!?।])/iu;
     const match = pattern.exec(text);
     if (!match) {
       return { activated: false, command: "" };
@@ -570,7 +572,7 @@
     constructor(options = {}) {
       this.sampleRate = options.sampleRate || TARGET_SAMPLE_RATE;
       this.threshold = options.threshold ?? 0.012;
-      this.silenceSamples = Math.floor(this.sampleRate * (options.silenceMs || 700) / 1000);
+      this.silenceSamples = Math.floor(this.sampleRate * (options.silenceMs || 600) / 1000);
       this.minimumSamples = Math.floor(this.sampleRate * (options.minimumMs || 180) / 1000);
       this.maximumSamples = Math.floor(this.sampleRate * (options.maximumMs || 12000) / 1000);
       this.preRollSamples = Math.floor(this.sampleRate * (options.preRollMs || 240) / 1000);

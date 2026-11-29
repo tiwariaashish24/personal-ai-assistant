@@ -2,8 +2,25 @@ const { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, session, Tray } 
 const { spawn } = require("node:child_process");
 const readline = require("node:readline");
 const fs = require("node:fs/promises");
+const { appendFileSync } = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+
+// #region agent log
+function agentDebugLog(payload) {
+  try {
+    appendFileSync(
+      path.join(__dirname, "..", "debug-d05751.log"),
+      `${JSON.stringify({ sessionId: "d05751", timestamp: Date.now(), ...payload })}\n`,
+    );
+  } catch {}
+  fetch("http://127.0.0.1:7485/ingest/4c2f2983-d537-441e-95ea-664c06b9414d", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Debug-Session-Id": "d05751" },
+    body: JSON.stringify({ sessionId: "d05751", timestamp: Date.now(), ...payload }),
+  }).catch(() => {});
+}
+// #endregion
 const { VoiceRuntime } = require("./voice-runtime.cjs");
 const voiceCore = require("./voice-core.js");
 const { appendVoiceDiagnostic } = require("./voice-diagnostics.cjs");
@@ -215,11 +232,27 @@ async function transcribeAudio(event, audio, language) {
   checkTrustedWindow(event);
   try {
     const transcript = await voiceRuntime.transcribe(audio, language);
+    // #region agent log
+    agentDebugLog({
+      location: "main.cjs:transcribeAudio",
+      message: "main transcription result",
+      data: { language, transcript: String(transcript || "").slice(0, 200), available: voiceAvailability?.available },
+      hypothesisId: "A",
+    });
+    // #endregion
     if (!transcript) {
       return "";
     }
     return transcript;
   } catch (error) {
+    // #region agent log
+    agentDebugLog({
+      location: "main.cjs:transcribeAudio",
+      message: "main transcription failed",
+      data: { language, error: error.message, available: voiceAvailability?.available },
+      hypothesisId: "A",
+    });
+    // #endregion
     setVoiceState("Error", error.message);
     throw error;
   }
@@ -579,6 +612,12 @@ function registerIPC() {
   });
   ipcMain.handle("jarvis:voice-transcribe", transcribeAudio);
   ipcMain.handle("jarvis:voice-speak", speakText);
+  ipcMain.handle("jarvis:voice-diagnostic-log", writeVoiceDiagnostic);
+  // #region agent log
+  ipcMain.on("jarvis:debug-agent-log", (_event, payload) => {
+    agentDebugLog(payload && typeof payload === "object" ? payload : { message: "invalid-debug-payload" });
+  });
+  // #endregion
   ipcMain.handle("jarvis:voice-interrupt", (event) => {
     checkTrustedWindow(event);
     return voiceRuntime.interrupt();
@@ -666,9 +705,25 @@ if (singleInstanceLock) {
   app.on("second-instance", () => showDashboard());
   app.whenReady().then(async () => {
     await loadVoicePreferences();
-    const voiceDirectory = path.join(app.getPath("userData"), "voice");
+    workspaceDirectory = path.join(app.getPath("documents"), "JARVIS");
+    await fs.mkdir(workspaceDirectory, { recursive: true });
+
+    // The Whisper runtime may live in userData or in the legacy %APPDATA%\JARVIS\voice
+    // directory used by install-whisper.ps1; probe both before falling back.
+    const voiceCandidates = [
+      path.join(app.getPath("userData"), "voice"),
+      path.join(app.getPath("appData"), "JARVIS", "voice"),
+    ];
+    let resolvedVoiceDirectory = voiceCandidates[0];
+    for (const candidate of voiceCandidates) {
+      try {
+        await fs.access(path.join(candidate, process.platform === "win32" ? "whisper-cli.exe" : "whisper-cli"));
+        resolvedVoiceDirectory = candidate;
+        break;
+      } catch {}
+    }
     voiceRuntime = new VoiceRuntime({
-      voiceDirectory,
+      voiceDirectory: resolvedVoiceDirectory,
       onState: (state) => {
         const nextState = state === "Speaking"
           ? state
@@ -693,6 +748,19 @@ if (singleInstanceLock) {
       voicePreferences.whisperModel = voiceRuntime.selectedModel;
     }
     voiceAvailability = await voiceRuntime.availability();
+    // #region agent log
+    agentDebugLog({
+      location: "main.cjs:whenReady",
+      message: "voice runtime initialized",
+      data: {
+        available: voiceAvailability.available,
+        message: voiceAvailability.message,
+        voiceDirectory: resolvedVoiceDirectory,
+        selectedModel: voiceRuntime.selectedModel,
+      },
+      hypothesisId: "A",
+    });
+    // #endregion
     if (!voiceAvailability.available) {
       setVoiceState("Offline", voiceAvailability.message);
     }
@@ -706,8 +774,6 @@ if (singleInstanceLock) {
       }
     }
     await saveVoicePreferences();
-    workspaceDirectory = path.join(app.getPath("documents"), "JARVIS");
-    await fs.mkdir(workspaceDirectory, { recursive: true });
 
     session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
       callback(permission === "media" && mainWindow !== undefined && webContents === mainWindow.webContents);
