@@ -1,21 +1,21 @@
 :root {
   color-scheme: dark;
   font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
-  color: #ede9fe;
-  background: #05060e;
+  color: #e8eef8;
+  background: #060a13;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
-  --muted: #94a3b8;
-  --faint: #64748b;
-  --line: rgba(167, 139, 250, 0.16);
-  --line-strong: rgba(167, 139, 250, 0.28);
-  --panel: rgba(11, 13, 28, 0.76);
-  --panel-solid: #0b0d1c;
-  --cyan: #a78bfa;
-  --cyan-soft: rgba(139, 92, 246, 0.16);
-  --indigo: #7c3aed;
+  --muted: #8494ad;
+  --faint: #5d6b84;
+  --line: rgba(148, 163, 184, 0.14);
+  --line-strong: rgba(148, 163, 184, 0.24);
+  --panel: rgba(13, 19, 33, 0.72);
+  --panel-solid: #0d1321;
+  --cyan: #38e1ff;
+  --cyan-soft: rgba(56, 225, 255, 0.14);
+  --indigo: #6366f1;
   --radius: 16px;
-  --shadow: 0 12px 40px rgba(2, 4, 14, 0.65);
+  --shadow: 0 12px 40px rgba(2, 6, 18, 0.55);
 }
 
 * {

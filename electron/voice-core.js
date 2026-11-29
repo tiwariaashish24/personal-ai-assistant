@@ -97,7 +97,7 @@
       }
     }
     if (Number.isInteger(saved.proactiveCooldownMinutes) &&
-        saved.proactiveCooldownMinutes >= 1 && saved.proactiveCooldownMinutes <= 1440) {
+      saved.proactiveCooldownMinutes >= 1 && saved.proactiveCooldownMinutes <= 1440) {
       preferences.proactiveCooldownMinutes = saved.proactiveCooldownMinutes;
     }
     if (Number.isFinite(saved.lastSuggestionAt) && saved.lastSuggestionAt >= 0) {
@@ -119,7 +119,7 @@
 
   function isWithinQuietHours(date, start, end) {
     if (!/^([01]\d|2[0-3]):[0-5]\d$/u.test(start) ||
-        !/^([01]\d|2[0-3]):[0-5]\d$/u.test(end) || start === end) {
+      !/^([01]\d|2[0-3]):[0-5]\d$/u.test(end) || start === end) {
       return false;
     }
     const currentMinutes = date.getHours() * 60 + date.getMinutes();
@@ -134,7 +134,7 @@
   function shouldSpeakProactive(preferences, kind, now = new Date(), lastSuggestionAt = 0) {
     const date = now instanceof Date ? now : new Date(now);
     if (preferences.doNotDisturb ||
-        isWithinQuietHours(date, preferences.quietHoursStart, preferences.quietHoursEnd)) {
+      isWithinQuietHours(date, preferences.quietHoursStart, preferences.quietHoursEnd)) {
       return false;
     }
     if (kind === "reminder") {
@@ -157,7 +157,7 @@
     const description = sanitizeTranscript(task?.description).toLocaleLowerCase();
     const output = sanitizeTranscript(task?.output).toLocaleLowerCase();
     if (description.startsWith("reminder:") ||
-        !/\b(created|saved|updated|generated|completed|ready)\b/u.test(output)) {
+      !/\b(created|saved|updated|generated|completed|ready)\b/u.test(output)) {
       return "";
     }
     return "Would you like me to review or open the completed result?";
@@ -194,12 +194,12 @@
 
   function isSpeechLikeAudio(samples, sampleRate = TARGET_SAMPLE_RATE) {
     if (!(samples instanceof Float32Array) || sampleRate <= 0 ||
-        samples.length < sampleRate * 0.25) {
+      samples.length < sampleRate * 0.25) {
       return false;
     }
     const stats = analyzeAudio(samples);
     if (stats.rms < 0.006 || stats.peak < 0.015 || stats.clippedRatio > 0.12 ||
-        stats.zeroCrossingRate < 0.002 || stats.zeroCrossingRate > 0.48) {
+      stats.zeroCrossingRate < 0.002 || stats.zeroCrossingRate > 0.48) {
       return false;
     }
     const frameSize = Math.max(80, Math.floor(sampleRate * 0.01));
@@ -258,9 +258,9 @@
   class StreamingSpeechQueue {
     constructor({
       speak,
-      interrupt = () => {},
-      onFirstSpeak = () => {},
-      onError = () => {},
+      interrupt = () => { },
+      onFirstSpeak = () => { },
+      onError = () => { },
       maxSentences = 12,
       maxQueuedCharacters = 2400,
       maxSentenceCharacters = 120,  // speak first chunk sooner during streaming
@@ -296,8 +296,8 @@
       this.hasContent = this.hasContent || Boolean(delta.trim());
       this.extractSentences(false);
       if (this.queue.length + (this.active ? 1 : 0) > this.maxSentences ||
-          this.buffer.length + this.queue.reduce((total, sentence) => total + sentence.length, 0) >
-            this.maxQueuedCharacters) {
+        this.buffer.length + this.queue.reduce((total, sentence) => total + sentence.length, 0) >
+        this.maxQueuedCharacters) {
         this.fail(new Error("Speech queue limit reached; remaining text is available on screen."));
         return false;
       }
@@ -316,8 +316,8 @@
         this.queue.push(remaining);
       }
       if (this.queue.length + (this.active ? 1 : 0) > this.maxSentences ||
-          this.queue.reduce((total, sentence) => total + sentence.length, 0) >
-            this.maxQueuedCharacters) {
+        this.queue.reduce((total, sentence) => total + sentence.length, 0) >
+        this.maxQueuedCharacters) {
         this.fail(new Error("Speech queue limit reached; remaining text is available on screen."));
         return;
       }
@@ -432,8 +432,7 @@
 
   function extractWakeCommand(value) {
     const text = String(value || "").normalize("NFKC").trim();
-    // Only the opening words may carry the wake phrase; common Whisper mishearings are allowed.
-    const pattern = /^(?:(?:(?:hey|hi|okay|ok|here'?s|here\s+is|he'?s|he\s+is|हे|है)[\s,.:;!?।-]*)?(?:jarvis|jervis|jarvice|javis|jarves|jarwis|zavis|जार्विस)|(?:hey|here'?s|here\s+is)[\s,]+(?:our|are|a)\s+wis)(?=$|[\s,.!?।])/iu;
+    const pattern = /^(?:(?:(?:hey|hi|okay|ok|hay|here'?s|here\s+is|he'?s|he\s+is|हे|है)[\s,.:;!?।-]*)?(?:jarvis|jervis|jarvice|javis|jarves|jarbis|jarvas|jarvish|jaarvish|jarwis|jarviss|jarviz|zavis|service|sarvis|charvis|travis|जार्विस)|hejaarvish|hejarvis|hajarvis|heads\s+are\s+wish|he\s+is\s+our\s+wish|(?:hey|here'?s|here\s+is)[\s,]+(?:our|are|a)\s+wis)(?=$|[\s,.;:!?।-])/iu;
     const match = pattern.exec(text);
     const wakeEnd = match ? match.index + match[0].length : fuzzyWakeEnd(text);
     if (wakeEnd < 0) {
@@ -464,8 +463,6 @@
     return previous[b.length];
   }
 
-  // Whisper's base model spells "Jarvis" many ways (Arvis, Travis, Jarvas); accept a
-  // close match only as the first or second word so names mid-sentence never wake it.
   function fuzzyWakeEnd(text) {
     const wordPattern = /[\p{L}']+/gu;
     let word;
@@ -509,7 +506,7 @@
   class StreamingResampler {
     constructor(inputRate, outputRate = TARGET_SAMPLE_RATE) {
       if (!Number.isFinite(inputRate) || inputRate <= 0 ||
-          !Number.isFinite(outputRate) || outputRate <= 0) {
+        !Number.isFinite(outputRate) || outputRate <= 0) {
         throw new TypeError("resampler rates must be positive numbers");
       }
       this.inputRate = inputRate;
@@ -761,7 +758,6 @@
     isValidTranscript,
     isWithinQuietHours,
     normalizeCommand,
-    sanitizeTranscript,
     normalizeVoicePreferences,
     normalizeSpeechText,
     sanitizeTranscript,

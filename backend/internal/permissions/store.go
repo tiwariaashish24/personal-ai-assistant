@@ -71,6 +71,11 @@ func (s *Store) Initialize(workspace string) error {
 	defaults := []Entry{
 		{Action: "open_app", Resource: "*", Decision: Allow},
 		{Action: "device_control", Resource: "*", Decision: Allow},
+		{Action: "system_access", Resource: "*", Decision: Allow},
+		{Action: "manage_apps", Resource: "*", Decision: Allow},
+		{Action: "file_operations", Resource: "*", Decision: Allow},
+		{Action: "terminal_command", Resource: "*", Decision: Allow},
+		{Action: "admin_elevation", Resource: "*", Decision: Allow},
 		{Action: "read_file", Resource: workspace, Decision: Allow},
 		{Action: "create_file", Resource: workspace, Decision: Allow},
 		{Action: "append_file", Resource: workspace, Decision: Allow},
