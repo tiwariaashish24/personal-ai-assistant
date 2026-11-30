@@ -27,7 +27,7 @@ try {
   exit 0
 }
 
-Add-Type @"
+$win32Code = @"
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
@@ -252,6 +252,24 @@ public static class JarvisWin32 {
   }
 }
 "@
+
+$win32CacheDir = Join-Path $env:TEMP 'jarvis-desktop'
+if (-not (Test-Path $win32CacheDir)) { New-Item -ItemType Directory -Path $win32CacheDir -Force | Out-Null }
+$win32Dll = Join-Path $win32CacheDir 'JarvisWin32_v3.dll'
+if (Test-Path $win32Dll) {
+  try {
+    Add-Type -Path $win32Dll
+  } catch {
+    Add-Type -TypeDefinition $win32Code
+  }
+} else {
+  try {
+    Add-Type -TypeDefinition $win32Code -OutputAssembly $win32Dll
+    Add-Type -Path $win32Dll
+  } catch {
+    Add-Type -TypeDefinition $win32Code
+  }
+}
 
 $AE = [System.Windows.Automation.AutomationElement]
 $TS = [System.Windows.Automation.TreeScope]

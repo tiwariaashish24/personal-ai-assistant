@@ -56,3 +56,15 @@ func (e *Engine) executePendingConfirmation(input string) (Result, bool, error) 
 	result, err := pending.execute()
 	return result, true, err
 }
+
+func (e *Engine) rekeyConfirmation(fromInput, toInput string) {
+	if fromInput == "" || toInput == "" || fromInput == toInput {
+		return
+	}
+	e.pendingMu.Lock()
+	defer e.pendingMu.Unlock()
+	if pending, ok := e.pending[fromInput]; ok {
+		delete(e.pending, fromInput)
+		e.pending[toInput] = pending
+	}
+}

@@ -329,7 +329,7 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 					return Result{}, true, fmt.Errorf("sending WhatsApp messages to %s is denied by policy", contact)
 				} else if pErr == nil && decision == integrations.Confirm {
 					prompt := fmt.Sprintf("Send this WhatsApp message to %s?\n\n%s", contact, body)
-					_ = e.queueConfirmation(cleaned, prompt, func() (string, error) {
+					_ = e.queueConfirmation(input, prompt, func() (string, error) {
 						if client, err := e.desktopAvailable(desktop.WhatsApp); err == nil && client != nil {
 							if err := client.WhatsAppSend(context.Background(), contact, body); err != nil {
 								return "", err
@@ -387,6 +387,8 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 				return Result{}, true, err
 			}
 			if strings.TrimSpace(res.Confirmation) != "" {
+				e.rekeyConfirmation(part, cleaned)
+				e.rekeyConfirmation(cleaned, input)
 				if len(outputs) > 0 {
 					res.Confirmation = strings.Join(outputs, " ") + "\n" + res.Confirmation
 				}
@@ -402,6 +404,50 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 	// Contextual commands ("open it", "close this", "move this file", "rename it", "send it", "undo", "previous app", "scroll", "select")
 	if res, handled, err := e.tryContextualCommand(ctx, cleaned, lower); handled {
 		return res, true, err
+	}
+
+	// Follow-up or standalone "send a message [saying <text>]" using last active contact context
+	if lower == "send a message" || lower == "send message" ||
+		strings.HasPrefix(lower, "send a message ") || strings.HasPrefix(lower, "send message ") {
+		msgBody := ""
+		for _, sep := range []string{" saying ", " that says ", " with text "} {
+			if idx := strings.Index(lower, sep); idx > 0 {
+				msgBody = strings.TrimSpace(cleaned[idx+len(sep):])
+				break
+			}
+		}
+		lastContact := ""
+		if e.desktopCtx != nil {
+			lastContact = e.desktopCtx.LastContact
+		}
+		if lastContact != "" && msgBody != "" {
+			if e.integrations != nil {
+				if decision, pErr := e.integrations.PermissionFor(integrations.WhatsAppDesktop, "default", "send_message", lastContact); pErr == nil && decision == integrations.Confirm {
+					prompt := fmt.Sprintf("Send this WhatsApp message to %s?\n\n%s", lastContact, msgBody)
+					_ = e.queueConfirmation(cleaned, prompt, func() (string, error) {
+						if client, cErr := e.desktopAvailable(desktop.WhatsApp); cErr == nil && client != nil {
+							if sErr := client.WhatsAppSend(context.Background(), lastContact, msgBody); sErr != nil {
+								return "", sErr
+							}
+							return fmt.Sprintf("Sent WhatsApp message to %s.", lastContact), nil
+						}
+						return "", fmt.Errorf("WhatsApp desktop automation is unavailable")
+					})
+					return Result{Confirmation: prompt}, true, nil
+				}
+			}
+			if client, cErr := e.desktopAvailable(desktop.WhatsApp); cErr == nil && client != nil {
+				if sErr := client.WhatsAppSend(ctx, lastContact, msgBody); sErr == nil {
+					return Result{Output: fmt.Sprintf("Sent WhatsApp message to %s.", lastContact)}, true, nil
+				} else {
+					return Result{}, true, sErr
+				}
+			}
+		}
+		if lastContact != "" {
+			return Result{Output: fmt.Sprintf("What message would you like to send to %s?", lastContact)}, true, nil
+		}
+		return Result{Output: "Who would you like to message, and what should it say?"}, true, nil
 	}
 
 	// 1. Direct "open <folder/app/webapp/discovered-app>"

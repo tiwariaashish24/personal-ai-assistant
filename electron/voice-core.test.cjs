@@ -383,23 +383,54 @@ test("dual communication mode, audio ducking preference, conversational detectio
   assert.equal(seg.active, false);
 });
 
-test("prepareSpeechAudioForWhisper pads margins and normalizes quiet voice input safely", () => {
-  const { prepareSpeechAudioForWhisper, resampleTo16k } = require("./voice-core.js");
+test("prepareSpeechAudioForWhisper pads margins without amplifying background noise", () => {
+  const {
+    prepareSpeechAudioForWhisper,
+    resampleTo16k,
+    shouldAcceptHandsFreeCommand,
+    isValidTranscript,
+    VoiceActivitySegmenter,
+  } = require("./voice-core.js");
   // Downsample 48 kHz -> 16 kHz with box averaging
   const input48k = new Float32Array(4800).fill(0.05);
   const out16k = resampleTo16k(input48k, 48000);
   assert.equal(out16k.length, 1600);
   assert.ok(Math.abs(out16k[0] - 0.05) < 1e-5);
 
-  // Quiet voice gets normalized and 150ms silent margins (2400 samples each side at 16 kHz)
-  const quiet = new Float32Array(1600);
-  for (let i = 0; i < quiet.length; i += 1) {
-    quiet[i] = 0.04 * Math.sin((2 * Math.PI * 220 * i) / 16000);
+  // Soft voice (>= 0.04 peak) gets gentle boost + 150ms silent margins
+  const voice = new Float32Array(1600);
+  for (let i = 0; i < voice.length; i += 1) {
+    voice[i] = 0.05 * Math.sin((2 * Math.PI * 220 * i) / 16000);
   }
-  const prepared = prepareSpeechAudioForWhisper(quiet, 16000);
+  const prepared = prepareSpeechAudioForWhisper(voice, 16000);
   assert.equal(prepared.length, 1600 + 2400 * 2);
   assert.equal(prepared[0], 0);
   assert.equal(prepared[prepared.length - 1], 0);
-  const mid = prepared[2400 + 5];
-  assert.ok(Math.abs(mid) > Math.abs(quiet[5]) * 4);
+  assert.ok(Math.abs(prepared[2400 + 5]) > Math.abs(voice[5]) * 1.8);
+
+  // Low ambient noise (< 0.04 peak) is NOT amplified
+  const noise = new Float32Array(1600).fill(0.015);
+  const preparedNoise = prepareSpeechAudioForWhisper(noise, 16000);
+  assert.ok(Math.abs(preparedNoise[2400] - 0.015) < 1e-5);
+
+  // Sustained onset filter ignores single 30ms transient clicks
+  const onsetSeg = new VoiceActivitySegmenter({ sampleRate: 1000, threshold: 0.02, onsetMs: 90, adaptive: false });
+  assert.equal(onsetSeg.push(new Float32Array(30).fill(0.2)), null);
+  assert.equal(onsetSeg.active, false);
+  assert.equal(onsetSeg.push(new Float32Array(30).fill(0.0)), null);
+  assert.equal(onsetSeg.push(new Float32Array(100).fill(0.2)), null);
+  assert.equal(onsetSeg.active, true);
+
+  // Reject Whisper foreign-script / bracketed hallucinations while keeping Hindi & English
+  assert.equal(isValidTranscript("[Music]"), false);
+  assert.equal(isValidTranscript("ご視聴ありがとうございました"), false);
+  assert.equal(isValidTranscript("Спасибо за просмотр"), false);
+  assert.equal(isValidTranscript("नोटपैड खोलो"), true);
+
+  // Hands-free accepts actionable commands and wake-prefixed prompts, rejects stray room chatter
+  assert.equal(shouldAcceptHandsFreeCommand("open notepad", false), true);
+  assert.equal(shouldAcceptHandsFreeCommand("whatsapp kholo", false), true);
+  assert.equal(shouldAcceptHandsFreeCommand("the keys are on the table", false), false);
+  assert.equal(shouldAcceptHandsFreeCommand("who is Albert Einstein", true), true);
+  assert.equal(shouldAcceptHandsFreeCommand("open notepad", false, { requireWakeWord: true }), false);
 });
