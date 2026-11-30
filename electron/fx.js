@@ -199,6 +199,90 @@
         openDrawerTab("apps");
       });
     }
+
+    initGoldenOrbSparks();
+  }
+
+  function initGoldenOrbSparks() {
+    var canvas = document.getElementById("fx-golden-sparks");
+    if (!canvas) { return; }
+    var ctx = canvas.getContext("2d");
+    if (!ctx) { return; }
+
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    var size = 388;
+    function resize() {
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      var rect = canvas.getBoundingClientRect();
+      size = Math.max(200, Math.round(rect.width || 388));
+      canvas.width = Math.floor(size * dpr);
+      canvas.height = Math.floor(size * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    resize();
+    window.addEventListener("resize", resize);
+
+    var sparks = [];
+    var maxSparks = 14;
+    var lastSpawn = 0;
+
+    function spawnSpark(now) {
+      if (sparks.length >= maxSparks) { return; }
+      var angle = Math.random() * Math.PI * 2;
+      var cx = size * 0.5;
+      var cy = size * 0.5;
+      var radius = size * 0.34;
+      var speed = 0.28 + Math.random() * 0.42;
+      sparks.push({
+        x: cx + Math.cos(angle) * radius,
+        y: cy + Math.sin(angle) * radius,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 0.12,
+        life: 0,
+        maxLife: 1300 + Math.random() * 900,
+        radius: 1.2 + Math.random() * 1.4,
+        born: now
+      });
+    }
+
+    var rafId = 0;
+    function render(now) {
+      rafId = window.requestAnimationFrame(render);
+      ctx.clearRect(0, 0, size, size);
+
+      if (now - lastSpawn > 190) {
+        lastSpawn = now;
+        spawnSpark(now);
+      }
+
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+      for (var i = sparks.length - 1; i >= 0; i -= 1) {
+        var s = sparks[i];
+        var age = now - s.born;
+        if (age >= s.maxLife) {
+          sparks.splice(i, 1);
+          continue;
+        }
+        s.x += s.vx;
+        s.y += s.vy;
+        var progress = age / s.maxLife;
+        var alpha = progress < 0.2 ? progress / 0.2 : 1 - (progress - 0.2) / 0.8;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.radius, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(253, 224, 71, " + (alpha * 0.85).toFixed(3) + ")";
+        ctx.shadowColor = "#fbbf24";
+        ctx.shadowBlur = 10;
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+    rafId = window.requestAnimationFrame(render);
+
+    window.addEventListener("pagehide", function () {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener("resize", resize);
+    });
   }
 
   if (document.readyState === "loading") {
