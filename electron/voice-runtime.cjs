@@ -82,6 +82,10 @@ class VoiceRuntime {
     this.speechLast = { status: "idle" };
   }
 
+  setTtsEnabled(enabled) {
+    this.ttsEnabled = Boolean(enabled);
+  }
+
   async initialize(dotEnvPaths = []) {
     for (const dotenvPath of dotEnvPaths) {
       let contents;

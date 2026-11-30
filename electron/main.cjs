@@ -193,6 +193,9 @@ async function updateVoiceSetting(key, value) {
   if (key === "startAtLogin") {
     updateLoginStartup(value);
   }
+  if (key === "communicationMode" && voiceRuntime?.setTtsEnabled) {
+    voiceRuntime.setTtsEnabled(value === "two-way");
+  }
   voicePreferences = next;
   try {
     await saveVoicePreferences({ strict: true });
@@ -262,10 +265,26 @@ async function transcribeAudio(event, audio, language) {
   }
 }
 
-async function speakText(event, _text) {
+async function speakText(event, text, options = {}) {
   checkTrustedWindow(event);
-  // One-way voice communication mode: spoken TTS responses are disabled.
-  return;
+  if (!voiceRuntime) {
+    return;
+  }
+  const allowTwoWay = voicePreferences.communicationMode === "two-way" || Boolean(options?.conversational) || Boolean(options?.force);
+  if (!allowTwoWay) {
+    return;
+  }
+  const prevTts = voiceRuntime.ttsEnabled;
+  if (!prevTts) {
+    voiceRuntime.setTtsEnabled(true);
+  }
+  try {
+    await voiceRuntime.speak(text);
+  } finally {
+    if (!prevTts && voicePreferences.communicationMode !== "two-way") {
+      voiceRuntime.setTtsEnabled(false);
+    }
+  }
 }
 
 function scheduleAssistantRestart() {
@@ -732,6 +751,18 @@ function registerIPC() {
     checkTrustedWindow(event);
     return voiceRuntime.interrupt();
   });
+  ipcMain.handle("jarvis:media-duck", (event) => {
+    checkTrustedWindow(event);
+    return sendAssistantRequest({ command: "media duck", skipDedup: true });
+  });
+  ipcMain.handle("jarvis:media-restore", (event) => {
+    checkTrustedWindow(event);
+    return sendAssistantRequest({ command: "media restore", skipDedup: true });
+  });
+  ipcMain.handle("jarvis:media-state", (event) => {
+    checkTrustedWindow(event);
+    return sendAssistantRequest({ command: "media status", skipDedup: true });
+  });
   ipcMain.handle("jarvis:tasks", async (event) => {
     checkTrustedWindow(event);
     return sendAssistantRequest({ command: "tasks" });
@@ -836,7 +867,7 @@ if (singleInstanceLock) {
     voiceRuntime = new VoiceRuntime({
       voiceDirectory: resolvedVoiceDirectory,
       keepModelLoaded: true,
-      ttsEnabled: false,
+      ttsEnabled: voicePreferences.communicationMode === "two-way",
       onState: (state) => {
         const nextState = !voiceAvailability.available ? "Offline"
           : voicePreferences.listeningEnabled && !voicePreferences.muted ? "Listening" : "Sleep";

@@ -25,7 +25,9 @@ var (
 	reNavigateSite           = regexp.MustCompile(`(?i)^(?:navigate\s+(?:to\s+)?|go\s+to\s+)(.+)$`)
 	reSetVolume              = regexp.MustCompile(`(?i)^(?:set\s+)?volume\s+(?:to\s+)?(\d{1,3})\s*%?$`)
 	reSetBrightness          = regexp.MustCompile(`(?i)^(?:set\s+)?brightness\s+(?:to\s+)?(\d{1,3})\s*%?$`)
-	rePlayYouTube            = regexp.MustCompile(`(?i)^(?:play|search)\s+(.+?)\s+on\s+youtube$`)
+	rePlayPlatform           = regexp.MustCompile(`(?i)^(?:play|search)\s+(.+?)\s+on\s+(youtube|spotify|windows\s+media\s+player|media\s+player|vlc)$`)
+	reHinglishPlayPlatform   = regexp.MustCompile(`(?i)^(youtube|spotify|vlc)\s+(?:par|pe)\s+(.+?)\s+(?:chalao|lagao|bajao|play\s+karo)$`)
+	reHinglishPlaySong       = regexp.MustCompile(`(?i)^(.+?)\s+(?:gaana|song|music)\s+(?:chalao|lagao|bajao)$`)
 	rePlaySongDirect         = regexp.MustCompile(`(?i)^play\s+(.+)$`)
 	reSearchGoogle           = regexp.MustCompile(`(?i)^search\s+(?:google\s+(?:for\s+)?|for\s+)(.+)$`)
 	reMoveThisFile           = regexp.MustCompile(`(?i)^move\s+(?:this\s+file|it)\s+to\s+(.+)$`)
@@ -100,6 +102,11 @@ func matchWhatsAppIntent(input string) (contact, body string, matched bool) {
 	}
 
 	prefixes := []string{
+		"search for ",
+		"search ",
+		"find ",
+		"open chat with ",
+		"chat with ",
 		"send a message on whatsapp to ",
 		"send message on whatsapp to ",
 		"send a message on whatsapp for ",
@@ -119,8 +126,44 @@ func matchWhatsAppIntent(input string) (contact, body string, matched bool) {
 	}
 	for _, pfx := range prefixes {
 		if strings.HasPrefix(lowerWorking, pfx) {
-			contact = strings.TrimSpace(working[len(pfx):])
+			candidate := strings.TrimSpace(working[len(pfx):])
+			for _, sfx := range []string{" on whatsapp", " in whatsapp", " chat on whatsapp", " chat"} {
+				if strings.HasSuffix(strings.ToLower(candidate), sfx) {
+					candidate = strings.TrimSpace(candidate[:len(candidate)-len(sfx)])
+				}
+			}
+			// Guard against matching unrelated words when prefixed by generic search/find
+			if (pfx == "search " || pfx == "search for " || pfx == "find " || pfx == "open chat with " || pfx == "chat with ") &&
+				!strings.Contains(lower, "whatsapp") {
+				continue
+			}
+			if pfx == "search " || pfx == "search for " || pfx == "find " || pfx == "open chat with " || pfx == "chat with " {
+				// Only accept generic prefix if either stripped "open whatsapp and/then" or ended with whatsapp
+				hadWaScope := strings.HasPrefix(lower, "open whatsapp and ") ||
+					strings.HasPrefix(lower, "open whatsapp then ") ||
+					strings.HasSuffix(lower, " on whatsapp") ||
+					strings.HasSuffix(lower, " in whatsapp")
+				if !hadWaScope {
+					continue
+				}
+			}
+			contact = candidate
 			return contact, body, true
+		}
+	}
+
+	if strings.HasPrefix(lowerWorking, "open ") && strings.HasSuffix(lowerWorking, " on whatsapp") {
+		candidate := strings.TrimSpace(working[len("open ") : len(working)-len(" on whatsapp")])
+		candidate = strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(candidate, " chat"), " Chat"))
+		if candidate != "" {
+			return candidate, body, true
+		}
+	}
+
+	if strings.HasPrefix(lowerWorking, "whatsapp ") {
+		candidate := strings.TrimSpace(working[len("whatsapp "):])
+		if candidate != "" && !strings.EqualFold(candidate, "kholo") {
+			return candidate, body, true
 		}
 	}
 
@@ -206,8 +249,8 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 	if m := reOpenSiteInBrowserPlay.FindStringSubmatch(cleaned); len(m) == 3 {
 		browser := strings.ToLower(strings.TrimSpace(m[1]))
 		query := strings.TrimSpace(m[2])
-		res, err := e.browseInBrowser(browser, "https://www.youtube.com/results?search_query="+url.QueryEscape(query))
-		return res, true, err
+		out, err := e.playMediaRequest(ctx, query, browser, strings.Contains(lower, "simultaneous"))
+		return Result{Output: out}, true, err
 	}
 
 	// 0b. "open <site> in <browser>"
@@ -232,25 +275,23 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 	if m := reOpenBrowserYouTubePlay.FindStringSubmatch(cleaned); len(m) == 3 {
 		browser := strings.ToLower(strings.TrimSpace(m[1]))
 		query := strings.TrimSpace(m[2])
-		res, err := e.browseInBrowser(browser, "https://www.youtube.com/results?search_query="+url.QueryEscape(query))
-		return res, true, err
+		out, err := e.playMediaRequest(ctx, query, browser, strings.Contains(lower, "simultaneous"))
+		return Result{Output: out}, true, err
 	}
 
 	// 0d. "open <browser> and play <song>"
 	if m := reOpenBrowserPlay.FindStringSubmatch(cleaned); len(m) == 3 {
 		browser := strings.ToLower(strings.TrimSpace(m[1]))
 		query := strings.TrimSpace(m[2])
-		res, err := e.browseInBrowser(browser, "https://www.youtube.com/results?search_query="+url.QueryEscape(query))
-		return res, true, err
+		out, err := e.playMediaRequest(ctx, query, browser, strings.Contains(lower, "simultaneous"))
+		return Result{Output: out}, true, err
 	}
 
 	// 0e. "open youtube and play <song>"
 	if m := reOpenYouTubePlay.FindStringSubmatch(cleaned); len(m) == 2 {
 		query := strings.TrimSpace(m[1])
-		if err := e.openURL("https://www.youtube.com/results?search_query=" + url.QueryEscape(query)); err != nil {
-			return Result{}, true, err
-		}
-		return Result{Output: fmt.Sprintf("Opened YouTube and playing %s.", query)}, true, nil
+		out, err := e.playMediaRequest(ctx, query, "youtube", strings.Contains(lower, "simultaneous"))
+		return Result{Output: out}, true, err
 	}
 
 	// 0f. "open <browser> and navigate/open <site>"
@@ -304,11 +345,22 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 			if client, err := e.desktopAvailable(desktop.WhatsApp); err == nil && client != nil {
 				if err := client.WhatsAppSend(ctx, contact, body); err == nil {
 					return Result{Output: fmt.Sprintf("Sent WhatsApp message to %s.", contact)}, true, nil
+				} else {
+					return Result{}, true, err
 				}
 			}
 		}
+		// Search / open contact chat without sending when contact is valid and body is empty
+		if isValidRecipientCandidate(contact) && body == "" {
+			if client, err := e.desktopAvailable(desktop.WhatsApp); err == nil && client != nil {
+				if sErr := client.WhatsAppSearch(ctx, contact); sErr != nil {
+					return Result{}, true, sErr
+				}
+				return Result{Output: fmt.Sprintf("Opened WhatsApp chat for %s.", contact)}, true, nil
+			}
+		}
 		if err := e.launch("whatsapp"); err == nil {
-			if contact != "" {
+			if contact != "" && isValidRecipientCandidate(contact) {
 				return Result{Output: fmt.Sprintf("Opened WhatsApp for %s.", contact)}, true, nil
 			}
 			return Result{Output: "Opened WhatsApp. Who would you like to message?"}, true, nil
@@ -317,24 +369,35 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 		return Result{Output: "Opened WhatsApp Web."}, true, nil
 	}
 
-	// Chained commands ("... and then ...")
-	for _, sep := range []string{" and then ", " then "} {
-		if idx := strings.Index(lower, sep); idx > 0 {
-			part1 := strings.TrimSpace(cleaned[:idx])
-			part2 := strings.TrimSpace(cleaned[idx+len(sep):])
-			if part1 != "" && part2 != "" {
-				r1, ok1, err1 := e.tryFastLocalCommandCtx(ctx, part1)
-				if ok1 && err1 == nil {
-					r2, ok2, err2 := e.tryFastLocalCommandCtx(ctx, part2)
-					if ok2 {
-						if err2 != nil {
-							return Result{}, true, err2
-						}
-						return Result{Output: strings.TrimSpace(r1.Output + " " + r2.Output)}, true, nil
-					}
+	// Chained multi-step commands ("... and then ...", "...; ...", or compound "... and <verb> ...")
+	if parts := splitMultiStepCommands(cleaned); len(parts) > 1 {
+		var outputs []string
+		for _, part := range parts {
+			if ctx.Err() != nil {
+				return Result{}, true, ctx.Err()
+			}
+			res, handled, err := e.tryFastLocalCommandCtx(ctx, part)
+			if !handled {
+				// Let full AI multi-step planner handle compound requests with open-ended clauses
+				if len(outputs) == 0 {
+					return Result{}, false, nil
 				}
+				return Result{}, true, fmt.Errorf("completed first steps (%s), could not route step %q directly", strings.Join(outputs, "; "), part)
+			}
+			if err != nil {
+				return Result{}, true, err
+			}
+			if strings.TrimSpace(res.Confirmation) != "" {
+				if len(outputs) > 0 {
+					res.Confirmation = strings.Join(outputs, " ") + "\n" + res.Confirmation
+				}
+				return res, true, nil
+			}
+			if strings.TrimSpace(res.Output) != "" {
+				outputs = append(outputs, res.Output)
 			}
 		}
+		return Result{Output: strings.Join(outputs, " ")}, true, nil
 	}
 
 	// Contextual commands ("open it", "close this", "move this file", "rename it", "send it", "undo", "previous app", "scroll", "select")
@@ -498,16 +561,25 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 		return Result{Output: "Copied to clipboard."}, true, nil
 	}
 
-	// 3. YouTube play direct & Google Search
-	if m := rePlayYouTube.FindStringSubmatch(cleaned); len(m) == 2 {
-		query := strings.TrimSpace(m[1])
-		out, err := runDeviceControl("play_youtube", query)
+	// 3. Verified media search & playback (YouTube / Spotify / Media Player / VLC) & Google Search
+	simultaneous := strings.Contains(lower, "simultaneous") || strings.Contains(lower, "together")
+	if m := rePlayPlatform.FindStringSubmatch(cleaned); len(m) == 3 {
+		out, err := e.playMediaRequest(ctx, strings.TrimSpace(m[1]), strings.TrimSpace(m[2]), simultaneous)
+		return Result{Output: out}, true, err
+	}
+	if m := reHinglishPlayPlatform.FindStringSubmatch(cleaned); len(m) == 3 {
+		out, err := e.playMediaRequest(ctx, strings.TrimSpace(m[2]), strings.TrimSpace(m[1]), simultaneous)
+		return Result{Output: out}, true, err
+	}
+	if m := reHinglishPlaySong.FindStringSubmatch(cleaned); len(m) == 2 {
+		out, err := e.playMediaRequest(ctx, strings.TrimSpace(m[1]), "youtube", simultaneous)
 		return Result{Output: out}, true, err
 	}
 	if m := rePlaySongDirect.FindStringSubmatch(cleaned); len(m) == 2 {
 		query := strings.TrimSpace(m[1])
-		if query != "" && !strings.EqualFold(query, "pause") && !strings.EqualFold(query, "music") && !strings.EqualFold(query, "video") {
-			out, err := runDeviceControl("play_youtube", query)
+		lowerQ := strings.ToLower(query)
+		if query != "" && lowerQ != "pause" && lowerQ != "music" && lowerQ != "video" && lowerQ != "media" && lowerQ != "song" {
+			out, err := e.playMediaRequest(ctx, query, "youtube", simultaneous)
 			return Result{Output: out}, true, err
 		}
 	}
@@ -561,14 +633,23 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 	case "unmute", "unmute volume", "unmute audio":
 		out, err := runDeviceControl("volume_unmute", "")
 		return Result{Output: out}, true, err
-	case "pause", "pause music", "play music", "resume music", "play pause":
-		out, err := runDeviceControl("media_play_pause", "")
+	case "pause", "pause music", "pause song", "pause video", "pause media", "gaana roko", "music roko":
+		out, err := e.controlMediaPlayback(ctx, "pause", "")
 		return Result{Output: out}, true, err
-	case "next track", "next song", "skip song":
-		out, err := runDeviceControl("media_next", "")
+	case "play", "play music", "resume", "resume music", "resume song", "resume video", "resume media", "gaana chalao":
+		out, err := e.controlMediaPlayback(ctx, "resume", "")
 		return Result{Output: out}, true, err
-	case "previous track", "previous song":
-		out, err := runDeviceControl("media_prev", "")
+	case "stop music", "stop song", "stop media", "stop video", "gaana band karo":
+		out, err := e.controlMediaPlayback(ctx, "stop", "")
+		return Result{Output: out}, true, err
+	case "play pause", "toggle music":
+		out, err := e.controlMediaPlayback(ctx, "toggle", "")
+		return Result{Output: out}, true, err
+	case "next track", "next song", "skip song", "next video", "agla gaana":
+		out, err := e.controlMediaPlayback(ctx, "next", "")
+		return Result{Output: out}, true, err
+	case "previous track", "previous song", "previous video", "pichla gaana":
+		out, err := e.controlMediaPlayback(ctx, "previous", "")
 		return Result{Output: out}, true, err
 	case "brightness up", "increase brightness":
 		out, err := runDeviceControl("brightness_up", "")
@@ -800,4 +881,99 @@ func resolveNamedUserFolder(value string) string {
 	default:
 		return value
 	}
+}
+
+var commandLeadVerbs = []string{
+	"open ", "launch ", "start ", "close ", "quit ", "exit ",
+	"focus ", "switch to ", "minimize ", "maximize ", "restore ", "restart ",
+	"type ", "click ", "double click ", "right click ", "press ", "copy ", "paste", "scroll ", "select ",
+	"play ", "pause", "resume", "stop ", "next ", "previous ", "skip ",
+	"search ", "find ", "navigate ", "go to ",
+	"set volume", "volume ", "mute", "unmute", "set brightness", "brightness ",
+	"take screenshot", "take a screenshot", "screenshot", "lock ",
+	"send ", "message ", "whatsapp ", "outlook ",
+	"create ", "read ", "list ", "delete ", "move ", "rename ", "remind ",
+}
+
+func startsWithCommandVerb(clause string) bool {
+	lower := strings.ToLower(strings.TrimSpace(clause))
+	for _, v := range commandLeadVerbs {
+		if strings.HasPrefix(lower, v) || lower == strings.TrimSpace(v) {
+			return true
+		}
+	}
+	return false
+}
+
+// splitMultiStepCommands splits sequential multi-action instructions like
+// "open notepad and type hello" or "set volume to 40 and play blinding lights"
+// while leaving quoted text and non-imperative "and" phrases intact.
+func splitMultiStepCommands(input string) []string {
+	trimmed := strings.TrimSpace(input)
+	if trimmed == "" {
+		return nil
+	}
+	var out []string
+	var cur strings.Builder
+	var quote rune
+	n := len(trimmed)
+	for i := 0; i < n; {
+		r := rune(trimmed[i])
+		if r == '"' || r == '\'' {
+			if quote == 0 {
+				quote = r
+			} else if quote == r {
+				quote = 0
+			}
+			cur.WriteByte(trimmed[i])
+			i++
+			continue
+		}
+		if quote == 0 {
+			rest := trimmed[i:]
+			lowerRest := strings.ToLower(rest)
+			if strings.HasPrefix(rest, "; ") {
+				part := strings.TrimSpace(cur.String())
+				if part != "" {
+					out = append(out, part)
+					cur.Reset()
+				}
+				i += 2
+				continue
+			}
+			matchedSep := ""
+			for _, sep := range []string{" and then ", " then "} {
+				if strings.HasPrefix(lowerRest, sep) {
+					matchedSep = sep
+					break
+				}
+			}
+			if matchedSep != "" {
+				lhs := strings.TrimSpace(cur.String())
+				rhs := strings.TrimSpace(rest[len(matchedSep):])
+				if lhs != "" && rhs != "" {
+					out = append(out, lhs)
+					cur.Reset()
+					i += len(matchedSep)
+					continue
+				}
+			}
+			if strings.HasPrefix(lowerRest, " and ") {
+				lhs := strings.TrimSpace(cur.String())
+				rhs := strings.TrimSpace(rest[len(" and "):])
+				if lhs != "" && rhs != "" && startsWithCommandVerb(lhs) && startsWithCommandVerb(rhs) {
+					out = append(out, lhs)
+					cur.Reset()
+					i += len(" and ")
+					continue
+				}
+			}
+		}
+		cur.WriteByte(trimmed[i])
+		i++
+	}
+	if last := strings.TrimSpace(cur.String()); last != "" {
+		out = append(out, last)
+	}
+	return out
 }

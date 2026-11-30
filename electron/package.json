@@ -13,6 +13,7 @@
     "electron": "^45.4.1"
   },
   "dependencies": {
+    "@playwright/mcp": "^0.0.86",
     "glowdots": "^2.1.0"
   }
 }

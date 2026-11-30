@@ -15,6 +15,8 @@ const muteButton = document.querySelector("#mute-button");
 const languagePicker = document.querySelector("#language");
 const microphonePicker = document.querySelector("#microphone-device");
 const whisperModelPicker = document.querySelector("#whisper-model");
+const communicationModePicker = document.querySelector("#communication-mode");
+const duckAudioToggle = document.querySelector("#duck-audio-enabled");
 const inputLevelMeter = document.querySelector("#input-level-meter");
 const inputLevelLabel = document.querySelector("#input-level-label");
 const statusText = document.querySelector("#status");
@@ -81,6 +83,13 @@ const rendererStartedAt = Date.now();
 const announcedTaskIds = new Set();
 let captureGeneration = 0;
 let segmentCapturedWhileSpeaking = false;
+let speaking = false;
+let lastSpokenText = "";
+let speechEndedAt = 0;
+let activeMediaState = { playing: false, session: null };
+let mediaPollPending = false;
+let audioDuckedByVoice = false;
+let mediaDuckRestoreTimer;
 let captureStartPromise;
 let cancelPendingFrameCheck;
 let audioContextResumePending = false;
@@ -258,13 +267,90 @@ function discardAssistantStream() {
   }
 }
 
-// One-way voice communication mode: TTS playback is disabled.
-async function speak() {
-  return;
+async function refreshMediaSession() {
+  if (mediaPollPending || !window.jarvis?.getMediaState) {
+    return;
+  }
+  mediaPollPending = true;
+  try {
+    const res = await window.jarvis.getMediaState();
+    const audio = res?.data?.audio;
+    const sessions = Array.isArray(audio?.sessions) ? audio.sessions : [];
+    const playingSession = sessions.find((s) => String(s?.status || "").toLowerCase() === "playing") || null;
+    activeMediaState = { playing: Boolean(playingSession), session: playingSession };
+    segmenter?.setMediaPlaying?.(activeMediaState.playing);
+  } catch {
+    // Non-fatal: desktop media status check may fail during startup or headless mode.
+  } finally {
+    mediaPollPending = false;
+  }
+}
+
+async function duckMediaForVoice() {
+  if (audioDuckedByVoice || voiceSettings?.duckAudioOnVoice === false || !activeMediaState.playing || !window.jarvis?.duckAudio) {
+    return;
+  }
+  audioDuckedByVoice = true;
+  window.clearTimeout(mediaDuckRestoreTimer);
+  try {
+    await window.jarvis.duckAudio();
+  } catch {
+    audioDuckedByVoice = false;
+  }
+}
+
+async function restoreMediaAfterVoice() {
+  window.clearTimeout(mediaDuckRestoreTimer);
+  if (!audioDuckedByVoice || !window.jarvis?.restoreAudio) {
+    return;
+  }
+  audioDuckedByVoice = false;
+  try {
+    await window.jarvis.restoreAudio();
+  } catch {
+    // Ignore transient restore errors.
+  }
+}
+
+async function speak(text, options = {}) {
+  const spokenText = String(text || "").trim();
+  if (!spokenText || !window.jarvis?.speak) {
+    return;
+  }
+  const twoWay = voiceSettings?.communicationMode === "two-way";
+  if (!twoWay && !options?.conversational && !options?.force) {
+    return;
+  }
+  speaking = true;
+  lastSpokenText = spokenText;
+  if (listening) {
+    setVoiceState("Speaking");
+  }
+  try {
+    await window.jarvis.speak(spokenText, options);
+  } catch (error) {
+    updatePipelineDiagnostic("speech", `speech warning: ${error.message}`);
+  } finally {
+    speaking = false;
+    speechEndedAt = Date.now();
+    if (listening && voiceState !== "Error") {
+      setVoiceState(activeExecutions > 0 ? "Executing" : "Listening");
+    }
+  }
 }
 
 async function interruptCurrentSpeech() {
-  return;
+  if (!speaking || !window.jarvis?.interruptSpeech) {
+    return;
+  }
+  try {
+    await window.jarvis.interruptSpeech();
+  } catch {
+    // Ignore interrupt error when speech has already completed.
+  } finally {
+    speaking = false;
+    speechEndedAt = Date.now();
+  }
 }
 
 function updateMicrophoneButtons() {
@@ -345,6 +431,12 @@ function renderVoiceSettings() {
     }
   }
   whisperModelPicker.value = voiceSettings?.whisperModel || "base";
+  if (communicationModePicker) {
+    communicationModePicker.value = voiceSettings?.communicationMode === "two-way" ? "two-way" : "one-way";
+  }
+  if (duckAudioToggle) {
+    duckAudioToggle.checked = voiceSettings?.duckAudioOnVoice !== false;
+  }
   document.querySelector("#proactive-enabled").checked = voiceSettings?.proactiveSuggestionsEnabled !== false;
   document.querySelector("#dnd-enabled").checked = voiceSettings?.doNotDisturb === true;
   document.querySelector("#task-announcements").checked = voiceSettings?.announceTaskCompletions !== false;
@@ -639,6 +731,8 @@ async function startCapture() {
         if (!segmentWasActive && segmenter.active) {
           utteranceSeq += 1;
           lastPartialCheckAt = now;
+          segmentCapturedWhileSpeaking = speaking;
+          void duckMediaForVoice();
         }
         document.body.classList.toggle("is-user-speaking", segmenter.active);
         if (segmenter.active) {
@@ -848,6 +942,24 @@ function queueTranscription(samples, sampleRate, seq = utteranceSeq) {
       const transcriptValid = voiceCore.isValidTranscript(transcript);
       if (!transcriptValid) {
         updatePipelineDiagnostic("wakeWord", "transcript rejected as empty, invalid, or hallucinated");
+        if (activeExecutions === 0) {
+          void restoreMediaAfterVoice();
+        }
+        return;
+      }
+      if ((segmentCapturedWhileSpeaking || Date.now() - speechEndedAt < 1800) &&
+        voiceCore.resemblesEcho(transcript, lastSpokenText)) {
+        updatePipelineDiagnostic("wakeWord", "self-speech echo rejected");
+        if (activeExecutions === 0) {
+          void restoreMediaAfterVoice();
+        }
+        return;
+      }
+      if (voiceCore.resemblesPlayingMedia(transcript, activeMediaState.session)) {
+        updatePipelineDiagnostic("wakeWord", "background media lyrics/audio filtered");
+        if (activeExecutions === 0) {
+          void restoreMediaAfterVoice();
+        }
         return;
       }
       const now = Date.now();
@@ -858,11 +970,16 @@ function queueTranscription(samples, sampleRate, seq = utteranceSeq) {
         2500,
       )) {
         updatePipelineDiagnostic("transcription", "duplicate transcript suppressed");
+        if (activeExecutions === 0) {
+          void restoreMediaAfterVoice();
+        }
         return;
       }
       if (await handleTranscript(transcript)) {
         lastAcceptedTranscript = transcript;
         lastAcceptedTranscriptAt = now;
+      } else if (activeExecutions === 0) {
+        void restoreMediaAfterVoice();
       }
     } catch (error) {
       failed = true;
@@ -894,11 +1011,13 @@ async function handleTranscript(transcript) {
     return false;
   }
   if (isPausePhrase(command || safeTranscript)) {
+    void interruptCurrentSpeech();
     await window.jarvis.setVoiceControl("pause");
     updatePipelineDiagnostic("wakeWord", "pause phrase recognized");
     return true;
   }
   if (isImmediateStopPhrase(command)) {
+    void interruptCurrentSpeech();
     await triggerEmergencyStop(preservedTranscript);
     return true;
   }
@@ -1196,6 +1315,14 @@ async function executeCommand(command, spoken = true, originalTranscript = comma
       commandBadge.classList.remove("is-detected");
     }
     document.body.dataset.execState = "completed";
+    void refreshMediaSession();
+    const shouldSpeak = spoken && (
+      voiceSettings?.communicationMode === "two-way" ||
+      voiceCore.isConversationalPrompt(trimmed)
+    );
+    if (shouldSpeak && reply) {
+      void speak(reply, { conversational: voiceCore.isConversationalPrompt(trimmed) });
+    }
   } catch (error) {
     updatePipelineDiagnostic("ai", "request failed; see backend error");
     if (!pipelineDiagnostics.backend.includes("responded successfully")) {
@@ -1211,6 +1338,9 @@ async function executeCommand(command, spoken = true, originalTranscript = comma
     processing = activeExecutions > 0;
     activeCommandStartedAt = 0;
     updateTaskCountersDisplay();
+    if (activeExecutions === 0) {
+      void restoreMediaAfterVoice();
+    }
     if (listening && voiceState !== "Error") {
       setVoiceState(activeExecutions > 0 ? "Executing" : "Listening");
     }
@@ -1339,7 +1469,15 @@ whisperModelPicker.addEventListener("change", () => {
     renderVoiceSettings();
   });
 });
+communicationModePicker?.addEventListener("change", () => {
+  void persistVoiceSetting("communicationMode", communicationModePicker.value).then(() => {
+    renderVoiceSettings();
+  }).catch(() => {
+    renderVoiceSettings();
+  });
+});
 for (const [selector, key] of [
+  ["#duck-audio-enabled", "duckAudioOnVoice"],
   ["#proactive-enabled", "proactiveSuggestionsEnabled"],
   ["#dnd-enabled", "doNotDisturb"],
   ["#task-announcements", "announceTaskCompletions"],
@@ -1482,6 +1620,12 @@ async function initializeDesktop() {
   window.setInterval(() => {
     void pollDesktopNotifications();
   }, 20000);
+  void refreshMediaSession();
+  window.setInterval(() => {
+    if (listening && !muted) {
+      void refreshMediaSession();
+    }
+  }, 5000);
 }
 
 if (navigator.mediaDevices?.addEventListener) {

@@ -349,3 +349,36 @@ test("continuous adaptive VAD supports incremental peekAudio and incomplete tran
   assert.equal(isCompleteCommandTranscript("chrome kholo"), true);
   assert.equal(isCompleteCommandTranscript("stop"), true);
 });
+
+test("dual communication mode, audio ducking preference, conversational detection, and media lyric suppression", () => {
+  const {
+    isConversationalPrompt,
+    resemblesPlayingMedia,
+  } = require("./voice-core.js");
+
+  const defaults = normalizeVoicePreferences({});
+  assert.equal(defaults.communicationMode, "one-way");
+  assert.equal(defaults.duckAudioOnVoice, true);
+
+  const twoWay = updateVoicePreference(defaults, "communicationMode", "two-way");
+  assert.equal(twoWay.communicationMode, "two-way");
+  assert.throws(() => updateVoicePreference(defaults, "communicationMode", "invalid"), /Invalid value/);
+
+  assert.equal(isConversationalPrompt("who is Albert Einstein"), true);
+  assert.equal(isConversationalPrompt("what is the weather?"), true);
+  assert.equal(isConversationalPrompt("open notepad"), false);
+  assert.equal(isConversationalPrompt("play blinding lights on youtube"), false);
+
+  const playingSession = { status: "Playing", title: "Blinding Lights Official Video", artist: "The Weeknd" };
+  assert.equal(resemblesPlayingMedia("blinding lights weeknd", playingSession), true);
+  assert.equal(resemblesPlayingMedia("pause music", playingSession), false);
+  assert.equal(resemblesPlayingMedia("jarvis blinding lights", playingSession), false);
+  assert.equal(resemblesPlayingMedia("blinding lights weeknd", { status: "Paused", title: "Blinding Lights" }), false);
+
+  const seg = new VoiceActivitySegmenter({ sampleRate: 1000, threshold: 0.012, adaptive: false });
+  seg.setMediaPlaying(true);
+  assert.ok(seg.threshold >= 0.026);
+  // Low speaker bleed under elevated threshold does not activate VAD
+  assert.equal(seg.push(new Float32Array(50).fill(0.018)), null);
+  assert.equal(seg.active, false);
+});

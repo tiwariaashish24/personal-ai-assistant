@@ -238,4 +238,10 @@ test("one-way mode skips SAPI TTS process spawning when ttsEnabled is false", as
   assert.equal(spawnCount, 0);
   const avail = await runtime.availability();
   assert.equal(avail.available, false);
+
+  // Switching to two-way mode dynamically enables SAPI speech without restarting VoiceRuntime
+  runtime.environment.SystemRoot = "C:\\Windows";
+  runtime.setTtsEnabled(true);
+  await runtime.speak("Two-way speech active.");
+  assert.equal(spawnCount, 1);
 });

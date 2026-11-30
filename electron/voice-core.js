@@ -11,6 +11,8 @@
     startAtLogin: true,
     listeningEnabled: true,
     muted: false,
+    communicationMode: "one-way",
+    duckAudioOnVoice: true,
     whisperModel: "base",
     microphoneDeviceId: "",
     proactiveSuggestionsEnabled: true,
@@ -102,11 +104,14 @@
 
   function normalizeVoicePreferences(saved = {}) {
     const preferences = { ...VOICE_PREFERENCE_DEFAULTS };
-    for (const key of ["startAtLogin", "listeningEnabled", "muted", "proactiveSuggestionsEnabled",
+    for (const key of ["startAtLogin", "listeningEnabled", "muted", "duckAudioOnVoice", "proactiveSuggestionsEnabled",
       "doNotDisturb", "announceTaskCompletions", "announceReminders", "announceMessages"]) {
       if (typeof saved[key] === "boolean") {
         preferences[key] = saved[key];
       }
+    }
+    if (saved.communicationMode === "one-way" || saved.communicationMode === "two-way") {
+      preferences.communicationMode = saved.communicationMode;
     }
     if (saved.whisperModel === "base" || saved.whisperModel === "small") {
       preferences.whisperModel = saved.whisperModel;
@@ -633,8 +638,18 @@
       this.minimumSamples = Math.floor(this.sampleRate * (options.minimumMs || 180) / 1000);
       this.maximumSamples = Math.floor(this.sampleRate * (options.maximumMs || 12000) / 1000);
       this.preRollSamples = Math.floor(this.sampleRate * (options.preRollMs || 240) / 1000);
+      this.mediaPlaying = Boolean(options.mediaPlaying);
       this.lastFrameVoiced = false;
       this.reset();
+    }
+
+    setMediaPlaying(playing) {
+      this.mediaPlaying = Boolean(playing);
+      if (this.mediaPlaying) {
+        this.threshold = Math.max(this.threshold, this.baseThreshold * 2.2, 0.026);
+      } else {
+        this.threshold = Math.max(this.baseThreshold, this.noiseFloor * 2.4);
+      }
     }
 
     reset() {
@@ -673,9 +688,12 @@
         sum += sample * sample;
       }
       const rms = Math.sqrt(sum / samples.length);
-      if (this.adaptive && !this.active && rms < this.baseThreshold * 2.5) {
+      if (this.adaptive && !this.active && rms < this.baseThreshold * 1.35) {
         this.noiseFloor = this.noiseFloor === 0 ? rms : (this.noiseFloor * 0.92 + rms * 0.08);
         this.threshold = Math.max(this.baseThreshold, Math.min(0.055, this.noiseFloor * 2.4));
+      }
+      if (this.mediaPlaying) {
+        this.threshold = Math.max(this.threshold, this.baseThreshold * 2.2, 0.026);
       }
       const voiced = rms >= this.threshold;
       this.lastFrameVoiced = voiced;
@@ -786,6 +804,42 @@
     return matches / heardWords.length >= 0.8;
   }
 
+  function isConversationalPrompt(text) {
+    const normalized = normalizeSpeechText(text);
+    if (!normalized) {
+      return false;
+    }
+    if (String(text || "").trim().endsWith("?")) {
+      return true;
+    }
+    return /^(who|what|where|when|why|how|which|whose|whom|explain|describe|tell me|can you explain|define|summarize|translate|compare|kya|kaun|kaise|kyon|kab|kahan|batao)\b/i.test(normalized);
+  }
+
+  function resemblesPlayingMedia(transcript, mediaSession) {
+    if (!mediaSession || String(mediaSession.status || "").toLowerCase() !== "playing") {
+      return false;
+    }
+    const heard = normalizeSpeechText(transcript);
+    if (!heard) {
+      return false;
+    }
+    // Never suppress explicit commands or wake-word triggers
+    if (/\bjarvis\b/i.test(heard) || /^(pause|play|resume|stop|next|previous|volume|mute|unmute|open|close|send|search|type|click|roko|band|agla|pichla)\b/i.test(heard)) {
+      return false;
+    }
+    const mediaText = normalizeSpeechText(`${mediaSession.title || ""} ${mediaSession.artist || ""}`);
+    if (!mediaText) {
+      return false;
+    }
+    const mediaWords = new Set(mediaText.split(" ").filter((w) => w.length >= 3));
+    const heardWords = heard.split(" ").filter((w) => w.length >= 3);
+    if (heardWords.length === 0 || mediaWords.size === 0) {
+      return false;
+    }
+    const overlap = heardWords.filter((w) => mediaWords.has(w)).length;
+    return overlap / heardWords.length >= 0.6;
+  }
+
   return {
     TARGET_SAMPLE_RATE,
     VOICE_PREFERENCE_DEFAULTS,
@@ -798,6 +852,7 @@
     encodeWav,
     extractWakeCommand,
     isCompleteCommandTranscript,
+    isConversationalPrompt,
     isDuplicateTranscript,
     isSpeechLikeAudio,
     isValidTranscript,
@@ -808,6 +863,7 @@
     sanitizeTranscript,
     resolveConversationCommand,
     resemblesEcho,
+    resemblesPlayingMedia,
     resampleTo16k,
     resumeAudioContext,
     shouldRestoreListeningStatus,

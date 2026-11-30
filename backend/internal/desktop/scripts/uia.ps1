@@ -439,26 +439,34 @@ function Get-WhatsAppWindow([bool]$autoLaunch = $false) {
 }
 
 function Find-ChatSearchBox($win) {
+  $winRect = Get-Rect $win
+  $maxY = if ($winRect -and $winRect.Height -gt 0) { $winRect.Y + ($winRect.Height * 0.42) } else { 420.0 }
+  $maxX = if ($winRect -and $winRect.Width -gt 0) { $winRect.X + ($winRect.Width * 0.55) } else { 650.0 }
   $edits = Get-Elements $win $CT::Edit $null
   $best = $null
   $bestY = [double]::MaxValue
   foreach ($el in $edits) {
     $rect = Get-Rect $el
     if (-not $rect -or $rect.Height -le 0) { continue }
-    if ($rect.Y -lt $bestY -and $rect.Y -lt 400) {
-      $name = ""
-      try { $name = $el.Current.Name } catch {}
-      if ($name -match 'message|type a|search' -or $best -eq $null) {
-        $best = $el
-        $bestY = $rect.Y
-      }
+    $name = ""
+    $autoId = ""
+    try { $name = [string]$el.Current.Name } catch {}
+    try { $autoId = [string]$el.Current.AutomationId } catch {}
+    if ($name -match '(?i)type a message|write a message') { continue }
+    if (($name -match '(?i)search|start new chat' -or $autoId -match '(?i)search') -and $rect.Y -lt $maxY) {
+      return $el
+    }
+    if ($rect.Y -lt $maxY -and $rect.X -lt $maxX -and $rect.Y -lt $bestY) {
+      $best = $el
+      $bestY = $rect.Y
     }
   }
-  if (-not $best -and $edits.Count -gt 0) { $best = $edits[0] }
   return $best
 }
 
 function Find-MessageBox($win) {
+  $winRect = Get-Rect $win
+  $minY = if ($winRect -and $winRect.Height -gt 0) { $winRect.Y + ($winRect.Height * 0.55) } else { 300.0 }
   $edits = Get-Elements $win $CT::Edit $null
   $best = $null
   $bestY = -1.0
@@ -466,42 +474,81 @@ function Find-MessageBox($win) {
     $rect = Get-Rect $el
     if (-not $rect -or $rect.Height -le 0) { continue }
     $name = ""
-    try { $name = $el.Current.Name } catch {}
-    if ($name -match 'message|type a') {
+    try { $name = [string]$el.Current.Name } catch {}
+    if ($name -match '(?i)search') { continue }
+    if ($name -match '(?i)message|type a|write') {
       if ($rect.Y -gt $bestY) { $best = $el; $bestY = $rect.Y }
       continue
     }
-    if ($rect.Y -gt $bestY -and $rect.Y -gt 300) { $best = $el; $bestY = $rect.Y }
+    if ($rect.Y -gt $bestY -and $rect.Y -gt $minY) { $best = $el; $bestY = $rect.Y }
   }
-  if (-not $best -and $edits.Count -gt 0) { $best = $edits[$edits.Count - 1] }
+  if (-not $best -and $edits.Count -gt 0) {
+    $last = $edits[$edits.Count - 1]
+    $lName = ""
+    try { $lName = [string]$last.Current.Name } catch {}
+    if ($lName -notmatch '(?i)search') { $best = $last }
+  }
   return $best
 }
 
 function Open-WhatsAppChat($contact) {
-  if ([string]::IsNullOrWhiteSpace($contact)) { return $true }
+  if ([string]::IsNullOrWhiteSpace($contact)) { throw "contact is required" }
   $win = Get-WhatsAppWindow $true
   if (-not $win) {
-    try {
-      Start-Process "whatsapp://send"
-    } catch {
-      Start-Process "https://web.whatsapp.com"
-    }
-    return $true
+    throw "WhatsApp window did not open in time to search for '$contact'"
   }
+  try {
+    $hwnd = [IntPtr][int64]$win.Current.NativeWindowHandle
+    if ($hwnd -ne [IntPtr]::Zero) { [void][JarvisWin32]::ForceForeground($hwnd) }
+  } catch {}
+  Start-Sleep -Milliseconds 180
+
   $box = Find-ChatSearchBox $win
   if (-not $box) {
-    try { Start-Process "whatsapp://send" } catch {}
-    return $true
+    # Ctrl+F focuses search bar in WhatsApp Desktop (both UWP and WebView2 builds)
+    [JarvisWin32]::SendKeyCombo(@(0x11, 0x46))
+    Start-Sleep -Milliseconds 300
+    $box = Find-ChatSearchBox $win
   }
-  try { $box.SetFocus() } catch {}
-  Start-Sleep -Milliseconds 200
-  [System.Windows.Forms.SendKeys]::SendWait("^a")
-  Start-Sleep -Milliseconds 80
-  Send-Text $contact
-  Start-Sleep -Milliseconds 1200
-  [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
-  Start-Sleep -Milliseconds 900
-  return $true
+  if ($box) {
+    try { $box.SetFocus() } catch { [void](Invoke-Element $box) }
+    Start-Sleep -Milliseconds 150
+  }
+  [JarvisWin32]::SendKeyCombo(@(0x11, 0x41)) # Ctrl+A
+  Start-Sleep -Milliseconds 60
+  [JarvisWin32]::SendUnicodeText($contact)
+  Start-Sleep -Milliseconds 1000
+
+  # Find matching chat row in left-side chat list and click/invoke it
+  $clickedRow = $false
+  $matchedTitle = ""
+  $winRect = Get-Rect $win
+  $splitX = if ($winRect -and $winRect.Width -gt 0) { $winRect.X + ($winRect.Width * 0.45) } else { 520.0 }
+  $esc = [regex]::Escape($contact)
+  $items = Get-Elements $win $CT::ListItem $null 120
+  foreach ($item in $items) {
+    try {
+      $r = Get-Rect $item
+      if ($r -and $r.Width -gt 0 -and $r.X -lt $splitX) {
+        $rowName = ($item.Current.Name -replace '\s+', ' ').Trim()
+        if ($rowName -match "(?i)$esc") {
+          if (Invoke-Element $item) {
+            $clickedRow = $true
+            $matchedTitle = $rowName
+            break
+          }
+        }
+      }
+    } catch {}
+  }
+  if (-not $clickedRow) {
+    [JarvisWin32]::SendKeyCombo(@(0x28)) # Down
+    Start-Sleep -Milliseconds 120
+    [JarvisWin32]::SendKeyCombo(@(0x0D)) # Enter
+  }
+  Start-Sleep -Milliseconds 500
+  $msgBox = Find-MessageBox $win
+  return @{ opened = $true; verified = [bool]($clickedRow -or $msgBox); matched = $matchedTitle }
 }
 
 function Send-WhatsAppText($body) {
@@ -1381,8 +1428,10 @@ try {
       'search' {
         $contact = [string](Get-Param 'contact')
         if (-not $contact) { throw "contact is required" }
-        Open-WhatsAppChat $contact | Out-Null
+        $chatRes = Open-WhatsAppChat $contact
         $script:Response.chat = $contact
+        $script:Response.verified = [bool]$chatRes.verified
+        if ($chatRes.matched) { $script:Response.matched = $chatRes.matched }
       }
       'read' {
         $limit = [int](Get-Param 'limit' 20)
