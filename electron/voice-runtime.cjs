@@ -675,7 +675,7 @@ class VoiceRuntime {
           this.speechServerDead = true;
           try { child.kill(); } catch {}
           finish(new Error("Windows SAPI speech timed out."));
-        }, Math.max(30000, Math.min(180000, spokenText.length * 150)));
+        }, Math.max(15000, Math.min(90000, spokenText.length * 120)));
         this.speechPending = { child, finish };
         try {
           child.stdin.write(request);

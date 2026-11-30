@@ -1,5 +1,4 @@
-/* JARVIS glowdots layer: GPU particle background + assistant core.
-   Loaded as a classic script after vendor/glowdots/*.global.js. */
+/* JARVIS glowdots layer: clean 360-rotating dot sphere + minimal HUD drawer. */
 (function () {
   "use strict";
 

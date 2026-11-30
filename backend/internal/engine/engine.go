@@ -156,6 +156,7 @@ func New(workspace string) (*Engine, error) {
 	if os.Getenv("JARVIS_DISABLE_DESKTOP_WATCHER") == "" {
 		assistant.startDesktopWatcher(assistant.desktopDone)
 	}
+	go assistant.warmUpAI()
 	return assistant, nil
 }
 
@@ -384,6 +385,9 @@ func (e *Engine) executeWithStream(input string, confirmed bool, onDelta func(st
 	default:
 		if strings.EqualFold(fields[0], "run") {
 			return Result{}, fmt.Errorf("%w: %s (type help for commands)", ErrUnknownCommand, fields[0])
+		}
+		if fastRes, handled, err := e.tryFastLocalCommand(originalInput); handled {
+			return fastRes, err
 		}
 		if e.ai == nil {
 			return Result{}, fmt.Errorf("%w: %s (type help for commands)", ErrUnknownCommand, fields[0])
