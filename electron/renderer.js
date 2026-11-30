@@ -84,6 +84,9 @@ const announcedTaskIds = new Set();
 let captureGeneration = 0;
 let segmentCapturedWhileSpeaking = false;
 let speaking = false;
+let bargeInDetector;
+let bargeInRequested = false;
+let postSpeechCooldownUntil = 0;
 let lastSpokenText = "";
 let speechEndedAt = 0;
 let activeMediaState = { playing: false, session: null };
@@ -333,6 +336,7 @@ async function speak(text, options = {}) {
   } finally {
     speaking = false;
     speechEndedAt = Date.now();
+    postSpeechCooldownUntil = speechEndedAt + 700;
     if (listening && voiceState !== "Error") {
       setVoiceState(activeExecutions > 0 ? "Executing" : "Listening");
     }
@@ -350,6 +354,7 @@ async function interruptCurrentSpeech() {
   } finally {
     speaking = false;
     speechEndedAt = Date.now();
+    postSpeechCooldownUntil = speechEndedAt + 350;
   }
 }
 
@@ -695,6 +700,11 @@ async function startCapture() {
         maximumMs: 20000,
         adaptive: true,
       });
+      bargeInDetector = new voiceCore.VoiceOnsetDetector({
+        sampleRate: context.sampleRate,
+        threshold: 0.035,
+        minimumMs: 160,
+      });
       let resolveFirstFrame;
       const firstAudioFrame = new Promise((resolve) => {
         resolveFirstFrame = resolve;
@@ -728,12 +738,32 @@ async function startCapture() {
           inputLevelUpdatedAt = now;
           updateInputLevel(input);
         }
+        if (speaking || voiceState === "Speaking") {
+          if (!bargeInRequested && bargeInDetector?.push(input)) {
+            bargeInRequested = true;
+            void interruptCurrentSpeech().catch((error) => {
+              reportVoiceError("speech", new Error(`Could not interrupt speech: ${error.message}`));
+            });
+          }
+          // Do not accumulate JARVIS's own speaker output into the VAD segmenter.
+          segmenter.reset();
+          document.body.classList.remove("is-user-speaking");
+          updatePipelineDiagnostic("vad", "paused while JARVIS is speaking");
+          return;
+        }
+        bargeInDetector?.reset();
+        bargeInRequested = false;
+        if (Date.now() < postSpeechCooldownUntil) {
+          segmenter.reset();
+          document.body.classList.remove("is-user-speaking");
+          return;
+        }
         const segmentWasActive = segmenter.active;
         const utterance = segmenter.push(input);
         if (!segmentWasActive && segmenter.active) {
           utteranceSeq += 1;
           lastPartialCheckAt = now;
-          segmentCapturedWhileSpeaking = speaking;
+          segmentCapturedWhileSpeaking = speaking || voiceState === "Speaking";
           void duckMediaForVoice();
         }
         document.body.classList.toggle("is-user-speaking", segmenter.active);
@@ -742,6 +772,13 @@ async function startCapture() {
             "vad",
             `speech detected; adaptive threshold ${segmenter.threshold.toFixed(3)} RMS`,
           );
+          if (!partialInFlight && segmenter.frameLength >= context.sampleRate * 0.9 && now - lastPartialCheckAt >= 950) {
+            const snapshot = segmenter.peekAudio();
+            if (snapshot) {
+              lastPartialCheckAt = now;
+              queuePartialInspection(snapshot, context.sampleRate, utteranceSeq);
+            }
+          }
         } else if (!utterance) {
           updatePipelineDiagnostic("vad", "waiting for speech");
         }

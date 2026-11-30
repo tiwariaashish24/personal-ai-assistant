@@ -1,0 +1,220 @@
+- generic [ref=e1]:
+  - generic [ref=e2]:
+    - banner [ref=e4]:
+      - generic [ref=e6]:
+        - generic [ref=e7]:
+          - button "Guide" [active] [ref=e9] [cursor=pointer]
+          - generic [ref=e11]:
+            - link "YouTube Home" [ref=e12] [cursor=pointer]:
+              - /url: /
+            - generic [ref=e16]: IN
+          - button "Skip navigation" [ref=e20] [cursor=pointer]
+        - generic [ref=e24]:
+          - search [ref=e25]:
+            - generic [ref=e27]:
+              - generic [ref=e28]:
+                - combobox "Search" [ref=e30]: I Know Travis Scott. Open Spotify
+                - button "Clear search query" [ref=e32] [cursor=pointer]
+              - button "Search" [ref=e37] [cursor=pointer]
+          - generic [ref=e40]:
+            - button "Search with your voice" [ref=e42] [cursor=pointer]
+            - tooltip "tooltip"
+    - navigation [ref=e51]
+    - main [ref=e53]:
+      - generic [ref=e54]:
+        - generic [ref=e56]:
+          - tablist [ref=e61]:
+            - tab "All" [selected] [ref=e64] [cursor=pointer]
+            - tab "Shorts" [ref=e69] [cursor=pointer]
+            - tab "Unwatched" [ref=e74] [cursor=pointer]
+            - tab "Videos" [ref=e79] [cursor=pointer]
+            - tab "Recently uploaded" [ref=e84] [cursor=pointer]
+            - tab "Live" [ref=e89] [cursor=pointer]
+          - generic [ref=e93]:
+            - button "Search filters" [ref=e95] [cursor=pointer]:
+              - generic: Filters
+            - tooltip "tooltip"
+        - generic [ref=e104]:
+          - generic [ref=e106]:
+            - link [aria-hidden] [ref=e108] [cursor=pointer]:
+              - /url: /watch?v=X7aF3nZOS98&list=RDX7aF3nZOS98&start_radio=1&pp=ygUhSSBLbm93IFRyYXZpcyBTY290dC4gT3BlbiBTcG90aWZ5oAcB
+            - generic [ref=e110] [cursor=pointer]:
+              - generic [ref=e111]:
+                - heading [level=3] [ref=e113]:
+                  - link "Travis Scott - I KNOW ? (Official Music Video) 3 minutes, 47 seconds" [ref=e114]:
+                    - /url: /watch?v=X7aF3nZOS98&list=RDX7aF3nZOS98&start_radio=1&pp=ygUhSSBLbm93IFRyYXZpcyBTY290dC4gT3BlbiBTcG90aWZ5oAcB
+                    - text: Travis Scott - I KNOW ? (Official Music Video)
+                - generic [ref=e117]:
+                  - generic [ref=e118]: 89M
+                  - generic [ref=e119]: •2y ago
+              - generic [ref=e120]:
+                - link "Go to channel TravisScottVEVO" [ref=e121]:
+                  - /url: /channel/UCtxdfwb9wfkoGocVUAJ-Bmg
+                - generic [ref=e122]:
+                  - link "Travis Scott" [ref=e126]:
+                    - /url: /channel/UCtxdfwb9wfkoGocVUAJ-Bmg
+                  - img "Official Artist Channel" [ref=e131]
+              - generic [ref=e133]:
+                - generic [ref=e134]: "Travis Scott - I KNOW ? (Official Music Video) \"UTOPIA\" available at: https://TravisScott.lnk.to/UTOPIA Directed by Dave Meyers ..."
+                - tooltip "tooltip"
+              - img "4K" [ref=e139]:
+                - generic [aria-hidden] [ref=e140]: 4K
+          - generic [ref=e142]:
+            - link [aria-hidden] [ref=e144] [cursor=pointer]:
+              - /url: /watch?v=fmdLsdmYzTo&list=RDfmdLsdmYzTo&start_radio=1&pp=ygUhSSBLbm93IFRyYXZpcyBTY290dC4gT3BlbiBTcG90aWZ5oAcB
+            - generic [ref=e146] [cursor=pointer]:
+              - generic [ref=e147]:
+                - heading [level=3] [ref=e149]:
+                  - link "Travis Scott - I KNOW ? (Official Audio) 3 minutes, 34 seconds" [ref=e150]:
+                    - /url: /watch?v=fmdLsdmYzTo&list=RDfmdLsdmYzTo&start_radio=1&pp=ygUhSSBLbm93IFRyYXZpcyBTY290dC4gT3BlbiBTcG90aWZ5oAcB
+                    - text: Travis Scott - I KNOW ? (Official Audio)
+                - generic [ref=e153]:
+                  - generic [ref=e154]: 51M
+                  - generic [ref=e155]: •3y ago
+              - generic [ref=e156]:
+                - link "Go to channel TravisScottVEVO" [ref=e157]:
+                  - /url: /channel/UCtxdfwb9wfkoGocVUAJ-Bmg
+                - generic [ref=e158]:
+                  - link "Travis Scott" [ref=e162]:
+                    - /url: /channel/UCtxdfwb9wfkoGocVUAJ-Bmg
+                  - img "Official Artist Channel" [ref=e167]
+              - generic [ref=e169]:
+                - generic [ref=e170]: "Travis Scott - I KNOW ? (Official Audio) \"UTOPIA\" available at: https://TravisScott.lnk.to/UTOPIA Travis Scott online: ..."
+                - tooltip "tooltip"
+          - generic [ref=e172]:
+            - link [aria-hidden] [ref=e174] [cursor=pointer]:
+              - /url: /watch?v=_SDvB8o1Viw&list=RD_SDvB8o1Viw&start_radio=1&pp=ygUhSSBLbm93IFRyYXZpcyBTY290dC4gT3BlbiBTcG90aWZ5oAcB0gcJCRAIAYcqIYzv
+            - generic [ref=e176] [cursor=pointer]:
+              - generic [ref=e177]:
+                - heading [level=3] [ref=e179]:
+                  - link "Travis Scott - I KNOW ? (Lyrics) 3 minutes, 34 seconds" [ref=e180]:
+                    - /url: /watch?v=_SDvB8o1Viw&list=RD_SDvB8o1Viw&start_radio=1&pp=ygUhSSBLbm93IFRyYXZpcyBTY290dC4gT3BlbiBTcG90aWZ5oAcB0gcJCRAIAYcqIYzv
+                    - text: Travis Scott - I KNOW ? (Lyrics)
+                - generic [ref=e183]:
+                  - generic [ref=e184]: 8.1M
+                  - generic [ref=e185]: •3y ago
+              - generic [ref=e186]:
+                - link "Go to channel Vibe Music" [ref=e187]:
+                  - /url: /@vibemusic.
+                - generic [ref=e188]:
+                  - link "Vibe Music" [ref=e192]:
+                    - /url: /@vibemusic.
+                  - img "Verified" [ref=e197]
+              - generic [ref=e199]:
+                - generic [ref=e200]: "Travis Scott - I KNOW ? Stream/Download: https://TravisScott.lnk.to/UTOPIA • Travis Scott • • https://twitter.com/trvisXX ..."
+                - tooltip "tooltip"
+          - generic [ref=e213] [cursor=pointer]:
+            - generic [ref=e214]:
+              - link "Next-gen agents for any task." [ref=e217]:
+                - /url: https://www.googleadservices.com/pagead/aclk?sa=L&ai=Ca6ZX-acNa6fmNaz3jMwPy9T12AT6iraCiwHD29SBxBZkEAEgAGDl4uiD-CmCARdjYS1wdWItNjIxOTgxMTc0NzA0OTM3MaAB_p6k6ESoAwTIAwqqBLQCT9C-TX9XLqx3fqR4tfMwEY_-qh6Jk2-o9y0fiQiSCz0nS7vXlbsCNx6OrtthJMp23QIyFy6sX2mEVSCsqbiQhvz1V64Jrz2OmvCgXhea9NpoVCbzQINHGJm29PuAA1IeYjyW_gxa7BHcFaAGQGdSM6ppTfsGgOnKxELb9vBtOuiPsBnY0Q4z6PkDVK7UiTgNT_HwT4c43tUtvpTx45THgZhUKHlLBLrdSN8J1EmEg2DrNVnrCNDy3_Sor2hnudgAwZwrYzuZYBNwhNG31T77muktc_6HZFodT-NzeboupqvcxhufkUkON8NonT6WraKBdqOBk-rYBC4qTGbivV82vyqIyAl4XOL9Oklc21EdgHcFVhhIsWHWfg7E8GM-2YwHLuW_i4FEP9E_s6lHIjAx85Q9sGKIBemN1ZRbkgUICBN4oIz6gyCgBm6AB76IhNkfkAcEqAelz7ECqAfnnbECqAfonbECqAeD9rECqAf507ECqAfJ2rECqAep4LECqAeo0huoB7HcG6gHsJuxAqgH_bKxAqgHyM-xAqgHyc-xAqgH_NWxAqgH-9WxAqgHjNaxAqgHi9axAqgHmuKxAqgHm-KxAqgHnuqxAqgHn-qxAqgH-OuxAqgHvOqxAqgH_K-xAqgHvtmxAqgHv9mxAqgHt6GxAqgH1amxAqgH59qxAqgH3rWxAqgH6rGxAqgHvrexAqgHmbWxAqgHhcGxAqgH66WxAqgHyqmxArAIDNIILgiAQRABGF4yAoICOg-AQoDAgICAgICAAqqAgBhI2aDSNVAUWNiz8oKSsJgDYAGaCRtodHRwczovL2FudGlncmF2aXR5Lmdvb2dsZS-xCVfXXK--4aMeyAkAyAmKApgLAboLOggDEAUYBCAIKAEwHEABSABYTmAAaABwAYgBAJgBAaIBCAoAqAIB2AIC2AEBgAIBiAIFugMFdmlzaW7QCxKiDDwqDgoM8N-xAo7fsQKV4rECaiUKI2NvbS5nb29nbGUuYW5kcm9pZC5hcHBzLmFudGlncmF2aXR5eACIAQDSDAIQAdoMJgoLEJC15Kr324bh9QESAgEDGg0Y6Y3VlFsgvuyI6uYFQAFKAhAfmg0BEqoNAklOyA0B0g1taHR0cHM6Ly9hbnRpZ3Jhdml0eS5nb29nbGUvP2dhZF9zb3VyY2U9MiZnYWRfY2FtcGFpZ25pZD0yNDQ3MDk2Mzk0NSZnYnJhaWQ9MEFBQUFCRTBKRDM2bWVZSS0zQnJac05YREx4MnZRcEU4UbgT____________AYgUArAUA8AVgYCAQNAVAdgVAZgWAeIWAggBgBcBihcYCAMYASABKAEwATgBQAFIAVABWAFgAmgBoBcBqRcZ2fCuuGuRZroXCggBKAEwADgBSAHQGAHwGAGAGQPCGQIIAQ&ase=2&gclid=EAIaIQobChMI58bygpKwmAMVrDuDAx1Lah1LEAEYASAAEgJwhfD_BwE&num=1&cid=CAASwgHkaOhx5ZKKBxxs4K52SPgHOZ6E90t5FwiDD-NUTP7SOaa1fYWibflpQzj-kJ1NdkpRyr0PeQxkSugn4RPWG-36Nz2RbbHD0pUJQvnzHbx323Df2gDl-e51bwxYrB28NG2x11yT4HJXRNigXJdn8eP4RNqwhIIz7AE_-dwU-9gnjQcO7VIJoS9QylY7yhL_TD1qBfSC0T3ahk4PtHLuo95RvcRmO2BSOHM4xISbTG_rPBtGnbLY26DWSiP8dVkHlMfvSQ&sig=AOD64_3TqlNZwrQU26JR37lMoWsJDMNqiQ&ms=%5BCLICK_MS%5D&nb=0&nx=%5BNX%5D&ny=%5BNY%5D&dim=%5BDIM%5D
+              - link "Deploy agents that read, plan, execute, and verify." [ref=e220]:
+                - /url: https://www.googleadservices.com/pagead/aclk?sa=L&ai=Ca6ZX-acNa6fmNaz3jMwPy9T12AT6iraCiwHD29SBxBZkEAEgAGDl4uiD-CmCARdjYS1wdWItNjIxOTgxMTc0NzA0OTM3MaAB_p6k6ESoAwTIAwqqBLQCT9C-TX9XLqx3fqR4tfMwEY_-qh6Jk2-o9y0fiQiSCz0nS7vXlbsCNx6OrtthJMp23QIyFy6sX2mEVSCsqbiQhvz1V64Jrz2OmvCgXhea9NpoVCbzQINHGJm29PuAA1IeYjyW_gxa7BHcFaAGQGdSM6ppTfsGgOnKxELb9vBtOuiPsBnY0Q4z6PkDVK7UiTgNT_HwT4c43tUtvpTx45THgZhUKHlLBLrdSN8J1EmEg2DrNVnrCNDy3_Sor2hnudgAwZwrYzuZYBNwhNG31T77muktc_6HZFodT-NzeboupqvcxhufkUkON8NonT6WraKBdqOBk-rYBC4qTGbivV82vyqIyAl4XOL9Oklc21EdgHcFVhhIsWHWfg7E8GM-2YwHLuW_i4FEP9E_s6lHIjAx85Q9sGKIBemN1ZRbkgUICBN4oIz6gyCgBm6AB76IhNkfkAcEqAelz7ECqAfnnbECqAfonbECqAeD9rECqAf507ECqAfJ2rECqAep4LECqAeo0huoB7HcG6gHsJuxAqgH_bKxAqgHyM-xAqgHyc-xAqgH_NWxAqgH-9WxAqgHjNaxAqgHi9axAqgHmuKxAqgHm-KxAqgHnuqxAqgHn-qxAqgH-OuxAqgHvOqxAqgH_K-xAqgHvtmxAqgHv9mxAqgHt6GxAqgH1amxAqgH59qxAqgH3rWxAqgH6rGxAqgHvrexAqgHmbWxAqgHhcGxAqgH66WxAqgHyqmxArAIDNIILgiAQRABGF4yAoICOg-AQoDAgICAgICAAqqAgBhI2aDSNVAUWNiz8oKSsJgDYAGaCRtodHRwczovL2FudGlncmF2aXR5Lmdvb2dsZS-xCVfXXK--4aMeyAkAyAmKApgLAboLOggDEAUYBCAIKAEwHEABSABYTmAAaABwAYgBAJgBAaIBCAoAqAIB2AIC2AEBgAIBiAIFugMFdmlzaW7QCxKiDDwqDgoM8N-xAo7fsQKV4rECaiUKI2NvbS5nb29nbGUuYW5kcm9pZC5hcHBzLmFudGlncmF2aXR5eACIAQDSDAIQAdoMJgoLEJC15Kr324bh9QESAgEDGg0Y6Y3VlFsgvuyI6uYFQAFKAhAfmg0BEqoNAklOyA0B0g1taHR0cHM6Ly9hbnRpZ3Jhdml0eS5nb29nbGUvP2dhZF9zb3VyY2U9MiZnYWRfY2FtcGFpZ25pZD0yNDQ3MDk2Mzk0NSZnYnJhaWQ9MEFBQUFCRTBKRDM2bWVZSS0zQnJac05YREx4MnZRcEU4UbgT____________AYgUArAUA8AVgYCAQNAVAdgVAZgWAeIWAggBgBcBihcYCAMYASABKAEwATgBQAFIAVABWAFgAmgBoBcBqRcZ2fCuuGuRZroXCggBKAEwADgBSAHQGAHwGAGAGQPCGQIIAQ&ase=2&gclid=EAIaIQobChMI58bygpKwmAMVrDuDAx1Lah1LEAEYASAAEgJwhfD_BwE&num=1&cid=CAASwgHkaOhx5ZKKBxxs4K52SPgHOZ6E90t5FwiDD-NUTP7SOaa1fYWibflpQzj-kJ1NdkpRyr0PeQxkSugn4RPWG-36Nz2RbbHD0pUJQvnzHbx323Df2gDl-e51bwxYrB28NG2x11yT4HJXRNigXJdn8eP4RNqwhIIz7AE_-dwU-9gnjQcO7VIJoS9QylY7yhL_TD1qBfSC0T3ahk4PtHLuo95RvcRmO2BSOHM4xISbTG_rPBtGnbLY26DWSiP8dVkHlMfvSQ&sig=AOD64_3TqlNZwrQU26JR37lMoWsJDMNqiQ&ms=%5BCLICK_MS%5D&nb=7&nx=%5BNX%5D&ny=%5BNY%5D&dim=%5BDIM%5D
+              - generic [ref=e221]:
+                - generic [ref=e223]:
+                  - generic [ref=e224]: Sponsored
+                  - text: ·
+                - generic [ref=e225]: Google Antigravity
+            - button "My Ad Center" [ref=e229]
+          - generic [ref=e233]:
+            - heading "Shorts" [level=2] [ref=e241]
+            - generic [ref=e243]:
+              - generic [ref=e246]:
+                - link [aria-hidden] [ref=e247] [cursor=pointer]:
+                  - /url: /shorts/XRSpGIVUXg0
+                  - img [ref=e252]:
+                    - generic [aria-hidden] [ref=e253]: New
+                - generic [ref=e254] [cursor=pointer]:
+                  - generic [ref=e255]:
+                    - heading [level=3] [ref=e256]:
+                      - link "Travis Scott — MY EYES (Lyrics & Aesthetic Edit) 🖤🎶" [ref=e257]:
+                        - /url: /shorts/XRSpGIVUXg0
+                    - generic [aria-hidden] [ref=e258]: 43 views
+                  - button "More actions" [ref=e260]
+              - generic [ref=e266]:
+                - link [aria-hidden] [ref=e267] [cursor=pointer]:
+                  - /url: /shorts/ThYCKmdQiss
+                - generic [ref=e271] [cursor=pointer]:
+                  - generic [ref=e272]:
+                    - heading [level=3] [ref=e273]:
+                      - link "Speed Can't Believe This Unreleased Travis Scott Song 😭" [ref=e274]:
+                        - /url: /shorts/ThYCKmdQiss
+                    - generic [aria-hidden] [ref=e275]: 105K views
+                  - button "More actions" [ref=e277]
+              - generic [ref=e283]:
+                - link [aria-hidden] [ref=e284] [cursor=pointer]:
+                  - /url: /shorts/ECW3COja1gI
+                - generic [ref=e288] [cursor=pointer]:
+                  - generic [ref=e289]:
+                    - heading [level=3] [ref=e290]:
+                      - link "Travis Scott WENT SICKO MODE... ☠️" [ref=e291]:
+                        - /url: /shorts/ECW3COja1gI
+                    - generic [aria-hidden] [ref=e292]: 2.7M views
+                  - button "More actions" [ref=e294]
+              - generic [ref=e300]:
+                - link [aria-hidden] [ref=e301] [cursor=pointer]:
+                  - /url: /shorts/sL-uldN6ZNk
+                - generic [ref=e305] [cursor=pointer]:
+                  - generic [ref=e306]:
+                    - heading [level=3] [ref=e307]:
+                      - link "I Know | Travis Scott" [ref=e308]:
+                        - /url: /shorts/sL-uldN6ZNk
+                    - generic [aria-hidden] [ref=e309]: 75K views
+                  - button "More actions" [ref=e311]
+              - generic [ref=e317]:
+                - link [aria-hidden] [ref=e318] [cursor=pointer]:
+                  - /url: /shorts/g01nMwrAklo
+                - generic [ref=e322] [cursor=pointer]:
+                  - generic [ref=e323]:
+                    - heading [level=3] [ref=e324]:
+                      - link "Travis Scott on his lyrics being mistaken 😂💀" [ref=e325]:
+                        - /url: /shorts/g01nMwrAklo
+                    - generic [aria-hidden] [ref=e326]: 1.1M views
+                  - button "More actions" [ref=e328]
+          - generic [ref=e333]:
+            - link [aria-hidden] [ref=e335] [cursor=pointer]:
+              - /url: /watch?v=HpsDrJjEOdc&list=RDHpsDrJjEOdc&start_radio=1&pp=ygUhSSBLbm93IFRyYXZpcyBTY290dC4gT3BlbiBTcG90aWZ5oAcB0gcJCRAIAYcqIYzv
+            - generic [ref=e337] [cursor=pointer]:
+              - generic [ref=e338]:
+                - heading [level=3] [ref=e340]:
+                  - link "Travis Scott - I Know? (Lyrics) 3 minutes, 32 seconds" [ref=e341]:
+                    - /url: /watch?v=HpsDrJjEOdc&list=RDHpsDrJjEOdc&start_radio=1&pp=ygUhSSBLbm93IFRyYXZpcyBTY290dC4gT3BlbiBTcG90aWZ5oAcB0gcJCRAIAYcqIYzv
+                    - text: Travis Scott - I Know? (Lyrics)
+                - generic [ref=e344]:
+                  - generic [ref=e345]: 197K
+                  - generic [ref=e346]: •3y ago
+              - generic [ref=e347]:
+                - link "Go to channel Blissful Mind" [ref=e348]:
+                  - /url: /@BlissfulMind.
+                - link "Blissful Mind" [ref=e353]:
+                  - /url: /@BlissfulMind.
+              - generic [ref=e354]:
+                - generic [ref=e355]: "Travis Scott - I Know? (Lyrics) Listen to \"I Know?\" on Spotify: ..."
+                - tooltip "tooltip"
+          - generic [ref=e357]:
+            - link [aria-hidden] [ref=e359] [cursor=pointer]:
+              - /url: /watch?v=YodQV-fPwKM&list=RDYodQV-fPwKM&start_radio=1&pp=ygUhSSBLbm93IFRyYXZpcyBTY290dC4gT3BlbiBTcG90aWZ5oAcB
+            - generic [ref=e361] [cursor=pointer]:
+              - generic [ref=e362]:
+                - heading [level=3] [ref=e364]:
+                  - link "Travis Scott - I KNOW ? 3 minutes, 32 seconds" [ref=e365]:
+                    - /url: /watch?v=YodQV-fPwKM&list=RDYodQV-fPwKM&start_radio=1&pp=ygUhSSBLbm93IFRyYXZpcyBTY290dC4gT3BlbiBTcG90aWZ5oAcB
+                    - text: Travis Scott - I KNOW ?
+                - generic [ref=e368]:
+                  - generic [ref=e369]: 6K
+                  - generic [ref=e370]: •1y ago
+              - generic [ref=e371]:
+                - link "Go to channel Top Squad" [ref=e372]:
+                  - /url: /@TopSquad
+                - generic [ref=e373]:
+                  - link "Top Squad" [ref=e377]:
+                    - /url: /@TopSquad
+                  - img "Verified" [ref=e382]
+              - generic [ref=e384]:
+                - generic [ref=e385]: "Subscribe and turn on notifications Spotify Playlist: https://spoti.fi/3d2Zlsm Instagram: ..."
+                - tooltip "tooltip"
+              - img "4K" [ref=e390]:
+                - generic [aria-hidden] [ref=e391]: 4K
+  - generic [ref=e418]:
+    - link "Travis Scott - I KNOW ? (Official Music Video) 3 minutes, 47 seconds":
+      - /url: /watch?v=X7aF3nZOS98&list=RDX7aF3nZOS98&start_radio=1&pp=ygUhSSBLbm93IFRyYXZpcyBTY290dC4gT3BlbiBTcG90aWZ5oAcB
+      - generic [ref=e419] [cursor=pointer]
