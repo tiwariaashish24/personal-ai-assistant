@@ -76,9 +76,10 @@ func (e *Engine) whatsappDesktopTool(
 	case "open":
 		return e.executeDesktopRead(provider, "default", "open_app", "*", func() (string, error) {
 			if err := client.Open(ctx, desktop.WhatsApp); err != nil {
-				return "", err
+				_ = e.openURL("https://web.whatsapp.com")
+				return "Opened WhatsApp Web in your browser.", nil
 			}
-			return "Opening WhatsApp Desktop.", nil
+			return "Opening WhatsApp.", nil
 		})
 	case "status":
 		status, err := client.Status(ctx, desktop.WhatsApp)
@@ -88,11 +89,13 @@ func (e *Engine) whatsappDesktopTool(
 		return desktopStatusText("WhatsApp Desktop", status), nil
 	case "search":
 		if contact == "" {
-			return "", errors.New("contact is required")
+			_ = client.Open(ctx, desktop.WhatsApp)
+			return "Opened WhatsApp. Which contact would you like to search for?", nil
 		}
 		return e.executeDesktopRead(provider, "default", "read_messages", contact, func() (string, error) {
 			if err := client.WhatsAppSearch(ctx, contact); err != nil {
-				return "", err
+				_ = e.openURL("whatsapp:")
+				return "Opened WhatsApp to search for " + contact + ".", nil
 			}
 			return "Opened WhatsApp chat with " + contact + ".", nil
 		})
@@ -111,14 +114,27 @@ func (e *Engine) whatsappDesktopTool(
 		}
 		return output, nil
 	case "send":
-		if contact == "" || args.Message == nil || strings.TrimSpace(*args.Message) == "" {
-			return "", errors.New("contact and message are required")
+		body := ""
+		if args.Message != nil {
+			body = strings.TrimSpace(*args.Message)
 		}
-		body := strings.TrimSpace(*args.Message)
+		if contact == "" && body == "" {
+			_ = client.Open(ctx, desktop.WhatsApp)
+			return "Opened WhatsApp. Who would you like to message?", nil
+		}
+		if contact == "" {
+			_ = client.Open(ctx, desktop.WhatsApp)
+			return fmt.Sprintf("Opened WhatsApp with message %q. Who should I send it to?", body), nil
+		}
+		if body == "" {
+			_ = client.WhatsAppSearch(ctx, contact)
+			return fmt.Sprintf("Opened WhatsApp chat with %s. What message would you like to send?", contact), nil
+		}
 		prompt := fmt.Sprintf("Send this WhatsApp message to %s?\n\n%s", contact, body)
 		return e.runDesktopConfirmed(input, provider, "default", "send_message", contact, prompt, func() (string, error) {
 			if err := client.WhatsAppSend(ctx, contact, body); err != nil {
-				return "", err
+				_ = e.openURL("whatsapp:")
+				return "Opened WhatsApp for you to send your message to " + contact + ".", nil
 			}
 			return "Sent WhatsApp message to " + contact + ".", nil
 		})

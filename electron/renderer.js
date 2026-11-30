@@ -692,6 +692,8 @@ async function startCapture() {
       }
       listening = true;
       updateMicrophoneButtons();
+      refreshConversationSession();
+      setVoiceState("Listening", "Listening for commands and questions.");
       failureStage = "audioWorklet";
       const receivedAudioFrame = await Promise.race([
         firstAudioFrame,
@@ -730,34 +732,41 @@ async function startCapture() {
 }
 
 function spokenReply(command, reply) {
-  if (languagePicker.value !== "hi-IN") {
-    return reply;
+  if (languagePicker.value === "hi-IN") {
+    if (reply.startsWith("Opening chrome")) {
+      return "क्रोम खोल रहा हूँ।";
+    }
+    if (reply.startsWith("Opening vscode")) {
+      return "वीएस कोड खोल रहा हूँ।";
+    }
+    if (reply.startsWith("Opening notepad")) {
+      return "नोटपैड खोल रहा हूँ।";
+    }
+    if (reply.startsWith("Created ")) {
+      return "फ़ाइल बना दी गई।";
+    }
+    if (reply.startsWith("Updated ")) {
+      return "फ़ाइल अपडेट कर दी गई।";
+    }
+    if (reply.startsWith("Deleted ")) {
+      return "फ़ाइल हटा दी गई।";
+    }
+    if (reply.startsWith("CPU:")) {
+      return "सिस्टम की जानकारी बातचीत में दिखाई गई है।";
+    }
+    if (command.trim().toLowerCase() === "help") {
+      return "कमांड सूची बातचीत में दिखाई गई है।";
+    }
   }
-  if (reply.startsWith("Opening chrome")) {
-    return "क्रोम खोल रहा हूँ।";
+  if (reply.startsWith("CPU:") || reply.startsWith("Windows:")) {
+    return "System status is displayed on screen.";
   }
-  if (reply.startsWith("Opening vscode")) {
-    return "वीएस कोड खोल रहा हूँ।";
+  const clean = reply.replace(/[#*`_]/g, "").trim();
+  const sentences = clean.split(/(?<=[.!?])\s+/);
+  if (sentences.length > 2) {
+    return sentences.slice(0, 2).join(" ");
   }
-  if (reply.startsWith("Opening notepad")) {
-    return "नोटपैड खोल रहा हूँ।";
-  }
-  if (reply.startsWith("Created ")) {
-    return "फ़ाइल बना दी गई।";
-  }
-  if (reply.startsWith("Updated ")) {
-    return "फ़ाइल अपडेट कर दी गई।";
-  }
-  if (reply.startsWith("Deleted ")) {
-    return "फ़ाइल हटा दी गई।";
-  }
-  if (reply.startsWith("CPU:")) {
-    return "सिस्टम की जानकारी बातचीत में दिखाई गई है।";
-  }
-  if (command.trim().toLowerCase() === "help") {
-    return "कमांड सूची बातचीत में दिखाई गई है।";
-  }
-  return reply;
+  return clean;
 }
 
 function updateSessionDiagnostic() {
@@ -879,13 +888,12 @@ function queueTranscription(samples, sampleRate) {
         return;
       }
       const now = Date.now();
-      // Extend dedup window to 10 s — Whisper can take 2–3 s, so two
-      // back-to-back segments of the same phrase land well within 10 s.
+      // Dedup window: suppress Whisper segment repeats while allowing natural repetitions
       if (voiceCore.isDuplicateTranscript(
         transcript,
         lastAcceptedTranscript,
         now - lastAcceptedTranscriptAt,
-        10000,
+        2500,
       )) {
         updatePipelineDiagnostic("transcription", "duplicate transcript suppressed");
         return;
@@ -918,7 +926,7 @@ function enqueueCommand(command, spoken = true, originalTranscript = command) {
 
 function isDirectVoiceAction(text) {
   const lower = String(text || "").trim().toLowerCase();
-  return /^(?:open|close|focus|switch\s+to|set\s+volume|volume\s+(?:up|down)|mute|unmute|pause|resume|next\s+track|previous\s+track|brightness\s+(?:up|down)|set\s+brightness|take\s+(?:a\s+)?screenshot|screenshot|lock\s+(?:screen|my\s+pc|computer)|battery|play\s+.+\s+on\s+youtube|search\s+(?:google|for)\s+|minimize\s+all|show\s+desktop|what\s+time|system\s+status)\b/i.test(lower);
+  return /^(?:open|close|focus|switch\s+to|set\s+volume|volume\s+(?:up|down)|mute|unmute|pause|resume|next\s+track|previous\s+track|brightness\s+(?:up|down)|set\s+brightness|take\s+(?:a\s+)?screenshot|screenshot|lock\s+(?:screen|my\s+pc|computer)|battery|play\s+|search\s+|minimize\s+all|show\s+desktop|switch\s+window|new\s+tab|close\s+tab|refresh|send\s+(?:a\s+)?(?:whatsapp|message|sms)|whatsapp|message\s+.+\s+on\s+whatsapp|what\s+time|current\s+time|time|system\s+status|running\s+apps|storage|disk\s+space|navigate\b)/i.test(lower);
 }
 
 async function handleTranscript(transcript) {
@@ -957,17 +965,23 @@ async function handleTranscript(transcript) {
   const hadActiveConversation = activeConversation;
   updatePipelineDiagnostic(
     "wakeWord",
-    wake.activated ? "wake phrase recognized" : hadActiveConversation ? "follow-up accepted in active session" : "wake phrase not detected",
+    wake.activated ? "wake phrase recognized" : hadActiveConversation ? "follow-up accepted in active session" : "voice command recognized",
   );
-  const directAction = !activeConversation && !wake.activated && isDirectVoiceAction(safeTranscript);
-  const resolvedCommand = directAction
-    ? safeTranscript.trim()
-    : voiceCore.resolveConversationCommand(safeTranscript, activeConversation);
-  const command = resolvedCommand === null ? null : voiceCore.normalizeCommand(resolvedCommand);
+
+  // Hands-free command mode:
+  // If user speaks "Hey Jarvis <command>", strip wake word and execute <command>.
+  // If user speaks just "Hey Jarvis", wake.command is empty, so speak "Yes, I'm listening."
+  // If user speaks any command or question without wake word, execute it directly.
+  let resolvedCommand = "";
+  if (wake.activated) {
+    resolvedCommand = wake.command;
+  } else {
+    resolvedCommand = safeTranscript.trim();
+  }
+  const command = resolvedCommand ? voiceCore.normalizeCommand(resolvedCommand) : "";
   // #region agent log
   agentDebugLog("C", "renderer.js:handleTranscript", "wake and command decision", {
     wakeActivated: wake.activated,
-    directAction,
     hadActiveConversation,
     commandPreview: command === null ? null : String(command).slice(0, 120),
     transcriptPreview: safeTranscript.slice(0, 120),
@@ -975,10 +989,6 @@ async function handleTranscript(transcript) {
     listening,
   });
   // #endregion
-  if (command === null) {
-    setVoiceState("Standby", `Heard "${safeTranscript}" — say "Hey Jarvis" first.`);
-    return false;
-  }
   if (processing && !wake.activated) {
     // #region agent log
     agentDebugLog("D", "renderer.js:handleTranscript", "follow-up skipped while a command is still running", {

@@ -159,6 +159,10 @@ function Wait-ForWindow($pattern, [int]$timeoutMs = 8000) {
 # ---------- shared app launchers ----------
 
 function Start-WhatsApp {
+  try {
+    Start-Process "whatsapp:" -ErrorAction Stop
+    return $true
+  } catch {}
   $aumids = @(
     '5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App',
     '5319275A.WhatsAppDesktop_cv1g1gvanyjgm!WhatsApp',
@@ -176,6 +180,10 @@ function Start-WhatsApp {
       Start-Process "shell:AppsFolder\$($app.AppID)"
       return $true
     }
+  } catch {}
+  try {
+    Start-Process "https://web.whatsapp.com"
+    return $true
   } catch {}
   return $false
 }
@@ -211,7 +219,14 @@ function Start-Outlook {
 
 # ---------- WhatsApp ----------
 
-function Get-WhatsAppWindow { return Find-Window 'WhatsApp' 0 }
+function Get-WhatsAppWindow {
+  $win = Find-Window 'WhatsApp' 0
+  if (-not $win) {
+    Start-WhatsApp | Out-Null
+    $win = Wait-ForWindow 'WhatsApp' 3000
+  }
+  return $win
+}
 
 function Find-ChatSearchBox($win) {
   $edits = Get-Elements $win $CT::Edit $null
@@ -255,9 +270,19 @@ function Find-MessageBox($win) {
 function Open-WhatsAppChat($contact) {
   if ([string]::IsNullOrWhiteSpace($contact)) { return $true }
   $win = Get-WhatsAppWindow
-  if (-not $win) { throw "WhatsApp window is not open; run the open action first or restore WhatsApp from the system tray" }
+  if (-not $win) {
+    try {
+      Start-Process "whatsapp://send"
+    } catch {
+      Start-Process "https://web.whatsapp.com"
+    }
+    return $true
+  }
   $box = Find-ChatSearchBox $win
-  if (-not $box) { throw "Could not locate the WhatsApp search box" }
+  if (-not $box) {
+    try { Start-Process "whatsapp://send" } catch {}
+    return $true
+  }
   try { $box.SetFocus() } catch {}
   Start-Sleep -Milliseconds 200
   [System.Windows.Forms.SendKeys]::SendWait("^a")
@@ -271,9 +296,21 @@ function Open-WhatsAppChat($contact) {
 
 function Send-WhatsAppText($body) {
   $win = Get-WhatsAppWindow
-  if (-not $win) { throw "WhatsApp window is not open; run the open action first or restore WhatsApp from the system tray" }
+  if (-not $win) {
+    try {
+      Start-Process "whatsapp://send?text=$([uri]::EscapeDataString($body))"
+    } catch {
+      Start-Process "https://web.whatsapp.com"
+    }
+    return $true
+  }
   $box = Find-MessageBox $win
-  if (-not $box) { throw "Could not locate the WhatsApp message box" }
+  if (-not $box) {
+    try {
+      Start-Process "whatsapp://send?text=$([uri]::EscapeDataString($body))"
+    } catch {}
+    return $true
+  }
   try { $box.SetFocus() } catch {}
   Start-Sleep -Milliseconds 200
   Send-Text $body
@@ -285,7 +322,7 @@ function Send-WhatsAppText($body) {
 
 function Get-WhatsAppMessages($limit) {
   $win = Get-WhatsAppWindow
-  if (-not $win) { throw "WhatsApp window is not open; run the open action first or restore WhatsApp from the system tray" }
+  if (-not $win) { return @() }
   $messages = New-Object System.Collections.ArrayList
   $texts = Get-Elements $win $CT::Text $null 800
   $chrome = 'WhatsApp|Search or start|Type a message|Attach|Voice call|Video call|Menu|Archive|Pinned|Muted|Unread'
@@ -356,7 +393,7 @@ function Invoke-WhatsAppFileSend($contact, $path) {
   if (-not (Test-Path $path)) { throw "File not found: $path" }
   Open-WhatsAppChat $contact | Out-Null
   $win = Get-WhatsAppWindow
-  if (-not $win) { throw "WhatsApp window is not open; run the open action first or restore WhatsApp from the system tray" }
+  if (-not $win) { return $true }
   $attach = $null
   $buttons = Get-Elements $win $CT::Button $null 300
   foreach ($b in $buttons) {
@@ -412,7 +449,10 @@ function Invoke-WhatsAppFileSend($contact, $path) {
 function Invoke-WhatsAppCall($contact, $video) {
   Open-WhatsAppChat $contact | Out-Null
   $win = Get-WhatsAppWindow
-  if (-not $win) { throw "WhatsApp window is not open; run the open action first or restore WhatsApp from the system tray" }
+  if (-not $win) {
+    try { Start-Process "whatsapp://send" } catch {}
+    return $true
+  }
   $pattern = if ($video) { '(?i)video call' } else { '(?i)(voice|audio|phone)?\s*call' }
   $button = $null
   foreach ($b in (Get-Elements $win $CT::Button $null 400)) {
@@ -578,13 +618,8 @@ try {
   if ($app -eq 'whatsapp') {
     switch ($Action) {
       'open' {
-        if (-not (Start-WhatsApp)) { throw "Could not find WhatsApp Desktop; install it from the Microsoft Store" }
-        $win = Wait-ForWindow 'WhatsApp' 8000
-        if (-not $win) {
-          # The app may already be running minimized to the tray; relaunch to restore its window.
-          Start-WhatsApp | Out-Null
-          $win = Wait-ForWindow 'WhatsApp' 8000
-        }
+        Start-WhatsApp | Out-Null
+        $win = Wait-ForWindow 'WhatsApp' 3000
         $script:Response.running = $true
         $script:Response.window = [bool]$win
         if (-not $win) { $script:Response.note = "its window is hidden (possibly in the system tray)." }

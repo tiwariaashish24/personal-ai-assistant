@@ -134,6 +134,18 @@ func startApplication(name string, args ...string) error {
 		} else {
 			candidates = []string{"vlc"}
 		}
+	case "whatsapp":
+		if runtime.GOOS == "windows" {
+			if err := openURL("whatsapp:"); err == nil {
+				return nil
+			}
+			candidates = []string{
+				filepath.Join(os.Getenv("LOCALAPPDATA"), "WhatsApp", "WhatsApp.exe"),
+				"WhatsApp.exe",
+			}
+		} else {
+			candidates = []string{"whatsapp"}
+		}
 	default:
 		return errors.New("application is not allowed")
 	}
