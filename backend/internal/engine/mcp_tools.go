@@ -27,15 +27,14 @@ func (e *Engine) discoverMCPTools(ctx context.Context, input string) []chatTool 
 		return aiTools
 	}
 	lower := strings.ToLower(input)
-	needsPlaywright := os.Getenv("JARVIS_DISABLE_DESKTOP_WATCHER") == "" && (strings.Contains(lower, "youtube") ||
-		strings.Contains(lower, "website") ||
-		strings.Contains(lower, "web ") ||
-		strings.Contains(lower, "browser") ||
-		strings.Contains(lower, "play ") ||
-		strings.Contains(lower, "song") ||
-		strings.Contains(lower, "music") ||
-		strings.Contains(lower, "video") ||
-		strings.Contains(lower, "http"))
+	needsPlaywright := os.Getenv("JARVIS_DISABLE_DESKTOP_WATCHER") == "" && (strings.Contains(lower, "website ") ||
+		strings.Contains(lower, "webpage") ||
+		strings.Contains(lower, "on this page") ||
+		strings.Contains(lower, "fill form") ||
+		strings.Contains(lower, "click link") ||
+		strings.Contains(lower, "scrape ") ||
+		strings.Contains(lower, "http://") ||
+		strings.Contains(lower, "https://"))
 
 	defs, err := e.mcpHub.ListTools(ctx, needsPlaywright)
 	if err != nil || len(defs) == 0 {

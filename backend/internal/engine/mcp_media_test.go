@@ -272,3 +272,34 @@ func TestMediaPlaybackGSMTCDuckingAndDuplicatePrevention(t *testing.T) {
 	}
 	_ = res
 }
+
+func TestNaturalVoiceCleanupAndWhatsAppHinglish(t *testing.T) {
+	runner := &recordedRunner{fail: map[string]error{}}
+	assistant := newDesktopTestEngine(t, runner)
+	launched := []string{}
+	assistant.launch = func(app string, _ ...string) error {
+		launched = append(launched, app)
+		return nil
+	}
+
+	if got := cleanVoiceCommand("Hey Jarvis, can you please open whats app please?"); got != "open whatsapp" {
+		t.Fatalf("cleanVoiceCommand = %q, want %q", got, "open whatsapp")
+	}
+
+	// Previously failed with: unknown whatsapp action "kolo"
+	out, err := assistant.Execute("whatsapp kolo")
+	if err != nil {
+		t.Fatalf("Execute(\"whatsapp kolo\"): %v", err)
+	}
+	if !strings.Contains(out.Output, "Opening WhatsApp Desktop") {
+		t.Fatalf("unexpected output: %q", out.Output)
+	}
+
+	// Polite wrapper around fast command must resolve without hitting slow Ollama
+	if _, handled, err := assistant.tryFastLocalCommand("can you please open notepad please"); err != nil || !handled {
+		t.Fatalf("expected fast handling for polite open notepad; handled=%v err=%v", handled, err)
+	}
+	if len(launched) == 0 {
+		t.Fatal("expected notepad launch")
+	}
+}

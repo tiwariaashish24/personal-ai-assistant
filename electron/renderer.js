@@ -597,10 +597,9 @@ async function startCapture() {
       updatePipelineDiagnostic("wakeWord", "waiting for Hey Jarvis");
       failureStage = "audioContext";
       try {
-        audioContext = new AudioContext({ sampleRate: voiceCore.TARGET_SAMPLE_RATE });
-      } catch {
         audioContext = new AudioContext();
-        updatePipelineDiagnostic("audioContext", `16 kHz unavailable; will resample from ${audioContext.sampleRate} Hz`);
+      } catch {
+        audioContext = new AudioContext({ sampleRate: voiceCore.TARGET_SAMPLE_RATE });
       }
       const context = audioContext;
       context.addEventListener("statechange", () => {
@@ -620,8 +619,8 @@ async function startCapture() {
       updatePipelineDiagnostic("audioContext", `resuming at ${context.sampleRate} Hz`);
       const audioConstraints = {
         channelCount: 1,
-        echoCancellation: true,
-        noiseSuppression: true,
+        echoCancellation: false,
+        noiseSuppression: false,
         autoGainControl: true,
         ...(voiceSettings.microphoneDeviceId ? { deviceId: { exact: voiceSettings.microphoneDeviceId } } : {}),
       };
@@ -689,8 +688,11 @@ async function startCapture() {
       mutedOutput.gain.value = 0;
       segmenter = new voiceCore.VoiceActivitySegmenter({
         sampleRate: context.sampleRate,
-        silenceMs: 360,
-        maximumMs: 25000,
+        threshold: 0.010,
+        silenceMs: 560,
+        preRollMs: 320,
+        minimumMs: 160,
+        maximumMs: 20000,
         adaptive: true,
       });
       let resolveFirstFrame;
@@ -740,13 +742,6 @@ async function startCapture() {
             "vad",
             `speech detected; adaptive threshold ${segmenter.threshold.toFixed(3)} RMS`,
           );
-          if (!partialInFlight && segmenter.frameLength >= context.sampleRate * 0.9 && now - lastPartialCheckAt >= 950) {
-            const snapshot = segmenter.peekAudio();
-            if (snapshot) {
-              lastPartialCheckAt = now;
-              queuePartialInspection(snapshot, context.sampleRate, utteranceSeq);
-            }
-          }
         } else if (!utterance) {
           updatePipelineDiagnostic("vad", "waiting for speech");
         }
@@ -922,7 +917,8 @@ function queueTranscription(samples, sampleRate, seq = utteranceSeq) {
     const transcriptionStartedAt = Date.now();
     try {
       const mono16k = voiceCore.resampleTo16k(samples, sampleRate);
-      const wav = voiceCore.encodeWav(mono16k, voiceCore.TARGET_SAMPLE_RATE);
+      const prepared = voiceCore.prepareSpeechAudioForWhisper(mono16k, voiceCore.TARGET_SAMPLE_RATE);
+      const wav = voiceCore.encodeWav(prepared, voiceCore.TARGET_SAMPLE_RATE);
       updatePipelineDiagnostic(
         "whisper",
         `${voiceSettings?.whisperModel || "base"} model; ${sampleRate} Hz → 16000 Hz; ${wav.byteLength} byte WAV`,

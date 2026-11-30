@@ -227,8 +227,7 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 	if err := ctx.Err(); err != nil {
 		return Result{}, true, err
 	}
-	cleaned := strings.TrimSpace(input)
-	cleaned = strings.TrimRight(cleaned, ".!?")
+	cleaned := cleanVoiceCommand(input)
 	lower := strings.ToLower(cleaned)
 	if lower == "" {
 		return Result{}, false, nil
@@ -621,16 +620,16 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 		return Result{Output: out}, true, err
 	}
 	switch lower {
-	case "volume up", "increase volume", "turn up volume", "louder", "awaaz badhao", "awaz badhao", "sound badhao":
+	case "volume up", "increase volume", "increase the volume", "turn up volume", "turn up the volume", "louder", "awaaz badhao", "awaz badhao", "sound badhao":
 		out, err := runDeviceControl("volume_up", "")
 		return Result{Output: out}, true, err
-	case "volume down", "decrease volume", "turn down volume", "quieter", "awaaz kam karo", "awaz kam karo", "sound kam karo":
+	case "volume down", "decrease volume", "decrease the volume", "turn down volume", "turn down the volume", "quieter", "awaaz kam karo", "awaz kam karo", "sound kam karo":
 		out, err := runDeviceControl("volume_down", "")
 		return Result{Output: out}, true, err
-	case "mute", "mute volume", "mute audio", "awaaz band karo":
+	case "mute", "mute volume", "mute the volume", "mute audio", "awaaz band karo":
 		out, err := runDeviceControl("volume_mute", "")
 		return Result{Output: out}, true, err
-	case "unmute", "unmute volume", "unmute audio":
+	case "unmute", "unmute volume", "unmute the volume", "unmute audio", "turn off mute":
 		out, err := runDeviceControl("volume_unmute", "")
 		return Result{Output: out}, true, err
 	case "pause", "pause music", "pause song", "pause video", "pause media", "gaana roko", "music roko":
@@ -903,6 +902,31 @@ func startsWithCommandVerb(clause string) bool {
 		}
 	}
 	return false
+}
+
+var (
+	reWhatsAppMishear = regexp.MustCompile(`(?i)\bwhats\s+app\b`)
+	reYouTubeMishear  = regexp.MustCompile(`(?i)\byou\s*tube\b|\bu\s*tube\b`)
+	reKholoMishear    = regexp.MustCompile(`(?i)\b(kolo|kholna)\b`)
+	rePolitePrefix    = regexp.MustCompile(`(?i)^(?:(?:hey|hi|ok|okay)\s+)?jarvis[\s,.:;!?-]+|^(?:please|can you please|can you|could you please|could you|would you please|would you|will you|kindly|just)\s+`)
+	rePoliteSuffix    = regexp.MustCompile(`(?i)[\s,]+please$`)
+)
+
+func cleanVoiceCommand(input string) string {
+	s := strings.TrimSpace(input)
+	s = strings.TrimRight(s, ".!?।")
+	s = reWhatsAppMishear.ReplaceAllString(s, "whatsapp")
+	s = reYouTubeMishear.ReplaceAllString(s, "youtube")
+	s = reKholoMishear.ReplaceAllString(s, "kholo")
+	for i := 0; i < 3; i++ {
+		next := strings.TrimSpace(rePolitePrefix.ReplaceAllString(s, ""))
+		if next == s {
+			break
+		}
+		s = next
+	}
+	s = strings.TrimSpace(rePoliteSuffix.ReplaceAllString(s, ""))
+	return strings.TrimRight(s, ".!?।")
 }
 
 // splitMultiStepCommands splits sequential multi-action instructions like

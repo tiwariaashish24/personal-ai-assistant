@@ -853,6 +853,7 @@ if (singleInstanceLock) {
     // The Whisper runtime may live in userData or in the legacy %APPDATA%\JARVIS\voice
     // directory used by install-whisper.ps1; probe both before falling back.
     const voiceCandidates = [
+      path.resolve(__dirname, "..", "whisper", "Release"),
       path.join(app.getPath("userData"), "voice"),
       path.join(app.getPath("appData"), "JARVIS", "voice"),
     ];

@@ -382,3 +382,24 @@ test("dual communication mode, audio ducking preference, conversational detectio
   assert.equal(seg.push(new Float32Array(50).fill(0.018)), null);
   assert.equal(seg.active, false);
 });
+
+test("prepareSpeechAudioForWhisper pads margins and normalizes quiet voice input safely", () => {
+  const { prepareSpeechAudioForWhisper, resampleTo16k } = require("./voice-core.js");
+  // Downsample 48 kHz -> 16 kHz with box averaging
+  const input48k = new Float32Array(4800).fill(0.05);
+  const out16k = resampleTo16k(input48k, 48000);
+  assert.equal(out16k.length, 1600);
+  assert.ok(Math.abs(out16k[0] - 0.05) < 1e-5);
+
+  // Quiet voice gets normalized and 150ms silent margins (2400 samples each side at 16 kHz)
+  const quiet = new Float32Array(1600);
+  for (let i = 0; i < quiet.length; i += 1) {
+    quiet[i] = 0.04 * Math.sin((2 * Math.PI * 220 * i) / 16000);
+  }
+  const prepared = prepareSpeechAudioForWhisper(quiet, 16000);
+  assert.equal(prepared.length, 1600 + 2400 * 2);
+  assert.equal(prepared[0], 0);
+  assert.equal(prepared[prepared.length - 1], 0);
+  const mid = prepared[2400 + 5];
+  assert.ok(Math.abs(mid) > Math.abs(quiet[5]) * 4);
+});

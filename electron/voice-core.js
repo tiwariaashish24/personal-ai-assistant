@@ -222,12 +222,12 @@
 
   function isSpeechLikeAudio(samples, sampleRate = TARGET_SAMPLE_RATE) {
     if (!(samples instanceof Float32Array) || sampleRate <= 0 ||
-      samples.length < sampleRate * 0.25) {
+      samples.length < sampleRate * 0.16) {
       return false;
     }
     const stats = analyzeAudio(samples);
-    if (stats.rms < 0.006 || stats.peak < 0.015 || stats.clippedRatio > 0.12 ||
-      stats.zeroCrossingRate < 0.002 || stats.zeroCrossingRate > 0.48) {
+    if (stats.rms < 0.003 || stats.peak < 0.009 || stats.clippedRatio > 0.15 ||
+      stats.zeroCrossingRate < 0.002 || stats.zeroCrossingRate > 0.5) {
       return false;
     }
     const frameSize = Math.max(80, Math.floor(sampleRate * 0.01));
@@ -238,11 +238,11 @@
         sumSquares += samples[index] * samples[index];
       }
       const frameRms = Math.sqrt(sumSquares / frameSize);
-      if (frameRms >= 0.004) {
+      if (frameRms >= 0.002) {
         energies.push(frameRms);
       }
     }
-    if (energies.length < 8) {
+    if (energies.length < 5) {
       return false;
     }
     const mean = energies.reduce((total, value) => total + value, 0) / energies.length;
@@ -518,9 +518,21 @@
     if (inputRate === TARGET_SAMPLE_RATE) {
       return input.slice();
     }
-    const outputLength = Math.floor(input.length * TARGET_SAMPLE_RATE / inputRate);
+    const outputLength = Math.max(1, Math.floor(input.length * TARGET_SAMPLE_RATE / inputRate));
     const output = new Float32Array(outputLength);
     const scale = inputRate / TARGET_SAMPLE_RATE;
+    if (scale > 1.25) {
+      for (let index = 0; index < outputLength; index += 1) {
+        const start = Math.floor(index * scale);
+        const end = Math.min(input.length, Math.max(start + 1, Math.floor((index + 1) * scale)));
+        let sum = 0;
+        for (let i = start; i < end; i += 1) {
+          sum += input[i];
+        }
+        output[index] = sum / (end - start);
+      }
+      return output;
+    }
     for (let index = 0; index < outputLength; index += 1) {
       const position = index * scale;
       const before = Math.floor(position);
@@ -529,6 +541,29 @@
       output[index] = input[before] * (1 - fraction) + input[after] * fraction;
     }
     return output;
+  }
+
+  function prepareSpeechAudioForWhisper(samples, sampleRate = TARGET_SAMPLE_RATE) {
+    if (!(samples instanceof Float32Array) || samples.length === 0) {
+      return samples;
+    }
+    let peak = 0;
+    for (let i = 0; i < samples.length; i += 1) {
+      const abs = Math.abs(samples[i]);
+      if (abs > peak) {
+        peak = abs;
+      }
+    }
+    let gain = 1;
+    if (peak > 0.005 && peak < 0.55) {
+      gain = Math.min(6, 0.65 / peak);
+    }
+    const padSamples = Math.floor(sampleRate * 0.15);
+    const out = new Float32Array(samples.length + padSamples * 2);
+    for (let i = 0; i < samples.length; i += 1) {
+      out[padSamples + i] = Math.max(-0.98, Math.min(0.98, samples[i] * gain));
+    }
+    return out;
   }
 
   class StreamingResampler {
@@ -860,6 +895,7 @@
     normalizeCommand,
     normalizeVoicePreferences,
     normalizeSpeechText,
+    prepareSpeechAudioForWhisper,
     sanitizeTranscript,
     resolveConversationCommand,
     resemblesEcho,
