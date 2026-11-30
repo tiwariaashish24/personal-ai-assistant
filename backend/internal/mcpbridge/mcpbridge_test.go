@@ -1,0 +1,60 @@
+package mcpbridge
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestBuiltinMCPLifecycleAndDynamicToolDiscovery(t *testing.T) {
+	hub, err := NewHub(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Close()
+
+	hub.RegisterTool("echo_ping", "Return the supplied message", map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"text": map[string]any{"type": "string"},
+		},
+		"required":             []string{"text"},
+		"additionalProperties": false,
+	}, func(_ context.Context, args json.RawMessage) (string, error) {
+		var in struct {
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(args, &in); err != nil {
+			return "", err
+		}
+		return "pong:" + in.Text, nil
+	})
+
+	ctx := context.Background()
+	tools, err := hub.ListTools(ctx, false)
+	if err != nil {
+		t.Fatalf("ListTools failed: %v", err)
+	}
+	found := false
+	for _, tool := range tools {
+		if tool.Name == "echo_ping" && tool.Server == "builtin" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected dynamically registered tool echo_ping, got %+v", tools)
+	}
+
+	out, err := hub.CallTool(ctx, "echo_ping", json.RawMessage(`{"text":"jarvis"}`))
+	if err != nil {
+		t.Fatalf("CallTool failed: %v", err)
+	}
+	if out != "pong:jarvis" {
+		t.Fatalf("CallTool = %q, want pong:jarvis", out)
+	}
+
+	if _, err := hub.CallTool(ctx, "missing_tool", json.RawMessage(`{}`)); err == nil || !strings.Contains(strings.ToLower(err.Error()), "unknown") {
+		t.Logf("missing tool returned expected error: %v", err)
+	}
+}

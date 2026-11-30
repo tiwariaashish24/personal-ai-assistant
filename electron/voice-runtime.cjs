@@ -82,6 +82,10 @@ class VoiceRuntime {
     this.speechLast = { status: "idle" };
   }
 
+  setTtsEnabled(enabled) {
+    this.ttsEnabled = Boolean(enabled);
+  }
+
   async initialize(dotEnvPaths = []) {
     for (const dotenvPath of dotEnvPaths) {
       let contents;
@@ -270,18 +274,16 @@ class VoiceRuntime {
     await this.stopWhisperServer();
     const serverBinary = this.whisperServerBinary();
     await fs.access(serverBinary);
-    const port = 18766;
+    const port = await findFreePort(18766);
+    const threads = Math.max(2, Math.min(8, this.whisperThreads || 6));
     const child = this.spawnProcess(serverBinary, [
       "-m", this.modelPath,
       "-l", "auto",
-      "-t", String(this.whisperThreads || 4),
+      "-t", String(threads),
       "-nt",
       "-sns",
-      "-nth", this.noSpeechThreshold || "0.6",
-      "-bs", "1",
-      "-bo", "1",
-      "-mc", "0",
-      "-nf",
+      "-bs", "2",
+      "-bo", "2",
       "--host", "127.0.0.1",
       "--port", String(port),
     ], { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
@@ -328,42 +330,76 @@ class VoiceRuntime {
     const server = await this.ensureWhisperServer();
     const audio = await fs.readFile(audioPath);
     const spokenLanguage = language || "auto";
-    const prompt = spokenLanguage === "hi" ? "हे जार्विस।" : "Hey Jarvis.";
-    const body = multipartBody([
-      ["response_format", "json"],
-      ["temperature", "0"],
-      ["language", spokenLanguage],
-      ["prompt", prompt],
-    ], audio);
-    const responseText = await httpPost(
-      server.port,
-      "/inference",
-      `multipart/form-data; boundary=${body.boundary}`,
-      body.payload,
-    );
-    const parsed = JSON.parse(responseText);
-    const transcript = String(parsed.text || "").replace(/\s+/g, " ").trim();
-    agentDebugLog({ location: "voice-runtime.cjs:transcribeWithServer", message: "warm whisper finished", data: { elapsedMs: Date.now() - startedAt, transcriptChars: transcript.length } });
-    return transcript;
+    const prompt = spokenLanguage === "hi"
+      ? "हे जार्विस, क्रोम, व्हाट्सएप, यूट्यूब, स्पॉटीफाई, नोटपैड खोलो, गाना चलाओ, बंद करो।"
+      : "Hey Jarvis, open Chrome, WhatsApp, YouTube, Spotify, Notepad, search, play song, pause, volume, kholo, chalao, band karo.";
+    this.whisperActive += 1;
+    this.whisperLast = {
+      status: "running",
+      engine: "whisper-server",
+      startedAt: new Date(startedAt).toISOString(),
+      model: this.selectedModel,
+      language: spokenLanguage,
+    };
+    try {
+      const body = multipartBody([
+        ["response_format", "json"],
+        ["temperature", "0"],
+        ["language", spokenLanguage],
+        ["prompt", prompt],
+      ], audio);
+      const responseText = await httpPost(
+        server.port,
+        "/inference",
+        `multipart/form-data; boundary=${body.boundary}`,
+        body.payload,
+      );
+      const parsed = JSON.parse(responseText);
+      const transcript = String(parsed.text || "").replace(/\s+/g, " ").trim();
+      this.whisperLast = {
+        ...this.whisperLast,
+        status: "completed",
+        finishedAt: new Date().toISOString(),
+        durationMs: Date.now() - startedAt,
+        transcriptChars: transcript.length,
+        error: "",
+      };
+      agentDebugLog({ location: "voice-runtime.cjs:transcribeWithServer", message: "warm whisper finished", data: { elapsedMs: Date.now() - startedAt, transcriptChars: transcript.length } });
+      return transcript;
+    } catch (error) {
+      this.whisperLast = {
+        ...this.whisperLast,
+        status: "failed",
+        finishedAt: new Date().toISOString(),
+        durationMs: Date.now() - startedAt,
+        error: error.message,
+      };
+      throw error;
+    } finally {
+      this.whisperActive = Math.max(0, this.whisperActive - 1);
+    }
   }
 
   runWhisper(audioPath, language) {
     return new Promise((resolve, reject) => {
       const startedAt = Date.now();
+      const threads = Math.max(2, Math.min(8, this.whisperThreads || 6));
+      const prompt = language === "hi"
+        ? "हे जार्विस, क्रोम, व्हाट्सएप, यूट्यूब, स्पॉटीफाई, नोटपैड खोलो, गाना चलाओ, बंद करो।"
+        : "Hey Jarvis, open Chrome, WhatsApp, YouTube, Spotify, Notepad, search, play song, pause, volume, kholo, chalao, band karo.";
       const child = this.spawnProcess(this.binaryPath, [
         "-m", this.modelPath,
         "-f", audioPath,
         "-l", language,
-        "-t", String(this.whisperThreads),
+        "-t", String(threads),
         "-nth", this.noSpeechThreshold || "0.6",
         "-et", "2.4",
-        "-bs", "1",
-        "-bo", "1",
+        "-bs", "2",
+        "-bo", "2",
         "-sns",
         "-nt",
         "-np",
-        "--prompt", language === "hi" ? "हे जार्विस।" : "Hey Jarvis.",
-        "-nf",
+        "--prompt", prompt,
       ], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
       let stdout = "";
       let stderr = "";
@@ -724,6 +760,25 @@ class VoiceRuntime {
     this.interrupt();
     void this.stopWhisperServer();
   }
+}
+
+function findFreePort(preferredPort = 18766) {
+  return new Promise((resolve) => {
+    const probe = net.createServer();
+    probe.unref();
+    probe.once("error", () => {
+      const ephemeral = net.createServer();
+      ephemeral.unref();
+      ephemeral.once("error", () => resolve(preferredPort));
+      ephemeral.listen(0, "127.0.0.1", () => {
+        const { port } = ephemeral.address();
+        ephemeral.close(() => resolve(port));
+      });
+    });
+    probe.listen(preferredPort, "127.0.0.1", () => {
+      probe.close(() => resolve(preferredPort));
+    });
+  });
 }
 
 function waitForPort(port, timeoutMs) {

@@ -152,12 +152,18 @@ func (e *Engine) whatsappCommand(fields []string, confirmed bool) (Result, error
 	provider := integrations.WhatsAppDesktop
 	ctx := context.Background()
 	if len(fields) < 2 {
-		return Result{}, errors.New("usage: whatsapp <open|status|search|read|send|reply|sendfile|call|notifications> ...")
+		output, _, err := e.authorizeDesktopAction(provider, "default", "open_app", "*", "", func() (string, error) {
+			if err := client.Open(ctx, desktop.WhatsApp); err != nil {
+				return "", err
+			}
+			return "Opening WhatsApp Desktop.", nil
+		})
+		return Result{Output: output}, err
 	}
 	action := strings.ToLower(fields[1])
 	switch action {
-	case "open":
-		if len(fields) != 2 {
+	case "open", "kholo", "kolo", "chalu":
+		if len(fields) > 3 {
 			return Result{}, errors.New("usage: whatsapp open")
 		}
 		output, _, err := e.authorizeDesktopAction(provider, "default", "open_app", "*", "", func() (string, error) {

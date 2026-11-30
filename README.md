@@ -1,30 +1,44 @@
 # JARVIS Assistant
 
-JARVIS is a local-first desktop assistant for Windows with a Go command engine,
-an Electron dashboard, offline voice transcription, speech output, and optional
-AI/OpenAI-compatible integrations.
+JARVIS is a local-first Windows desktop assistant with a Go command engine, an
+Electron HUD dashboard, offline voice transcription, speech output, and
+optional AI/OpenAI-compatible integrations.
 
-The assistant is designed to keep destructive or external actions behind
-confirmation and persistent permission rules. It does not expose arbitrary
-shell command execution.
+The assistant keeps destructive or external actions behind confirmation and
+persistent permission rules, resolves common voice commands deterministically
+without an LLM round-trip, and does not expose unrestricted shell execution by
+default.
 
 ## Features
 
 - Interactive CLI and JSON-lines process mode for desktop clients.
-- Electron desktop dashboard with workspace selection, connections, activity,
-  background tasks, microphone controls, and system tray support.
-- Wake-word voice sessions in English, Hindi, and Hinglish.
+- Electron HUD dashboard with a `glowdots` GPU particle core, live telemetry
+  badges (mic, command, permission), live transcript, task counters, a tabbed
+  drawer (Console, Settings, Apps & Tasks, Diagnostics), background tasks,
+  microphone controls, and system tray support.
+- Wake-word voice sessions in English, Hindi, and Hinglish with automatic
+  language detection and a fast local intent layer for deterministic commands.
 - Offline Whisper transcription using `whisper-cli` and a multilingual model.
-- Windows SAPI speech responses with interruption support.
+- Windows SAPI speech responses with interruption and streaming playback.
 - Natural-language commands through Ollama by default, or OpenAI/OpenAI-compatible
-  APIs when configured.
+  APIs when configured, with a tool-calling loop.
+- AI tool surface: application launch/discovery, window management, UI
+  Automation (click, type, keys, scroll, OCR, clipboard), device control
+  (volume, brightness, media, screenshot, lock/sleep, folders, web search,
+  YouTube), advanced file operations, and permission-gated terminal commands
+  with optional UAC elevation.
 - Safe application launching for Chrome, Edge, Brave, Firefox, Opera, Vivaldi,
-  VS Code, and Notepad.
+  VS Code, and Notepad, plus dynamic discovery of installed apps.
 - User-requested HTTP(S) webpage navigation in the default or a selected supported browser.
-- Workspace-safe file and folder listing/creation, read, append, and recoverable delete operations.
+- Workspace-safe file and folder listing/creation, read, append, move/copy/
+  rename/search, and recoverable delete operations.
 - Recoverable trash and restoration for deleted workspace files.
-- Read-only permission rules for approved folders.
-- Background tasks, reminders, cancellable work, and in-memory task history.
+- Undoable desktop context tracking for follow-up commands like "open it",
+  "close this", and "undo".
+- Read-only permission rules for approved folders and persistent permission
+  policies for AI tool categories.
+- Background tasks, reminders, a dependency-aware command scheduler, cancellable
+  work, and in-memory task history.
 - Google OAuth integrations for Gmail and Google Calendar, including search,
   read, send/reply/forward/archive/trash, attachment downloads, event listing,
   and event management.
@@ -34,25 +48,23 @@ shell command execution.
   send files, start calls, and announce incoming-message notifications.
 - Persistent integration policies, per-recipient email rules, activity audit
   entries, and communication emergency stop.
-- SQLite storage for permissions, accounts, and audit metadata.
+- SQLite storage for permissions, accounts, reminders, and audit metadata.
 - OS credential vault storage for OAuth tokens.
 
 ## Repository layout
 
 ```text
-backend/       Go command engine, integrations, permissions, tasks, and CLI
-backend/internal/desktop/  Windows UI Automation client and PowerShell helper
-electron/      Electron desktop app, renderer UI, voice runtime, Whisper installer
-.env.example   Environment variable template
+backend/       Go command engine, integrations, permissions, tasks, scheduler, and CLI
+backend/internal/desktop/  Windows UI Automation client, discovery, and PowerShell helpers
+backend/internal/engine/   Command engine, AI tools, fast intent, device control, scheduler
+electron/      Electron desktop app, HUD renderer, voice runtime, glowdots vendor build
 whisper/       Local Whisper binaries/models used by the installer, ignored by git
+.env.example   Environment variable template
 ```
-
-`dashboard/` and `node-service/` are reserved project directories and currently
-contain no implemented application code.
 
 ## Requirements
 
-- Go 1.24 or newer for the backend.
+- Go 1.25 or newer for the backend.
 - Node.js and npm for the Electron app.
 - Windows for the complete desktop/voice workflow.
 - Ollama and a tool-capable model for default natural-language commands.
@@ -101,6 +113,9 @@ npm start
 The app starts the Go assistant as a private child process and does not expose a
 network listener. By default, file commands use the `JARVIS` folder under the
 Windows Documents directory. Use the Workspace control to select another folder.
+The dashboard UI is rendered with the [`glowdots`](https://www.npmjs.com/package/glowdots)
+GPU particle engine (vendored under `electron/vendor/glowdots` for the
+sandboxed `file://` renderer).
 
 ## Voice setup
 
@@ -157,10 +172,17 @@ Optional settings include `JARVIS_AI_BASE_URL` and `JARVIS_AI_MODEL`.
 Conversation history is held in memory for the process lifetime and can be
 cleared from the desktop app.
 
-AI actions are restricted to supported application launches, workspace-safe file
-operations, system information, connected communication integrations, and
-portfolio scaffolding.
-AI cannot run arbitrary shell commands or delete files.
+Deterministic voice commands (app launch, window control, device control,
+files, messaging shortcuts, chained and contextual commands) are handled by a
+fast local intent layer in Go before any AI call, so common requests stay
+instant and work even when the AI provider is offline.
+
+AI actions are gated by permission policies per tool category
+(`open_app`, `device_control`, `inspect_desktop`, `manage_apps`, `ui_automate`,
+`file_operations`, `terminal_command`, `admin_elevation`, messaging, and
+integrations). `permission grant-all` pre-approves all categories, and
+`permission set <action> <resource|*> <allow|confirm|deny>` tunes individual
+rules. The `audit` command shows recent permission decisions.
 
 ## Google integrations
 
@@ -256,7 +278,7 @@ outlook notifications
 A background watcher polls both apps about every 20 seconds for unread
 conversations and queues announcements; the desktop app drains them with the
 `notifications` command and speaks them aloud when message announcements are
-enabled (Settings → "Speak new WhatsApp and Outlook messages").
+enabled.
 
 All desktop sends, replies, file transfers, and calls require confirmation and
 are written to the integration audit log under the `whatsapp-desktop` and
@@ -276,13 +298,18 @@ The interactive assistant supports commands including:
 
 - `help`
 - `open`, `browse`, `list`, `mkdir`, `create`, `read`, `append`, `delete`
-- `system`
-- `permissions`, `permission`
 - `trash`, `restore <id>`
+- `system`, `audit`
+- `permissions`, `permission` (including `grant-all` and `set`)
 - `integrations`, `connect`, `disconnect`, `configure`, `test`, `integration`
 - `whatsapp`, `outlook`, `notifications`
 - `tasks`, `cancel`, `remind`
+- `stop` / `stop all` (emergency stop for running work)
 - `exit`
+
+Natural-language requests are routed to the AI provider, which can invoke the
+tool set described above. Voice commands may also be chained ("... and then
+...") and contextual ("open it", "close this", "undo", "scroll down").
 
 Some supported Hindi commands include:
 
@@ -302,11 +329,17 @@ confirmation and moves files to recoverable workspace trash.
 
 ## Security model
 
-- No arbitrary shell execution.
-- Application launching is limited to an allowlist.
-- File writes stay inside the selected workspace.
+- No unrestricted shell execution by default; `run_terminal_command` requires
+  the `terminal_command` permission and `admin_elevation` requires a separate
+  `admin_elevation` grant plus UAC consent.
+- Application launching is limited to discovered/allowlisted apps.
+- Device control, desktop inspection, UI automation, and app management are
+  gated by their own permission categories.
+- File writes stay inside the selected workspace; advanced file operations can
+  additionally reach user folders only through permissioned paths.
 - External folders can only receive read-only permission.
-- File deletion and all WhatsApp/SMS/desktop sends require confirmation.
+- File deletion, messaging sends, and desktop automation actions require
+  confirmation unless a persistent policy allows them.
 - Desktop automation only drives the visible WhatsApp/Outlook windows and never
   touches credentials, cookies, or app data stores.
 - Unknown email recipients require confirmation.
@@ -332,8 +365,14 @@ npm test
 ```
 
 For a live voice test, start the desktop app after Whisper and Ollama are
-installed and running, grant microphone access, select English, Hindi, or
-Hinglish, and say **“Hey Jarvis”** or **“हे जार्विस”**.
+installed and running, grant microphone access, select automatic language
+detection (or English, Hindi, or Hinglish), and say **“Hey Jarvis”** or
+**“हे जार्विस”**.
+
+## Contributors
+
+- [Ashish Kumar Tiwari](https://github.com/tiwariaashish24)
+- [Vivek Kumar Singh](https://github.com/vivekkumar0981)
 
 ## License
 

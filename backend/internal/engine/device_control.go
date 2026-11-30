@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"jarvis/internal/desktop"
 )
 
 func runPowerShellDeviceScript(script string) (string, error) {
@@ -41,18 +43,33 @@ func runDeviceControl(action, value string) (string, error) {
 
 	switch action {
 	case "volume_up":
+		mc := desktop.NewMediaController()
+		if v, err := mc.StepVolume(context.Background(), 10); err == nil {
+			return fmt.Sprintf("Volume set to %d%%.", v), nil
+		}
 		_, err := runPowerShellDeviceScript(`$w = New-Object -ComObject WScript.Shell; 1..5 | ForEach-Object { $w.SendKeys([char]175) }`)
 		if err != nil {
 			return "", err
 		}
 		return "Increased volume.", nil
 	case "volume_down":
+		mc := desktop.NewMediaController()
+		if v, err := mc.StepVolume(context.Background(), -10); err == nil {
+			return fmt.Sprintf("Volume set to %d%%.", v), nil
+		}
 		_, err := runPowerShellDeviceScript(`$w = New-Object -ComObject WScript.Shell; 1..5 | ForEach-Object { $w.SendKeys([char]174) }`)
 		if err != nil {
 			return "", err
 		}
 		return "Decreased volume.", nil
 	case "volume_mute", "volume_unmute":
+		mc := desktop.NewMediaController()
+		if _, err := mc.SetMute(context.Background(), action == "volume_mute"); err == nil {
+			if action == "volume_mute" {
+				return "Muted audio.", nil
+			}
+			return "Unmuted audio.", nil
+		}
 		_, err := runPowerShellDeviceScript(`$w = New-Object -ComObject WScript.Shell; $w.SendKeys([char]173)`)
 		if err != nil {
 			return "", err
@@ -66,7 +83,10 @@ func runDeviceControl(action, value string) (string, error) {
 		if err != nil || level < 0 || level > 100 {
 			return "", errors.New("volume level must be between 0 and 100")
 		}
-		// Reset to 0 then step up (each SendKeys step is 2%)
+		mc := desktop.NewMediaController()
+		if actual, err := mc.SetVolume(context.Background(), level); err == nil {
+			return fmt.Sprintf("Set volume to %d%%.", actual), nil
+		}
 		steps := (level + 1) / 2
 		script := fmt.Sprintf(`$w = New-Object -ComObject WScript.Shell; 1..50 | ForEach-Object { $w.SendKeys([char]174) }; if (%d -gt 0) { 1..%d | ForEach-Object { $w.SendKeys([char]175) } }`, steps, steps)
 		if _, err := runPowerShellDeviceScript(script); err != nil {

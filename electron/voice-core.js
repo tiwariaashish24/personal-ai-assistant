@@ -11,6 +11,8 @@
     startAtLogin: true,
     listeningEnabled: true,
     muted: false,
+    communicationMode: "one-way",
+    duckAudioOnVoice: true,
     whisperModel: "base",
     microphoneDeviceId: "",
     proactiveSuggestionsEnabled: true,
@@ -102,11 +104,14 @@
 
   function normalizeVoicePreferences(saved = {}) {
     const preferences = { ...VOICE_PREFERENCE_DEFAULTS };
-    for (const key of ["startAtLogin", "listeningEnabled", "muted", "proactiveSuggestionsEnabled",
+    for (const key of ["startAtLogin", "listeningEnabled", "muted", "duckAudioOnVoice", "proactiveSuggestionsEnabled",
       "doNotDisturb", "announceTaskCompletions", "announceReminders", "announceMessages"]) {
       if (typeof saved[key] === "boolean") {
         preferences[key] = saved[key];
       }
+    }
+    if (saved.communicationMode === "one-way" || saved.communicationMode === "two-way") {
+      preferences.communicationMode = saved.communicationMode;
     }
     if (saved.whisperModel === "base" || saved.whisperModel === "small") {
       preferences.whisperModel = saved.whisperModel;
@@ -217,12 +222,12 @@
 
   function isSpeechLikeAudio(samples, sampleRate = TARGET_SAMPLE_RATE) {
     if (!(samples instanceof Float32Array) || sampleRate <= 0 ||
-      samples.length < sampleRate * 0.25) {
+      samples.length < sampleRate * 0.16) {
       return false;
     }
     const stats = analyzeAudio(samples);
-    if (stats.rms < 0.006 || stats.peak < 0.015 || stats.clippedRatio > 0.12 ||
-      stats.zeroCrossingRate < 0.002 || stats.zeroCrossingRate > 0.48) {
+    if (stats.rms < 0.003 || stats.peak < 0.009 || stats.clippedRatio > 0.15 ||
+      stats.zeroCrossingRate < 0.002 || stats.zeroCrossingRate > 0.5) {
       return false;
     }
     const frameSize = Math.max(80, Math.floor(sampleRate * 0.01));
@@ -233,11 +238,11 @@
         sumSquares += samples[index] * samples[index];
       }
       const frameRms = Math.sqrt(sumSquares / frameSize);
-      if (frameRms >= 0.004) {
+      if (frameRms >= 0.002) {
         energies.push(frameRms);
       }
     }
-    if (energies.length < 8) {
+    if (energies.length < 5) {
       return false;
     }
     const mean = energies.reduce((total, value) => total + value, 0) / energies.length;
@@ -513,9 +518,21 @@
     if (inputRate === TARGET_SAMPLE_RATE) {
       return input.slice();
     }
-    const outputLength = Math.floor(input.length * TARGET_SAMPLE_RATE / inputRate);
+    const outputLength = Math.max(1, Math.floor(input.length * TARGET_SAMPLE_RATE / inputRate));
     const output = new Float32Array(outputLength);
     const scale = inputRate / TARGET_SAMPLE_RATE;
+    if (scale > 1.25) {
+      for (let index = 0; index < outputLength; index += 1) {
+        const start = Math.floor(index * scale);
+        const end = Math.min(input.length, Math.max(start + 1, Math.floor((index + 1) * scale)));
+        let sum = 0;
+        for (let i = start; i < end; i += 1) {
+          sum += input[i];
+        }
+        output[index] = sum / (end - start);
+      }
+      return output;
+    }
     for (let index = 0; index < outputLength; index += 1) {
       const position = index * scale;
       const before = Math.floor(position);
@@ -524,6 +541,29 @@
       output[index] = input[before] * (1 - fraction) + input[after] * fraction;
     }
     return output;
+  }
+
+  function prepareSpeechAudioForWhisper(samples, sampleRate = TARGET_SAMPLE_RATE) {
+    if (!(samples instanceof Float32Array) || samples.length === 0) {
+      return samples;
+    }
+    let peak = 0;
+    for (let i = 0; i < samples.length; i += 1) {
+      const abs = Math.abs(samples[i]);
+      if (abs > peak) {
+        peak = abs;
+      }
+    }
+    let gain = 1;
+    if (peak > 0.005 && peak < 0.55) {
+      gain = Math.min(6, 0.65 / peak);
+    }
+    const padSamples = Math.floor(sampleRate * 0.15);
+    const out = new Float32Array(samples.length + padSamples * 2);
+    for (let i = 0; i < samples.length; i += 1) {
+      out[padSamples + i] = Math.max(-0.98, Math.min(0.98, samples[i] * gain));
+    }
+    return out;
   }
 
   class StreamingResampler {
@@ -633,8 +673,18 @@
       this.minimumSamples = Math.floor(this.sampleRate * (options.minimumMs || 180) / 1000);
       this.maximumSamples = Math.floor(this.sampleRate * (options.maximumMs || 12000) / 1000);
       this.preRollSamples = Math.floor(this.sampleRate * (options.preRollMs || 240) / 1000);
+      this.mediaPlaying = Boolean(options.mediaPlaying);
       this.lastFrameVoiced = false;
       this.reset();
+    }
+
+    setMediaPlaying(playing) {
+      this.mediaPlaying = Boolean(playing);
+      if (this.mediaPlaying) {
+        this.threshold = Math.max(this.threshold, this.baseThreshold * 2.2, 0.026);
+      } else {
+        this.threshold = Math.max(this.baseThreshold, this.noiseFloor * 2.4);
+      }
     }
 
     reset() {
@@ -673,9 +723,12 @@
         sum += sample * sample;
       }
       const rms = Math.sqrt(sum / samples.length);
-      if (this.adaptive && !this.active && rms < this.baseThreshold * 2.5) {
+      if (this.adaptive && !this.active && rms < this.baseThreshold * 1.35) {
         this.noiseFloor = this.noiseFloor === 0 ? rms : (this.noiseFloor * 0.92 + rms * 0.08);
         this.threshold = Math.max(this.baseThreshold, Math.min(0.055, this.noiseFloor * 2.4));
+      }
+      if (this.mediaPlaying) {
+        this.threshold = Math.max(this.threshold, this.baseThreshold * 2.2, 0.026);
       }
       const voiced = rms >= this.threshold;
       this.lastFrameVoiced = voiced;
@@ -786,6 +839,42 @@
     return matches / heardWords.length >= 0.8;
   }
 
+  function isConversationalPrompt(text) {
+    const normalized = normalizeSpeechText(text);
+    if (!normalized) {
+      return false;
+    }
+    if (String(text || "").trim().endsWith("?")) {
+      return true;
+    }
+    return /^(who|what|where|when|why|how|which|whose|whom|explain|describe|tell me|can you explain|define|summarize|translate|compare|kya|kaun|kaise|kyon|kab|kahan|batao)\b/i.test(normalized);
+  }
+
+  function resemblesPlayingMedia(transcript, mediaSession) {
+    if (!mediaSession || String(mediaSession.status || "").toLowerCase() !== "playing") {
+      return false;
+    }
+    const heard = normalizeSpeechText(transcript);
+    if (!heard) {
+      return false;
+    }
+    // Never suppress explicit commands or wake-word triggers
+    if (/\bjarvis\b/i.test(heard) || /^(pause|play|resume|stop|next|previous|volume|mute|unmute|open|close|send|search|type|click|roko|band|agla|pichla)\b/i.test(heard)) {
+      return false;
+    }
+    const mediaText = normalizeSpeechText(`${mediaSession.title || ""} ${mediaSession.artist || ""}`);
+    if (!mediaText) {
+      return false;
+    }
+    const mediaWords = new Set(mediaText.split(" ").filter((w) => w.length >= 3));
+    const heardWords = heard.split(" ").filter((w) => w.length >= 3);
+    if (heardWords.length === 0 || mediaWords.size === 0) {
+      return false;
+    }
+    const overlap = heardWords.filter((w) => mediaWords.has(w)).length;
+    return overlap / heardWords.length >= 0.6;
+  }
+
   return {
     TARGET_SAMPLE_RATE,
     VOICE_PREFERENCE_DEFAULTS,
@@ -798,6 +887,7 @@
     encodeWav,
     extractWakeCommand,
     isCompleteCommandTranscript,
+    isConversationalPrompt,
     isDuplicateTranscript,
     isSpeechLikeAudio,
     isValidTranscript,
@@ -805,9 +895,11 @@
     normalizeCommand,
     normalizeVoicePreferences,
     normalizeSpeechText,
+    prepareSpeechAudioForWhisper,
     sanitizeTranscript,
     resolveConversationCommand,
     resemblesEcho,
+    resemblesPlayingMedia,
     resampleTo16k,
     resumeAudioContext,
     shouldRestoreListeningStatus,

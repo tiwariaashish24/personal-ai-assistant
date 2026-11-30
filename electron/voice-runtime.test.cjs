@@ -145,7 +145,7 @@ test("offline transcription uses the configured CPU thread limit", async () => {
   ]);
   assert.equal(whisperArguments[7], "3");
   assert.deepEqual(whisperArguments.slice(8, 17), [
-    "-nth", "0.6", "-et", "2.4", "-bs", "1", "-bo", "1", "-sns",
+    "-nth", "0.6", "-et", "2.4", "-bs", "2", "-bo", "2", "-sns",
   ]);
 });
 
@@ -238,4 +238,10 @@ test("one-way mode skips SAPI TTS process spawning when ttsEnabled is false", as
   assert.equal(spawnCount, 0);
   const avail = await runtime.availability();
   assert.equal(avail.available, false);
+
+  // Switching to two-way mode dynamically enables SAPI speech without restarting VoiceRuntime
+  runtime.environment.SystemRoot = "C:\\Windows";
+  runtime.setTtsEnabled(true);
+  await runtime.speak("Two-way speech active.");
+  assert.equal(spawnCount, 1);
 });

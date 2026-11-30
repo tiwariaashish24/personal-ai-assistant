@@ -16,6 +16,7 @@ import (
 	"jarvis/internal/config"
 	"jarvis/internal/desktop"
 	"jarvis/internal/integrations"
+	"jarvis/internal/mcpbridge"
 	"jarvis/internal/permissions"
 	"jarvis/internal/reminders"
 )
@@ -82,6 +83,9 @@ type Engine struct {
 	pending        map[string]pendingAction
 	desktop        *desktop.Client
 	discovery      *desktop.DiscoveryIndex
+	mediaCtrl      *desktop.MediaController
+	mediaTracker   *mediaStateTracker
+	mcpHub         *mcpbridge.Hub
 	scheduler      *CommandScheduler
 	desktopCtx     *DesktopContext
 	desktopStateMu sync.Mutex
@@ -192,9 +196,17 @@ func New(workspace string) (*Engine, error) {
 		reminders:    reminderStore,
 		desktop:      desktopClient,
 		discovery:    desktop.NewDiscoveryIndex(desktopClient, permissionStore),
+		mediaCtrl:    desktop.NewMediaController(),
+		mediaTracker: &mediaStateTracker{},
 		scheduler:    NewCommandScheduler(nil),
 		desktopCtx:   &DesktopContext{},
 		desktopDone:  make(chan struct{}),
+	}
+	if hub, hubErr := mcpbridge.NewHub(root); hubErr == nil {
+		assistant.mcpHub = hub
+		assistant.registerBuiltinMCPTools()
+		_ = hub.ConnectBuiltin(context.Background())
+		assistant.ai.discoverTools = assistant.discoverMCPTools
 	}
 	assistant.restoreReminders()
 	if os.Getenv("JARVIS_DISABLE_DESKTOP_WATCHER") == "" {
@@ -304,6 +316,11 @@ func (e *Engine) Close() error {
 		close(e.desktopDone)
 	}
 	var closeErrors []error
+	if e.mcpHub != nil {
+		if err := e.mcpHub.Close(); err != nil {
+			closeErrors = append(closeErrors, err)
+		}
+	}
 	if e.scheduler != nil {
 		e.scheduler.Close()
 	}
@@ -568,6 +585,8 @@ func (e *Engine) executeWithStreamContext(ctx context.Context, input string, con
 		return e.whatsappCommand(fields, confirmed)
 	case "outlook":
 		return e.outlookCommand(fields, confirmed)
+	case "media":
+		return e.mediaCommand(ctx, fields[1:])
 	case "notifications":
 		if len(fields) != 1 {
 			return Result{}, errors.New("usage: notifications")
@@ -1312,7 +1331,16 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 		return e.runGoogleAITool(input, name, arguments)
 	case "whatsapp_desktop", "outlook_desktop":
 		return e.runDesktopAITool(input, name, arguments)
+	case "media_control":
+		return e.runMediaAITool(arguments)
 	default:
+		if e.mcpHub != nil {
+			if out, err := e.mcpHub.CallTool(context.Background(), name, arguments); err == nil {
+				return out, nil
+			} else if strings.HasPrefix(name, "browser_") {
+				return "", err
+			}
+		}
 		return "", fmt.Errorf("unsupported AI tool %q", name)
 	}
 }
