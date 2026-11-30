@@ -56,9 +56,12 @@
 
   function applyVoiceState() {
     var state = document.body.dataset.voiceState || "";
+    var execState = document.body.dataset.execState || "";
     var listening = document.body.classList.contains("is-listening");
     var awake = document.body.classList.contains("is-awake");
     var userSpeaking = document.body.classList.contains("is-user-speaking");
+    var hasActiveTasks = document.body.classList.contains("has-active-tasks");
+    var hasPendingPerms = document.body.classList.contains("has-pending-permission");
 
     var palette = PALETTES.idle;
     var intensity = 1.05;
@@ -72,21 +75,32 @@
       intensity = 1.15;
       bloom = 0.42;
     }
-    if (userSpeaking) {
+    if (userSpeaking || state === "command-detected") {
       palette = PALETTES.awake;
-      intensity = 1.35;
-      bloom = 0.5;
-    }
-    if (state === "speaking") {
-      palette = PALETTES.alert;
-      intensity = 1.4;
+      intensity = 1.38;
       bloom = 0.52;
-    } else if (state === "thinking" || state === "working-in-background") {
-      intensity = 1.25;
-      bloom = 0.46;
-    } else if (state === "error" || state === "offline") {
-      intensity = 0.75;
-      bloom = 0.22;
+      rotationSpeed = 0.045;
+    }
+    if (hasActiveTasks || state === "thinking" || state === "executing" || state === "working-in-background" || execState === "running" || execState === "pending") {
+      palette = PALETTES.alert;
+      intensity = userSpeaking ? 1.48 : 1.3;
+      bloom = 0.5;
+      rotationSpeed = 0.05;
+    }
+    if (hasPendingPerms) {
+      palette = PALETTES.alert;
+      intensity = 1.45;
+      bloom = 0.55;
+    } else if (execState === "completed") {
+      palette = PALETTES.awake;
+      intensity = 1.32;
+      bloom = 0.48;
+    } else if (state === "error" || state === "offline" || execState === "failed") {
+      intensity = 0.78;
+      bloom = 0.24;
+    } else if (state === "stopped") {
+      intensity = 0.9;
+      bloom = 0.28;
     }
 
     safeUpdate(core, {
@@ -132,7 +146,7 @@
       console.warn("[fx] glowdots init failed:", error);
       document.body.classList.add("fx-unavailable");
       if (core) {
-        try { core.destroy(); } catch (_) {}
+        try { core.destroy(); } catch (_) { }
       }
       core = null;
       return;
@@ -141,7 +155,7 @@
     var observer = new MutationObserver(applyVoiceState);
     observer.observe(document.body, {
       attributes: true,
-      attributeFilter: ["data-voice-state", "class"]
+      attributeFilter: ["data-voice-state", "data-exec-state", "class"]
     });
     applyVoiceState();
 

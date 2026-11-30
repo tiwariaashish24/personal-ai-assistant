@@ -32,41 +32,46 @@ const diagnosticsButton = document.querySelector("#diagnostics-button");
 const latencyOutput = document.querySelector("#latency-output");
 const pipelineOutput = document.querySelector("#voice-pipeline-status");
 const rawTranscriptOutput = document.querySelector("#raw-transcript");
+const micBadge = document.querySelector("#mic-badge");
+const commandBadge = document.querySelector("#command-badge");
+const permissionBadge = document.querySelector("#permission-badge");
+const liveTranscriptEl = document.querySelector("#live-transcript");
+const stopAllButton = document.querySelector("#stop-all-button");
+const countActiveEl = document.querySelector("#count-active");
+const countPendingEl = document.querySelector("#count-pending");
+const countCompletedEl = document.querySelector("#count-completed");
+const countFailedEl = document.querySelector("#count-failed");
 
 let voiceSettings;
 let voiceState = "Offline";
 let listening = false;
 let muted = false;
-let activeConversation = false;
+let activeConversation = true;
 let conversationTimer;
 let mediaStream;
 let audioContext;
 let audioNode;
 let audioSource;
 let segmenter;
-let bargeInDetector;
-let bargeInRequested = false;
 let processing = false;
+let activeExecutions = 0;
 let streamingMessage;
 let transcriptionQueue = Promise.resolve();
-let commandQueue = Promise.resolve();
-let currentSpokenText = "";
-let spokenEchoWindowUntil = 0;
-let activeSpeechQueue;
 let lastAcceptedTranscript = "";
 let lastAcceptedTranscriptAt = 0;
-let lastSuggestionAt = 0;
+let lastPartialCheckAt = 0;
+let partialInFlight = false;
+let utteranceSeq = 0;
+let earlyExecutedSeq = -1;
 let inputLevelUpdatedAt = 0;
 let activeCommandStartedAt = 0;
-// Two-way conversation: track when JARVIS finishes speaking so we can
-// immediately open listening again without requiring another wake phrase.
-let isSpeaking = false;
 let awaitingBackend = false;
-let postSpeechCooldownUntil = 0;
+const liveTasks = new Map();
 const latencyMetrics = {
   transcriptionMs: null,
+  routeMs: null,
+  execMs: null,
   firstAiTokenMs: null,
-  firstSpeechMs: null,
 };
 let knownTaskStates = new Map();
 let taskPollTimer;
@@ -91,11 +96,11 @@ const pipelineDiagnostics = {
   vad: "waiting for speech",
   lastUtterance: "none",
   transcription: "idle",
-  wakeWord: "waiting for Hey Jarvis",
-  session: "inactive; wake phrase required",
+  wakeWord: "one-way continuous mode (no wake word required)",
+  session: "active (one-way hands-free)",
   backend: "not tested",
   ai: "idle",
-  speech: "idle",
+  speech: "disabled (one-way mode)",
   whisper: "not checked",
   diagnosticLog: "saved locally on errors",
 };
@@ -158,18 +163,59 @@ function setVoiceState(state, detail = "") {
   voiceDetail.textContent = detail;
   document.body.dataset.voiceState = state.toLowerCase().replaceAll(" ", "-");
   document.body.classList.toggle("is-listening", listening);
+  if (micBadge) {
+    micBadge.textContent = muted ? "Mic: Muted" : listening ? "Mic: Listening" : "Mic: Paused";
+    micBadge.classList.toggle("is-on", listening && !muted);
+  }
   microphoneIndicator.textContent = muted
     ? "Microphone is muted"
     : listening
-      ? "Microphone is on; audio is processed locally"
+      ? "Microphone is on; one-way local voice active"
       : "Microphone is off";
   microphonePrivacy.textContent = muted
     ? "Microphone is muted."
     : listening
-      ? "Local wake-word and speech recognition are active; no recordings are retained."
+      ? "Continuous offline speech recognition is active; one-way silent execution."
       : "Listening is paused; the microphone is off.";
   updateMicrophoneButtons();
   window.jarvis.setVoiceState(state, detail);
+}
+
+function updateTaskCountersDisplay() {
+  let active = 0;
+  let pending = 0;
+  let completed = 0;
+  let failed = 0;
+  let pendingPerm = false;
+  for (const t of liveTasks.values()) {
+    if (t.status === "running") {
+      active += 1;
+    } else if (t.status === "queued") {
+      pending += 1;
+    } else if (t.status === "completed") {
+      completed += 1;
+    } else if (t.status === "failed" || t.status === "timed_out") {
+      failed += 1;
+    } else if (t.status === "permission_required") {
+      pendingPerm = true;
+    }
+  }
+  if (countActiveEl) countActiveEl.textContent = String(active);
+  if (countPendingEl) countPendingEl.textContent = String(pending);
+  if (countCompletedEl) countCompletedEl.textContent = String(completed);
+  if (countFailedEl) countFailedEl.textContent = String(failed);
+  if (permissionBadge) {
+    permissionBadge.hidden = !pendingPerm;
+  }
+  document.body.classList.toggle("has-active-tasks", active + pending > 0);
+  document.body.classList.toggle("has-pending-permission", pendingPerm);
+  if (active > 0) {
+    document.body.dataset.execState = "running";
+  } else if (pending > 0) {
+    document.body.dataset.execState = "pending";
+  } else {
+    document.body.dataset.execState = "";
+  }
 }
 
 function addMessage(role, text) {
@@ -212,49 +258,13 @@ function discardAssistantStream() {
   }
 }
 
-async function speak(text) {
-  if (!text) {
-    return;
-  }
-  updatePipelineDiagnostic("speech", "requesting Windows SAPI playback");
-  bargeInDetector?.reset();
-  bargeInRequested = false;
-  currentSpokenText = text;
-  spokenEchoWindowUntil = Number.POSITIVE_INFINITY;
-  isSpeaking = true;
-  setVoiceState("Speaking");
-  try {
-    await window.jarvis.speak(text);
-    updatePipelineDiagnostic("speech", "playback completed");
-  } catch (error) {
-    reportVoiceError("speech", error);
-    throw error;
-  } finally {
-    isSpeaking = false;
-    postSpeechCooldownUntil = Date.now() + 700;
-    spokenEchoWindowUntil = Date.now() + 2000;  // 2 s echo suppression after JARVIS speaks
-    // After JARVIS finishes speaking, if no more sentences are queued and we're
-    // in an active conversation, switch back to Listening immediately so the
-    // user can speak naturally without saying "Hey Jarvis" again.
-    const moreQueued = Boolean(activeSpeechQueue && activeSpeechQueue.queue.length > 0 && !activeSpeechQueue.cancelled);
-    if (listening && activeConversation && !moreQueued && !awaitingBackend) {
-      setVoiceState("Listening");
-      refreshConversationSession();
-    }
-  }
+// One-way voice communication mode: TTS playback is disabled.
+async function speak() {
+  return;
 }
 
 async function interruptCurrentSpeech() {
-  updatePipelineDiagnostic("speech", "cancelled by voice interruption");
-  currentSpokenText = "";
-  spokenEchoWindowUntil = 0;
-  postSpeechCooldownUntil = 0;
-  isSpeaking = false;
-  if (activeSpeechQueue) {
-    await activeSpeechQueue.cancel();
-    return;
-  }
-  await window.jarvis.interruptSpeech();
+  return;
 }
 
 function updateMicrophoneButtons() {
@@ -272,7 +282,10 @@ function transcriptionLanguage() {
   if (languagePicker.value === "hi-IN") {
     return "hi";
   }
-  return voiceSettings?.hinglishLanguage || "hi";
+  if (languagePicker.value === "auto") {
+    return "auto";
+  }
+  return voiceSettings?.hinglishLanguage || "auto";
 }
 
 function updateInputLevel(samples) {
@@ -314,8 +327,9 @@ function renderLatencyMetrics() {
   const format = (value) => value === null ? "not measured" : `${value} ms`;
   latencyOutput.textContent = [
     `Whisper transcription: ${format(latencyMetrics.transcriptionMs)}`,
+    `Command routing: ${format(latencyMetrics.routeMs)}`,
+    `Command execution: ${format(latencyMetrics.execMs)}`,
     `First AI text token: ${format(latencyMetrics.firstAiTokenMs)}`,
-    `First SAPI speech start: ${format(latencyMetrics.firstSpeechMs)}`,
   ].join("\n");
 }
 
@@ -412,15 +426,16 @@ async function stopCapture(nextState = "Sleep", detail = "") {
     audioContext = undefined;
     await context.close();
   }
-  bargeInDetector = undefined;
-  bargeInRequested = false;
   updatePipelineDiagnostic("microphone", "off");
   updatePipelineDiagnostic("audioContext", "closed");
   updatePipelineDiagnostic("audioWorklet", "stopped");
   updatePipelineDiagnostic("vad", "paused");
   inputLevelMeter.value = 0;
   inputLevelLabel.textContent = "-inf dBFS";
-  document.body.classList.remove("is-listening", "is-awake");
+  document.body.classList.remove("is-listening", "is-awake", "is-user-speaking");
+  if (liveTranscriptEl) {
+    liveTranscriptEl.textContent = nextState === "Sleep" ? "Listening paused." : detail || "Microphone off.";
+  }
   updateMicrophoneButtons();
   setVoiceState(nextState, detail);
 }
@@ -621,8 +636,8 @@ async function startCapture() {
             `${(capturedSamples / context.sampleRate).toFixed(2)} seconds received`,
           );
         }
-        if (Date.now() - inputLevelUpdatedAt >= 125) {
-          inputLevelUpdatedAt = Date.now();
+        if (now - inputLevelUpdatedAt >= 125) {
+          inputLevelUpdatedAt = now;
           updateInputLevel(input);
         }
         if (isSpeaking || voiceState === "Speaking") {
@@ -651,41 +666,33 @@ async function startCapture() {
         if (!segmentWasActive && (segmenter.active || utterance) && voiceState === "Speaking") {
           segmentCapturedWhileSpeaking = true;
         }
+        document.body.classList.toggle("is-user-speaking", segmenter.active);
         if (segmenter.active) {
           updatePipelineDiagnostic(
             "vad",
-            `speech detected; threshold ${segmenter.threshold.toFixed(3)} RMS`,
+            `speech detected; adaptive threshold ${segmenter.threshold.toFixed(3)} RMS`,
           );
+          if (!partialInFlight && segmenter.frameLength >= context.sampleRate * 0.9 && now - lastPartialCheckAt >= 950) {
+            const snapshot = segmenter.peekAudio();
+            if (snapshot) {
+              lastPartialCheckAt = now;
+              queuePartialInspection(snapshot, context.sampleRate, utteranceSeq);
+            }
+          }
         } else if (!utterance) {
           updatePipelineDiagnostic("vad", "waiting for speech");
         }
         if (utterance) {
+          const seq = utteranceSeq;
           const durationSeconds = utterance.length / context.sampleRate;
           updatePipelineDiagnostic("lastUtterance", `${durationSeconds.toFixed(2)} seconds`);
           const speechLike = voiceCore.isSpeechLikeAudio(utterance, context.sampleRate);
-          const capturedWhileSpeaking = segmentCapturedWhileSpeaking || voiceState === "Speaking";
-          segmentCapturedWhileSpeaking = false;
-          // #region agent log
-          agentDebugLog("A", "renderer.js:audioFrame", !speechLike ? "utterance rejected" : capturedWhileSpeaking ? "utterance dropped as speech echo" : "utterance accepted", {
-            durationSeconds: Number(durationSeconds.toFixed(2)),
-            sampleRate: context.sampleRate,
-            voiceState,
-            processing,
-            listening,
-            activeConversation,
-            capturedWhileSpeaking,
-          });
-          // #endregion
-          if (capturedWhileSpeaking) {
-            updatePipelineDiagnostic("vad", "utterance ignored because JARVIS was speaking");
-          } else if (speechLike) {
+          if (speechLike) {
             updatePipelineDiagnostic("vad", "utterance accepted; sending to Whisper");
-            queueTranscription(utterance, context.sampleRate);
+            queueTranscription(utterance, context.sampleRate, seq);
           } else {
             updatePipelineDiagnostic("vad", "utterance rejected by speech-quality filter");
           }
-        } else if (!segmenter.active) {
-          segmentCapturedWhileSpeaking = false;
         }
       };
       audioSource.connect(audioNode);
@@ -714,7 +721,7 @@ async function startCapture() {
         return;
       }
       updatePipelineDiagnostic("audioWorklet", `receiving microphone frames (${audioFramesReceived} received)`);
-      setVoiceState(activeConversation ? "Listening" : "Standby");
+      setVoiceState("Listening", "Continuous listening active.");
     } catch (error) {
       failed = true;
       window.clearTimeout(frameTimeout);
@@ -736,99 +743,30 @@ async function startCapture() {
   return captureStartPromise;
 }
 
-function spokenReply(command, reply) {
-  if (languagePicker.value === "hi-IN") {
-    if (reply.startsWith("Opening chrome")) {
-      return "क्रोम खोल रहा हूँ।";
-    }
-    if (reply.startsWith("Opening vscode")) {
-      return "वीएस कोड खोल रहा हूँ।";
-    }
-    if (reply.startsWith("Opening notepad")) {
-      return "नोटपैड खोल रहा हूँ।";
-    }
-    if (reply.startsWith("Created ")) {
-      return "फ़ाइल बना दी गई।";
-    }
-    if (reply.startsWith("Updated ")) {
-      return "फ़ाइल अपडेट कर दी गई।";
-    }
-    if (reply.startsWith("Deleted ")) {
-      return "फ़ाइल हटा दी गई।";
-    }
-    if (reply.startsWith("CPU:")) {
-      return "सिस्टम की जानकारी बातचीत में दिखाई गई है।";
-    }
-    if (command.trim().toLowerCase() === "help") {
-      return "कमांड सूची बातचीत में दिखाई गई है।";
-    }
-  }
-  if (reply.startsWith("CPU:") || reply.startsWith("Windows:")) {
-    return "System status is displayed on screen.";
-  }
-  const clean = reply.replace(/[#*`_]/g, "").trim();
-  const sentences = clean.split(/(?<=[.!?])\s+/);
-  if (sentences.length > 2) {
-    return sentences.slice(0, 2).join(" ");
-  }
-  return clean;
-}
-
 function updateSessionDiagnostic() {
-  const status = activeConversation
-    ? `waiting for one command (${processing ? "processing" : voiceState === "Speaking" ? "speaking" : "listening"})`
-    : "inactive; wake phrase required";
+  const status = listening
+    ? `continuous one-way listening (${activeExecutions > 0 ? `${activeExecutions} executing` : "ready"})`
+    : "paused";
   updatePipelineDiagnostic("session", status);
 }
 
 function endConversationSession() {
-  const wasActive = activeConversation;
-  activeConversation = false;
   window.clearTimeout(conversationTimer);
   conversationTimer = undefined;
+  activeConversation = listening;
   updateSessionDiagnostic();
-  document.body.classList.remove("is-awake");
-  // #region agent log
-  agentDebugLog("A", "renderer.js:endConversationSession", "conversation session ended", {
-    wasActive,
-    listening,
-    voiceState,
-    processing,
-  });
-  // #endregion
-  if (listening && !processing && voiceState !== "Speaking" && voiceState !== "Error") {
-    setVoiceState("Standby");
+  if (listening && voiceState !== "Error") {
+    setVoiceState("Listening");
   }
 }
 
-function refreshConversationSession(timeoutMs = 120000) {
+function refreshConversationSession() {
   activeConversation = true;
-  document.body.classList.add("is-awake");
-  updateSessionDiagnostic();
-  document.body.classList.add("is-awake");
   window.clearTimeout(conversationTimer);
-  if (listening && voiceState !== "Speaking" && voiceState !== "Error") {
+  updateSessionDiagnostic();
+  if (listening && voiceState !== "Error" && activeExecutions === 0) {
     setVoiceState("Listening");
   }
-  // #region agent log
-  agentDebugLog("A", "renderer.js:refreshConversationSession", "conversation session armed", {
-    timeoutMs,
-    processing,
-    voiceState,
-    listening,
-  });
-  // #endregion
-  conversationTimer = window.setTimeout(() => {
-    // #region agent log
-    agentDebugLog("B", "renderer.js:refreshConversationSession", "command window elapsed", {
-      processing,
-      voiceState,
-      listening,
-      timeoutMs,
-    });
-    // #endregion
-    endConversationSession();
-  }, timeoutMs);
 }
 
 function isPausePhrase(text) {
@@ -839,61 +777,106 @@ function isPausePhrase(text) {
   ].some((phrase) => normalized.includes(phrase));
 }
 
-function queueTranscription(samples, sampleRate) {
+function isImmediateStopPhrase(text) {
+  const normalized = voiceCore.normalizeSpeechText(text);
+  return [
+    "stop", "stop all", "stop everything", "cancel", "cancel all", "abort",
+    "emergency stop", "ruko", "roko", "band karo", "रुक जाओ", "रुको",
+  ].includes(normalized);
+}
+
+async function queuePartialInspection(samples, sampleRate, seq) {
+  if (!listening || partialInFlight || seq === earlyExecutedSeq) {
+    return;
+  }
+  partialInFlight = true;
+  try {
+    const mono16k = voiceCore.resampleTo16k(samples, sampleRate);
+    const wav = voiceCore.encodeWav(mono16k, voiceCore.TARGET_SAMPLE_RATE);
+    const partial = await window.jarvis.transcribeAudio(wav, transcriptionLanguage());
+    const clean = voiceCore.sanitizeTranscript(partial);
+    if (!clean || !listening) {
+      return;
+    }
+    if (liveTranscriptEl) {
+      liveTranscriptEl.textContent = `Live: ${clean}`;
+    }
+    const wake = voiceCore.extractWakeCommand(clean);
+    const cmdText = voiceCore.normalizeCommand(wake.activated ? wake.command : clean);
+    if (isPausePhrase(cmdText || clean)) {
+      earlyExecutedSeq = seq;
+      segmenter?.reset();
+      await window.jarvis.setVoiceControl("pause");
+      return;
+    }
+    if (isImmediateStopPhrase(cmdText)) {
+      earlyExecutedSeq = seq;
+      segmenter?.reset();
+      await triggerEmergencyStop(clean);
+    }
+  } catch {
+    // Partial inspection errors are non-fatal; final utterance transcription retries cleanly.
+  } finally {
+    partialInFlight = false;
+  }
+}
+
+async function triggerEmergencyStop(reasonText = "stop") {
+  setVoiceState("Stopped", "Cancelling active commands…");
+  if (commandBadge) {
+    commandBadge.textContent = "Command: STOP ALL";
+    commandBadge.classList.add("is-detected");
+  }
+  try {
+    const res = await window.jarvis.cancelAll();
+    addMessage("user", reasonText);
+    addMessage("assistant", res?.output || "Stopped active tasks.");
+  } catch (error) {
+    addMessage("assistant", `Stop error: ${error.message}`);
+  } finally {
+    if (listening) {
+      setVoiceState("Listening");
+    }
+  }
+}
+
+function queueTranscription(samples, sampleRate, seq = utteranceSeq) {
   transcriptionQueue = transcriptionQueue.then(async () => {
     if (!listening) {
-      // #region agent log
-      agentDebugLog("E", "renderer.js:queueTranscription", "transcription skipped because listening is off", {
-        voiceState,
-        processing,
-        activeConversation,
-      });
-      // #endregion
+      return;
+    }
+    if (seq === earlyExecutedSeq) {
       return;
     }
     let failed = false;
     const durationSeconds = samples.length / sampleRate;
     updatePipelineDiagnostic("transcription", `encoding ${durationSeconds.toFixed(2)} second utterance`);
-    if (activeConversation && voiceState !== "Speaking") {
-      setVoiceState("Thinking", "Checking speech locally.");
-    }
     const transcriptionStartedAt = Date.now();
     try {
       const mono16k = voiceCore.resampleTo16k(samples, sampleRate);
-      const wav = voiceCore.encodeWav(
-        mono16k,
-        voiceCore.TARGET_SAMPLE_RATE,
-      );
+      const wav = voiceCore.encodeWav(mono16k, voiceCore.TARGET_SAMPLE_RATE);
       updatePipelineDiagnostic(
         "whisper",
-        `whisper-cli.exe running; ${voiceSettings?.whisperModel || "base"} model; ${sampleRate} Hz → 16000 Hz; ${wav.byteLength} byte WAV`,
+        `${voiceSettings?.whisperModel || "base"} model; ${sampleRate} Hz → 16000 Hz; ${wav.byteLength} byte WAV`,
       );
       updatePipelineDiagnostic("transcription", "transcribing offline with Whisper");
       const transcript = await window.jarvis.transcribeAudio(wav, transcriptionLanguage());
       latencyMetrics.transcriptionMs = Date.now() - transcriptionStartedAt;
       renderLatencyMetrics();
       showRawTranscript(transcript);
+      if (liveTranscriptEl && transcript) {
+        liveTranscriptEl.textContent = transcript;
+      }
       updatePipelineDiagnostic(
         "transcription",
         transcript ? `transcript received in ${latencyMetrics.transcriptionMs} ms` : "Whisper returned no text",
       );
       const transcriptValid = voiceCore.isValidTranscript(transcript);
-      // #region agent log
-      agentDebugLog("B", "renderer.js:queueTranscription", "transcript received", {
-        valid: transcriptValid,
-        transcriptPreview: String(transcript || "").slice(0, 120),
-        elapsedMs: Date.now() - transcriptionStartedAt,
-        voiceState,
-        processing,
-        activeConversation,
-      });
-      // #endregion
       if (!transcriptValid) {
         updatePipelineDiagnostic("wakeWord", "transcript rejected as empty, invalid, or hallucinated");
         return;
       }
       const now = Date.now();
-      // Dedup window: suppress Whisper segment repeats while allowing natural repetitions
       if (voiceCore.isDuplicateTranscript(
         transcript,
         lastAcceptedTranscript,
@@ -906,17 +889,13 @@ function queueTranscription(samples, sampleRate) {
       if (await handleTranscript(transcript)) {
         lastAcceptedTranscript = transcript;
         lastAcceptedTranscriptAt = now;
-      } else {
-        updatePipelineDiagnostic("wakeWord", "wake phrase not detected; transcript ignored");
       }
     } catch (error) {
       failed = true;
       reportVoiceError("transcription", error);
     } finally {
-      // Restore listening state only when JARVIS is not currently speaking
-      // (the speak() function manages its own state transition back to Listening).
-      if (voiceCore.shouldRestoreListeningStatus({ listening, voiceState, processing, failed }) && !isSpeaking) {
-        setVoiceState(activeConversation ? "Listening" : "Standby");
+      if (listening && voiceState !== "Error" && !failed) {
+        setVoiceState(activeExecutions > 0 ? "Executing" : "Listening");
       }
     }
   }).catch((error) => {
@@ -925,100 +904,46 @@ function queueTranscription(samples, sampleRate) {
 }
 
 function enqueueCommand(command, spoken = true, originalTranscript = command) {
-  commandQueue = commandQueue.then(() => executeCommand(command, spoken, originalTranscript));
-  return commandQueue;
-}
-
-function isDirectVoiceAction(text) {
-  const lower = String(text || "").trim().toLowerCase();
-  return /^(?:open|close|focus|switch\s+to|set\s+volume|volume\s+(?:up|down)|mute|unmute|pause|resume|next\s+track|previous\s+track|brightness\s+(?:up|down)|set\s+brightness|take\s+(?:a\s+)?screenshot|screenshot|lock\s+(?:screen|my\s+pc|computer)|battery|play\s+|search\s+|minimize\s+all|show\s+desktop|switch\s+window|new\s+tab|close\s+tab|refresh|send\s+(?:a\s+)?(?:whatsapp|message|sms)|whatsapp|message\s+.+\s+on\s+whatsapp|what\s+time|current\s+time|time|system\s+status|running\s+apps|storage|disk\s+space|navigate\b)/i.test(lower);
+  return executeCommand(command, spoken, originalTranscript);
 }
 
 async function handleTranscript(transcript) {
   const preservedTranscript = String(transcript || "");
   const safeTranscript = voiceCore.sanitizeTranscript(preservedTranscript);
   if (!listening || !safeTranscript) {
-    // #region agent log
-    agentDebugLog("E", "renderer.js:handleTranscript", "transcript dropped before command parsing", {
-      listening,
-      hasTranscript: Boolean(safeTranscript),
-      voiceState,
-      processing,
-    });
-    // #endregion
     return false;
-  }
-  // Echo suppression: use isSpeaking flag (live speaking) OR the echo window
-  // (shortly after speech). Both must match content to be suppressed.
-  const mayBeEcho = isSpeaking || voiceState === "Speaking" || Date.now() < spokenEchoWindowUntil;
-  if (mayBeEcho && voiceCore.resemblesEcho(safeTranscript, currentSpokenText)) {
-    // #region agent log
-    agentDebugLog("E", "renderer.js:handleTranscript", "transcript rejected as echo", {
-      voiceState,
-      activeConversation,
-      transcriptPreview: safeTranscript.slice(0, 120),
-    });
-    // #endregion
-    return false;
-  }
-  // If JARVIS is currently speaking and the user's words don't look like an
-  // echo, treat it as a barge-in and interrupt.
-  if (isSpeaking || voiceState === "Speaking") {
-    await interruptCurrentSpeech();
   }
   const wake = voiceCore.extractWakeCommand(safeTranscript);
-  const hadActiveConversation = activeConversation;
-  updatePipelineDiagnostic(
-    "wakeWord",
-    wake.activated ? "wake phrase recognized" : hadActiveConversation ? "follow-up accepted in active session" : "voice command recognized",
-  );
-
-  // Hands-free command mode:
-  // If user speaks "Hey Jarvis <command>", strip wake word and execute <command>.
-  // If user speaks just "Hey Jarvis", wake.command is empty, so speak "Yes, I'm listening."
-  // If user speaks any command or question without wake word, execute it directly.
-  let resolvedCommand = "";
-  if (wake.activated) {
-    resolvedCommand = wake.command;
-  } else {
-    resolvedCommand = safeTranscript.trim();
-  }
+  const resolvedCommand = wake.activated ? wake.command : safeTranscript.trim();
   const command = resolvedCommand ? voiceCore.normalizeCommand(resolvedCommand) : "";
-  // #region agent log
-  agentDebugLog("C", "renderer.js:handleTranscript", "wake and command decision", {
-    wakeActivated: wake.activated,
-    hadActiveConversation,
-    commandPreview: command === null ? null : String(command).slice(0, 120),
-    transcriptPreview: safeTranscript.slice(0, 120),
-    voiceState,
-    listening,
-  });
-  // #endregion
-  if (processing && !wake.activated) {
-    // #region agent log
-    agentDebugLog("D", "renderer.js:handleTranscript", "follow-up skipped while a command is still running", {
-      commandPreview: String(command).slice(0, 120),
-    });
-    // #endregion
-    return true;
+  if (!command) {
+    return false;
   }
   if (isPausePhrase(command || safeTranscript)) {
-    endConversationSession();
     await window.jarvis.setVoiceControl("pause");
     updatePipelineDiagnostic("wakeWord", "pause phrase recognized");
     return true;
   }
-  if (!command) {
-    updatePipelineDiagnostic("wakeWord", "wake phrase accepted; waiting for a command");
-    await speak(languagePicker.value === "hi-IN" ? "जी, बताइए।" : "Yes, I'm listening.");
-    if (listening && !muted && voiceSettings?.listeningEnabled) {
-      refreshConversationSession();
-    }
+  if (isImmediateStopPhrase(command)) {
+    await triggerEmergencyStop(preservedTranscript);
     return true;
   }
-  refreshConversationSession();
+  if (!voiceCore.isCompleteCommandTranscript(command)) {
+    updatePipelineDiagnostic("wakeWord", "incomplete/ambiguous transcript ignored: " + command);
+    if (commandBadge) {
+      commandBadge.textContent = `Ignored incomplete: "${command}"`;
+      commandBadge.classList.remove("is-detected");
+    }
+    return false;
+  }
+  updatePipelineDiagnostic("wakeWord", wake.activated ? "wake prefix stripped; command detected" : "command detected");
+  if (commandBadge) {
+    commandBadge.textContent = `Command: ${command.slice(0, 48)}`;
+    commandBadge.classList.add("is-detected");
+  }
+  // Dispatch non-blockingly so continuous listening stays active while commands execute!
   void enqueueCommand(command, true, preservedTranscript).catch((error) => {
-    setVoiceState("Error", `Could not queue the spoken command: ${error.message}`);
+    setVoiceState("Error", `Could not run command: ${error.message}`);
   });
   return true;
 }
@@ -1167,50 +1092,24 @@ async function pollBackgroundTasks() {
         (changedSinceObserved || (!previousStatus && createdDuringSession))) {
         announcedTaskIds.add(task.id);
         addMessage("assistant", task.output);
-        const notificationKind = task.description?.toLowerCase().startsWith("reminder:")
-          ? "reminder"
-          : "task";
-        const communicationPreferences = voiceSettings || voiceCore.VOICE_PREFERENCE_DEFAULTS;
-        const canSpeakNotification = voiceCore.shouldSpeakProactive(
-          communicationPreferences,
-          notificationKind,
-          new Date(),
-          lastSuggestionAt,
-        );
-        if (canSpeakNotification && !processing && voiceState !== "Speaking" && !activeConversation) {
-          try {
-            await speak(task.output);
-          } catch (error) {
-            setVoiceState("Error", `Task notification speech failed: ${error.message}`);
-          }
-        }
-        const suggestion = voiceCore.completionSuggestion(task);
-        const canSuggest = suggestion && !processing && voiceState !== "Speaking" && !activeConversation &&
-          voiceCore.shouldSpeakProactive(communicationPreferences, "suggestion", new Date(), lastSuggestionAt);
-        if (canSuggest) {
-          lastSuggestionAt = Date.now();
-          void persistVoiceSetting("lastSuggestionAt", lastSuggestionAt).catch(() => { });
-          addMessage("assistant", suggestion);
-          try {
-            await speak(suggestion);
-          } catch (error) {
-            setVoiceState("Error", `Proactive suggestion speech failed: ${error.message}`);
-          }
-        }
+        document.body.dataset.execState = "completed";
+        window.setTimeout(() => updateTaskCountersDisplay(), 1000);
       } else if ((task.status === "failed" || task.status === "timed_out") &&
         !announcedTaskIds.has(task.id) &&
         (changedSinceObserved || (!previousStatus && createdDuringSession))) {
         announcedTaskIds.add(task.id);
         addMessage("assistant", `${task.description}: ${task.error}`);
+        document.body.dataset.execState = "failed";
+        window.setTimeout(() => updateTaskCountersDisplay(), 1200);
       }
       knownTaskStates.set(task.id, task.status);
     }
     taskBaselineLoaded = true;
     const active = tasks.some((task) => task.status === "queued" || task.status === "running");
-    if (active && !processing && voiceState !== "Speaking" && voiceState !== "Error") {
+    if (active && activeExecutions === 0 && voiceState !== "Error") {
       setVoiceState("Working in background", "JARVIS is running a background task.");
     } else if (!active && voiceState === "Working in background") {
-      setVoiceState(listening ? (activeConversation ? "Listening" : "Standby") : "Sleep");
+      setVoiceState(listening ? "Listening" : "Sleep");
     }
   } catch (error) {
     backgroundTasks.replaceChildren();
@@ -1245,17 +1144,6 @@ async function pollDesktopNotifications() {
     }
     const announcement = lines.join("\n");
     addMessage("assistant", announcement);
-    const communicationPreferences = voiceSettings || voiceCore.VOICE_PREFERENCE_DEFAULTS;
-    const canSpeak = voiceCore.shouldSpeakProactive(
-      communicationPreferences, "message", new Date(), lastSuggestionAt,
-    );
-    if (canSpeak && !processing && voiceState !== "Speaking" && !activeConversation) {
-      try {
-        await speak(announcement);
-      } catch (error) {
-        setVoiceState("Error", `Message announcement speech failed: ${error.message}`);
-      }
-    }
   } catch {
     // Backend may be restarting; notifications are best-effort.
   } finally {
@@ -1309,38 +1197,15 @@ async function executeCommand(command, spoken = true, originalTranscript = comma
 
   activeCommandStartedAt = Date.now();
   latencyMetrics.firstAiTokenMs = null;
-  latencyMetrics.firstSpeechMs = null;
   renderLatencyMetrics();
-  const speechQueue = spoken ? new voiceCore.StreamingSpeechQueue({
-    speak,
-    interrupt: () => window.jarvis.interruptSpeech(),
-    onFirstSpeak: () => {
-      // As soon as the first sentence starts playing, mark us as speaking so
-      // the barge-in detector activates and the UI reflects the speaking state.
-      if (voiceState !== "Speaking") {
-        setVoiceState("Speaking");
-      }
-    },
-    onError: (error) => reportVoiceError("speech", new Error(`Spoken response was stopped: ${error.message}`)),
-  }) : undefined;
-  activeSpeechQueue = speechQueue;
-  processing = true;
-  // #region agent log
-  agentDebugLog("D", "renderer.js:executeCommand", "spoken or typed command started", {
-    spoken,
-    commandPreview: trimmed.slice(0, 120),
-    listening,
-    voiceState,
-    activeConversation,
-  });
-  // #endregion
+  activeExecutions += 1;
+  processing = activeExecutions > 0;
   discardAssistantStream();
-  document.body.classList.remove("is-awake");
   addMessage("user", originalTranscript || trimmed);
-  setVoiceState("Thinking", "Working on your request.");
+  setVoiceState("Executing", trimmed.slice(0, 64));
   try {
     updatePipelineDiagnostic("backend", `${spoken ? "spoken" : "typed"} command sent to Go backend`);
-    updatePipelineDiagnostic("ai", "dispatched to Go backend; awaiting response");
+    updatePipelineDiagnostic("ai", "dispatched to Go backend");
     const result = await window.jarvis.executeCommand(trimmed, true);
     awaitingBackend = false;
     updatePipelineDiagnostic("backend", "Go backend responded successfully");
@@ -1351,62 +1216,29 @@ async function executeCommand(command, spoken = true, originalTranscript = comma
         : "Ollama response completed",
     );
     const reply = result.output || "Done.";
-    // #region agent log
-    agentDebugLog("D", "renderer.js:executeCommand", "command completed", {
-      replyPreview: String(reply).slice(0, 160),
-      spoken,
-      voiceState,
-    });
-    // #endregion
     finishAssistantStream(reply);
-    if (spoken) {
-      if (speechQueue && !speechQueue.hasContent && !speechQueue.cancelled) {
-        speechQueue.push(spokenReply(trimmed, reply));
-      }
-      await speechQueue?.finish();
+    if (commandBadge) {
+      commandBadge.textContent = `Done: ${trimmed.slice(0, 42)}`;
+      commandBadge.classList.remove("is-detected");
     }
+    document.body.dataset.execState = "completed";
   } catch (error) {
-    // #region agent log
-    agentDebugLog("D", "renderer.js:executeCommand", "command failed in renderer", {
-      error: error.message,
-      voiceState,
-      listening,
-      activeConversation,
-    });
-    // #endregion
-    const interrupted = speechQueue?.cancelled === true;
-    updatePipelineDiagnostic("ai", interrupted ? "cancelled by user" : "request failed; see backend error");
+    updatePipelineDiagnostic("ai", "request failed; see backend error");
     if (!pipelineDiagnostics.backend.includes("responded successfully")) {
       reportVoiceError("backend", error);
     }
-    await speechQueue?.cancel();
     discardAssistantStream();
     addMessage("assistant", error.message);
-    setVoiceState("Error", "I couldn't complete that command.");
-    if (spoken && !interrupted) {
-      const outOfMemory = /requires more system memory/i.test(error.message);
-      try {
-        await speak(languagePicker.value === "hi-IN"
-          ? "कमांड पूरा नहीं हो सका।"
-          : outOfMemory
-            ? "The AI model needs more free memory. Close some apps or use a smaller model."
-            : "I couldn't complete that command. Details are on screen.");
-      } catch (speechError) {
-        reportVoiceError("speech", speechError);
-      }
-    }
+    document.body.dataset.execState = "failed";
+    setVoiceState("Error", error.message);
   } finally {
     awaitingBackend = false;
-    processing = false;
-    if (activeSpeechQueue === speechQueue) {
-      activeSpeechQueue = undefined;
-    }
+    activeExecutions = Math.max(0, activeExecutions - 1);
+    processing = activeExecutions > 0;
     activeCommandStartedAt = 0;
-    if (listening && activeConversation) {
-      refreshConversationSession();
-    }
-    if (listening && voiceState !== "Speaking" && voiceState !== "Error" && !isSpeaking) {
-      setVoiceState(activeConversation ? "Listening" : "Standby");
+    updateTaskCountersDisplay();
+    if (listening && voiceState !== "Error") {
+      setVoiceState(activeExecutions > 0 ? "Executing" : "Listening");
     }
   }
 }
@@ -1434,6 +1266,10 @@ microphoneButton.addEventListener("click", () => {
 muteButton.addEventListener("click", () => {
   void window.jarvis.setVoiceControl(muted ? "unmute" : "mute")
     .catch((error) => setVoiceState("Error", error.message));
+});
+
+stopAllButton?.addEventListener("click", () => {
+  void triggerEmergencyStop("Emergency Stop");
 });
 
 window.jarvis.onVoiceAction((action) => {
@@ -1581,17 +1417,6 @@ backgroundTasks.addEventListener("click", (event) => {
 });
 
 window.jarvis.onVoiceState((update) => {
-  if (update?.state === "Listening" && !activeConversation) {
-    // #region agent log
-    agentDebugLog("D", "renderer.js:onVoiceState", "speech-complete Listening remapped to Standby", {
-      activeConversation,
-      listening,
-      voiceState,
-    });
-    // #endregion
-    setVoiceState("Standby", update.detail || "");
-    return;
-  }
   if (update?.state && update.state !== voiceState) {
     voiceState = update.state;
     statusText.textContent = update.state;
@@ -1600,13 +1425,38 @@ window.jarvis.onVoiceState((update) => {
       voiceDetail.textContent = update.detail;
     }
   }
-  if (update?.state === "Speaking") {
-    updatePipelineDiagnostic("speech", "Windows SAPI reports active playback");
+});
+
+window.jarvis.onTaskEvent?.((task) => {
+  if (!task || !task.id) {
+    return;
   }
-  if (update?.state === "Speaking" && activeCommandStartedAt && latencyMetrics.firstSpeechMs === null) {
-    latencyMetrics.firstSpeechMs = Date.now() - activeCommandStartedAt;
+  liveTasks.set(task.id, task);
+  if (Number.isFinite(task.routeMs)) {
+    latencyMetrics.routeMs = task.routeMs;
+  }
+  if (Number.isFinite(task.execMs)) {
+    latencyMetrics.execMs = task.execMs;
+  }
+  if (Number.isFinite(task.routeMs) || Number.isFinite(task.execMs)) {
     renderLatencyMetrics();
   }
+  if (liveTasks.size > 60) {
+    const oldestKey = liveTasks.keys().next().value;
+    liveTasks.delete(oldestKey);
+  }
+  updateTaskCountersDisplay();
+  const formatted = Array.from(liveTasks.values())
+    .reverse()
+    .slice(0, 20)
+    .map((item) => ({
+      id: item.id,
+      description: item.command || item.description || "Task",
+      status: item.status,
+      output: item.output || (item.route ? `${item.route} (${item.totalMs || 0} ms)` : ""),
+      error: item.error || "",
+    }));
+  renderTasks(formatted);
 });
 
 window.jarvis.onAssistantDelta((update) => {
@@ -1617,20 +1467,13 @@ window.jarvis.onAssistantDelta((update) => {
     updatePipelineDiagnostic("ai", "Ollama streaming response received");
     renderLatencyMetrics();
   }
-  if (typeof delta === "string" && activeSpeechQueue) {
-    activeSpeechQueue.push(delta);
-  }
 });
 
 async function initializeDesktop() {
-  // #region agent log
-  agentDebugLog("renderer.js:initializeDesktop", "desktop renderer started", { hasJarvis: Boolean(window.jarvis), hasVoiceCore: Boolean(voiceCore) }, "F");
-  // #endregion
   renderPipelineDiagnostics();
   try {
     voiceSettings = await window.jarvis.getVoiceSettings();
     muted = voiceSettings.muted;
-    lastSuggestionAt = voiceSettings.lastSuggestionAt || 0;
     updateWhisperDiagnostics();
     if (voiceSettings.diagnosticLogPath) {
       updatePipelineDiagnostic("diagnosticLog", voiceSettings.diagnosticLogPath);
@@ -1660,11 +1503,11 @@ async function initializeDesktop() {
   await pollBackgroundTasks();
   taskPollTimer = window.setInterval(() => {
     void pollBackgroundTasks();
-  }, 5000);
+  }, 15000);
   void pollDesktopNotifications();
   window.setInterval(() => {
     void pollDesktopNotifications();
-  }, 15000);
+  }, 20000);
 }
 
 if (navigator.mediaDevices?.addEventListener) {

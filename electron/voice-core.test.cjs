@@ -8,6 +8,7 @@ const {
   completionSuggestion,
   encodeWav,
   extractWakeCommand,
+  isCompleteCommandTranscript,
   isDuplicateTranscript,
   isSpeechLikeAudio,
   isValidTranscript,
@@ -318,4 +319,33 @@ test("proactive communication respects quiet hours, do-not-disturb, preferences,
   assert.throws(() => updateVoicePreference(preferences, "quietHoursStart", "25:00"), /Invalid value/);
   assert.match(completionSuggestion({ description: "Create website", output: "Created website folder." }), /review or open/);
   assert.equal(completionSuggestion({ description: "Reminder: stand up", output: "Completed." }), "");
+});
+
+test("continuous adaptive VAD supports incremental peekAudio and incomplete transcript gating", () => {
+  const segmenter = new VoiceActivitySegmenter({
+    sampleRate: 1000,
+    threshold: 0.015,
+    silenceMs: 200,
+    minimumMs: 100,
+    preRollMs: 50,
+    adaptive: true,
+  });
+  // Background ambient noise elevates threshold adaptively
+  for (let i = 0; i < 15; i += 1) {
+    segmenter.push(new Float32Array(50).fill(0.01));
+  }
+  assert.ok(segmenter.threshold >= 0.02);
+  // Active speech triggers peekAudio without ending the segment
+  segmenter.push(new Float32Array(120).fill(0.15));
+  const partial = segmenter.peekAudio();
+  assert.ok(partial && partial.length >= 120);
+  const done = segmenter.push(new Float32Array(200).fill(0));
+  assert.ok(done && done.length >= 320);
+
+  assert.equal(isCompleteCommandTranscript("open"), false);
+  assert.equal(isCompleteCommandTranscript("send message to"), false);
+  assert.equal(isCompleteCommandTranscript("move this file to"), false);
+  assert.equal(isCompleteCommandTranscript("open notepad"), true);
+  assert.equal(isCompleteCommandTranscript("chrome kholo"), true);
+  assert.equal(isCompleteCommandTranscript("stop"), true);
 });

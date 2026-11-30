@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -8,6 +9,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
+
+	"jarvis/internal/desktop"
 )
 
 func startApplication(name string, args ...string) error {
@@ -147,7 +151,12 @@ func startApplication(name string, args ...string) error {
 			candidates = []string{"whatsapp"}
 		}
 	default:
-		return errors.New("application is not allowed")
+		if runtime.GOOS == "windows" {
+			if uri, ok := windowsSettingsURI(name); ok {
+				return openURL(uri)
+			}
+		}
+		return fmt.Errorf("%s is not a built-in application", name)
 	}
 
 	for _, candidate := range candidates {
@@ -180,7 +189,7 @@ func isSupportedApp(name string) bool {
 	}
 	switch name {
 	case "vscode", "notepad", "calculator", "explorer", "paint", "taskmanager",
-		"snippingtool", "settings", "clock", "camera", "store", "spotify", "discord", "vlc":
+		"snippingtool", "settings", "clock", "camera", "store", "spotify", "discord", "vlc", "whatsapp":
 		return true
 	default:
 		return false
@@ -246,6 +255,102 @@ func openURL(value string) error {
 		return fmt.Errorf("start browser opener: %w", err)
 	}
 	return cmd.Process.Release()
+}
+
+// windowsSettingsURI resolves common Windows Settings pages to ms-settings URIs.
+func windowsSettingsURI(name string) (string, bool) {
+	settingsURIs := map[string]string{
+		"settings":         "ms-settings:",
+		"windows settings": "ms-settings:",
+		"wifi settings":    "ms-settings:network-wifi",
+		"wifi":             "ms-settings:network-wifi",
+		"bluetooth":        "ms-settings:bluetooth",
+		"display settings": "ms-settings:display",
+		"display":          "ms-settings:display",
+		"sound settings":   "ms-settings:sound",
+		"sound":            "ms-settings:sound",
+		"windows update":   "ms-settings:windowsupdate",
+		"update settings":  "ms-settings:windowsupdate",
+		"privacy settings": "ms-settings:privacy",
+		"apps settings":    "ms-settings:appsfeatures",
+		"battery settings": "ms-settings:batterysaver",
+		"notifications settings": "ms-settings:notifications",
+		"personalization":  "ms-settings:personalization",
+	}
+	uri, ok := settingsURIs[strings.ToLower(strings.TrimSpace(name))]
+	return uri, ok
+}
+
+// launchWithDiscovery opens an app via built-in fast paths, web shortcuts, or
+// the dynamic Windows application discovery index + 9-step auto-recovery.
+func (e *Engine) launchWithDiscovery(ctx context.Context, rawName string, args ...string) (string, error) {
+	name := strings.ToLower(strings.TrimSpace(rawName))
+	if name == "" {
+		return "", errors.New("application name is required")
+	}
+	if uri, ok := windowsSettingsURI(name); ok {
+		if err := e.openURL(uri); err != nil {
+			return "", err
+		}
+		e.desktopCtx.RecordApp(name, "Settings")
+		return "Opened " + name + ".", nil
+	}
+	if isSupportedApp(name) || name == "whatsapp" {
+		if err := e.launch(name, args...); err == nil {
+			e.desktopCtx.RecordApp(name, name)
+			return "Opening " + name + ".", nil
+		}
+	}
+	if siteURL, ok := webAppURL(name); ok && len(args) == 0 {
+		res, err := e.browse(siteURL)
+		if err == nil {
+			e.desktopCtx.RecordApp(name, siteURL)
+		}
+		return res.Output, err
+	}
+	if e.discovery != nil && e.desktop != nil && e.desktop.Available() {
+		var entry desktop.AppEntry
+		var ok bool
+		if os.Getenv("JARVIS_DISABLE_DESKTOP_WATCHER") != "" {
+			entry, ok = e.discovery.FindCachedApp(rawName)
+		} else {
+			entry, ok = e.discovery.FindApp(ctx, rawName)
+		}
+		if ok {
+			ensureCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+			defer cancel()
+			ensured, err := e.desktop.EnsureAppReady(ensureCtx, entry, 8000)
+			if err == nil {
+				winTitle := ensured.Window
+				if winTitle == "" {
+					winTitle = entry.Name
+				}
+				e.desktopCtx.RecordApp(entry.Name, winTitle)
+				return "Opened " + entry.Name + ".", nil
+			}
+			// Direct executable launch fallback if EnsureAppReady timed out waiting for UIA
+			if entry.ExecPath != "" {
+				cmd := exec.Command(entry.ExecPath, args...)
+				if startErr := cmd.Start(); startErr == nil {
+					_ = cmd.Process.Release()
+					e.desktopCtx.RecordApp(entry.Name, entry.Name)
+					return "Launched " + entry.Name + ".", nil
+				}
+			}
+			if entry.AppID != "" {
+				if out, mErr := manageApplication("launch", entry.Name); mErr == nil {
+					e.desktopCtx.RecordApp(entry.Name, entry.Name)
+					return out, nil
+				}
+			}
+			return "", err
+		}
+	}
+	if siteURL, ok := webAppURL(name); ok {
+		res, err := e.browse(siteURL)
+		return res.Output, err
+	}
+	return "", fmt.Errorf("application %q was not found", rawName)
 }
 
 func resolveExecutable(candidate string) (string, error) {

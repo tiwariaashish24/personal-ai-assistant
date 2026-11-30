@@ -29,16 +29,226 @@ try {
 
 Add-Type @"
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Text;
+
 public static class JarvisMouse {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, IntPtr extra);
   public static void Click(int x, int y) {
-    SetCursorPos(x, y);
-    System.Threading.Thread.Sleep(60);
-    mouse_event(0x0002, 0, 0, 0, IntPtr.Zero);
-    System.Threading.Thread.Sleep(40);
-    mouse_event(0x0004, 0, 0, 0, IntPtr.Zero);
+    JarvisWin32.MouseClick(x, y, false, false);
+  }
+}
+
+public static class JarvisWin32 {
+  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+  [StructLayout(LayoutKind.Sequential)]
+  public struct RECT {
+    public int Left, Top, Right, Bottom;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  public struct MOUSEINPUT {
+    public int dx;
+    public int dy;
+    public uint mouseData;
+    public uint dwFlags;
+    public uint time;
+    public IntPtr dwExtraInfo;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  public struct KEYBDINPUT {
+    public ushort wVk;
+    public ushort wScan;
+    public uint dwFlags;
+    public uint time;
+    public IntPtr dwExtraInfo;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  public struct HARDWAREINPUT {
+    public uint uMsg;
+    public ushort wParamL;
+    public ushort wParamH;
+  }
+
+  [StructLayout(LayoutKind.Explicit)]
+  public struct INPUTUNION {
+    [FieldOffset(0)] public MOUSEINPUT mi;
+    [FieldOffset(0)] public KEYBDINPUT ki;
+    [FieldOffset(0)] public HARDWAREINPUT hi;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  public struct INPUT {
+    public uint type;
+    public INPUTUNION U;
+  }
+
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr hWnd);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+  [DllImport("user32.dll")] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+  [DllImport("user32.dll")] public static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+
+  public const uint INPUT_MOUSE = 0;
+  public const uint INPUT_KEYBOARD = 1;
+  public const uint KEYEVENTF_KEYUP = 0x0002;
+  public const uint KEYEVENTF_UNICODE = 0x0004;
+  public const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
+  public const uint MOUSEEVENTF_LEFTUP = 0x0004;
+  public const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
+  public const uint MOUSEEVENTF_RIGHTUP = 0x0010;
+  public const uint MOUSEEVENTF_WHEEL = 0x0800;
+  public const uint WM_CLOSE = 0x0010;
+
+  static JarvisWin32() {
+    try { SetProcessDPIAware(); } catch {}
+  }
+
+  public static bool ForceForeground(IntPtr hWnd) {
+    if (hWnd == IntPtr.Zero) return false;
+    if (IsIconic(hWnd)) ShowWindow(hWnd, 9);
+    else ShowWindow(hWnd, 5);
+    IntPtr fg = GetForegroundWindow();
+    if (fg == hWnd) return true;
+    uint pid;
+    uint fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out pid) : 0;
+    uint targetThread = GetWindowThreadProcessId(hWnd, out pid);
+    uint curThread = GetCurrentThreadId();
+    bool attachedFg = false, attachedTarget = false;
+    try {
+      if (fgThread != 0 && fgThread != curThread) attachedFg = AttachThreadInput(curThread, fgThread, true);
+      if (targetThread != 0 && targetThread != curThread) attachedTarget = AttachThreadInput(curThread, targetThread, true);
+      BringWindowToTop(hWnd);
+      return SetForegroundWindow(hWnd);
+    } finally {
+      if (attachedFg) AttachThreadInput(curThread, fgThread, false);
+      if (attachedTarget) AttachThreadInput(curThread, targetThread, false);
+    }
+  }
+
+  public static void MouseClick(int x, int y, bool rightClick, bool doubleClick) {
+    JarvisMouse.SetCursorPos(x, y);
+    System.Threading.Thread.Sleep(45);
+    uint down = rightClick ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_LEFTDOWN;
+    uint up = rightClick ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_LEFTUP;
+    INPUT[] inputs = new INPUT[2];
+    inputs[0] = new INPUT { type = INPUT_MOUSE };
+    inputs[0].U.mi = new MOUSEINPUT { dwFlags = down };
+    inputs[1] = new INPUT { type = INPUT_MOUSE };
+    inputs[1].U.mi = new MOUSEINPUT { dwFlags = up };
+    int sz = Marshal.SizeOf(typeof(INPUT));
+    SendInput(2, inputs, sz);
+    if (doubleClick && !rightClick) {
+      System.Threading.Thread.Sleep(55);
+      SendInput(2, inputs, sz);
+    }
+  }
+
+  public static void MouseWheel(int delta) {
+    INPUT[] inputs = new INPUT[1];
+    inputs[0] = new INPUT { type = INPUT_MOUSE };
+    inputs[0].U.mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_WHEEL, mouseData = unchecked((uint)delta) };
+    SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)));
+  }
+
+  public static void SendKeyCombo(ushort[] vks) {
+    if (vks == null || vks.Length == 0) return;
+    int count = vks.Length * 2;
+    INPUT[] inputs = new INPUT[count];
+    int idx = 0;
+    for (int i = 0; i < vks.Length; i++) {
+      inputs[idx] = new INPUT { type = INPUT_KEYBOARD };
+      inputs[idx].U.ki = new KEYBDINPUT { wVk = vks[i] };
+      idx++;
+    }
+    for (int i = vks.Length - 1; i >= 0; i--) {
+      inputs[idx] = new INPUT { type = INPUT_KEYBOARD };
+      inputs[idx].U.ki = new KEYBDINPUT { wVk = vks[i], dwFlags = KEYEVENTF_KEYUP };
+      idx++;
+    }
+    SendInput((uint)count, inputs, Marshal.SizeOf(typeof(INPUT)));
+  }
+
+  public static void SendUnicodeText(string text) {
+    if (string.IsNullOrEmpty(text)) return;
+    var list = new List<INPUT>(text.Length * 2);
+    foreach (char c in text) {
+      if (c == '\r') continue;
+      if (c == '\n') {
+        var enterDown = new INPUT { type = INPUT_KEYBOARD };
+        enterDown.U.ki = new KEYBDINPUT { wVk = 0x0D };
+        var enterUp = new INPUT { type = INPUT_KEYBOARD };
+        enterUp.U.ki = new KEYBDINPUT { wVk = 0x0D, dwFlags = KEYEVENTF_KEYUP };
+        list.Add(enterDown);
+        list.Add(enterUp);
+        continue;
+      }
+      var d = new INPUT { type = INPUT_KEYBOARD };
+      d.U.ki = new KEYBDINPUT { wScan = (ushort)c, dwFlags = KEYEVENTF_UNICODE };
+      var u = new INPUT { type = INPUT_KEYBOARD };
+      u.U.ki = new KEYBDINPUT { wScan = (ushort)c, dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP };
+      list.Add(d);
+      list.Add(u);
+    }
+    if (list.Count > 0) {
+      SendInput((uint)list.Count, list.ToArray(), Marshal.SizeOf(typeof(INPUT)));
+    }
+  }
+
+  public struct WinEntry {
+    public long hwnd;
+    public long pid;
+    public string title;
+    public bool minimized;
+    public bool foreground;
+    public int x, y, width, height;
+  }
+
+  public static List<WinEntry> ListOpenWindows() {
+    var list = new List<WinEntry>();
+    IntPtr fg = GetForegroundWindow();
+    EnumWindows(delegate(IntPtr hWnd, IntPtr lParam) {
+      if (!IsWindowVisible(hWnd)) return true;
+      int len = GetWindowTextLength(hWnd);
+      if (len <= 0) return true;
+      var sb = new StringBuilder(len + 1);
+      GetWindowText(hWnd, sb, sb.Capacity);
+      string title = sb.ToString().Trim();
+      if (string.IsNullOrEmpty(title)) return true;
+      uint pid = 0;
+      GetWindowThreadProcessId(hWnd, out pid);
+      RECT r;
+      GetWindowRect(hWnd, out r);
+      list.Add(new WinEntry {
+        hwnd = hWnd.ToInt64(),
+        pid = (long)pid,
+        title = title,
+        minimized = IsIconic(hWnd),
+        foreground = (hWnd == fg),
+        x = r.Left, y = r.Top,
+        width = r.Right - r.Left,
+        height = r.Bottom - r.Top
+      });
+      return true;
+    }, IntPtr.Zero);
+    return list;
   }
 }
 "@
@@ -219,9 +429,9 @@ function Start-Outlook {
 
 # ---------- WhatsApp ----------
 
-function Get-WhatsAppWindow {
+function Get-WhatsAppWindow([bool]$autoLaunch = $false) {
   $win = Find-Window 'WhatsApp' 0
-  if (-not $win) {
+  if (-not $win -and $autoLaunch) {
     Start-WhatsApp | Out-Null
     $win = Wait-ForWindow 'WhatsApp' 3000
   }
@@ -269,7 +479,7 @@ function Find-MessageBox($win) {
 
 function Open-WhatsAppChat($contact) {
   if ([string]::IsNullOrWhiteSpace($contact)) { return $true }
-  $win = Get-WhatsAppWindow
+  $win = Get-WhatsAppWindow $true
   if (-not $win) {
     try {
       Start-Process "whatsapp://send"
@@ -295,7 +505,7 @@ function Open-WhatsAppChat($contact) {
 }
 
 function Send-WhatsAppText($body) {
-  $win = Get-WhatsAppWindow
+  $win = Get-WhatsAppWindow $true
   if (-not $win) {
     try {
       Start-Process "whatsapp://send?text=$([uri]::EscapeDataString($body))"
@@ -321,7 +531,7 @@ function Send-WhatsAppText($body) {
 }
 
 function Get-WhatsAppMessages($limit) {
-  $win = Get-WhatsAppWindow
+  $win = Get-WhatsAppWindow $false
   if (-not $win) { return @() }
   $messages = New-Object System.Collections.ArrayList
   $texts = Get-Elements $win $CT::Text $null 800
@@ -349,7 +559,7 @@ function Get-WhatsAppMessages($limit) {
 }
 
 function Get-WhatsAppNotifications {
-  $win = Get-WhatsAppWindow
+  $win = Get-WhatsAppWindow $false
   if (-not $win) { return @() }
   $notifications = New-Object System.Collections.ArrayList
   $items = Get-Elements $win $CT::ListItem $null 600
@@ -611,6 +821,542 @@ function Get-OutlookNotifications {
   } catch { return @() }
 }
 
+# ---------- generic discovery, recovery, Win32, UIA & Windows OCR ----------
+
+function Get-OpenWindowsList {
+  $list = New-Object System.Collections.ArrayList
+  $procs = @{}
+  foreach ($p in (Get-Process -ErrorAction SilentlyContinue)) {
+    $procs[$p.Id] = $p.ProcessName
+  }
+  foreach ($w in ([JarvisWin32]::ListOpenWindows())) {
+    $pname = if ($procs.ContainsKey([int]$w.pid)) { $procs[[int]$w.pid] } else { "" }
+    [void]$list.Add(@{
+      hwnd       = $w.hwnd
+      pid        = $w.pid
+      process    = $pname
+      title      = $w.title
+      minimized  = $w.minimized
+      foreground = $w.foreground
+      rect       = @{ x = $w.x; y = $w.y; width = $w.width; height = $w.height }
+    })
+  }
+  if ($list.Count -eq 0) {
+    foreach ($p in (Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -ne '' })) {
+      [void]$list.Add(@{
+        hwnd       = [int64]$p.MainWindowHandle
+        pid        = [int64]$p.Id
+        process    = $p.ProcessName
+        title      = $p.MainWindowTitle
+        minimized  = [JarvisWin32]::IsIconic($p.MainWindowHandle)
+        foreground = ($p.MainWindowHandle -eq [JarvisWin32]::GetForegroundWindow())
+        rect       = @{ x = 0; y = 0; width = 0; height = 0 }
+      })
+    }
+  }
+  return @($list)
+}
+
+function Find-TargetWindowHandle($target) {
+  if ([string]::IsNullOrWhiteSpace($target) -or $target -eq 'foreground' -or $target -eq 'active') {
+    $fg = [JarvisWin32]::GetForegroundWindow()
+    if ($fg -ne [IntPtr]::Zero) {
+      $wins = Get-OpenWindowsList | Where-Object { $_.hwnd -eq [int64]$fg }
+      if ($wins) { return $wins[0] }
+    }
+    return $null
+  }
+  $escaped = [regex]::Escape($target)
+  $wins = Get-OpenWindowsList
+  $match = $wins | Where-Object { $_.process -match "(?i)^$escaped$" -or $_.title -match "(?i)$escaped" -or $_.process -match "(?i)$escaped" } | Select-Object -First 1
+  return $match
+}
+
+function Get-AutomationWindowForHandle($winInfo) {
+  if (-not $winInfo) { return $null }
+  try {
+    return $AE::FromHandle([IntPtr][int64]$winInfo.hwnd)
+  } catch {
+    if ($winInfo.title) {
+      return Get-Window ([regex]::Escape($winInfo.title))
+    }
+    return $null
+  }
+}
+
+function Resolve-VirtualKey($keyName) {
+  $k = ("$keyName").Trim().ToLowerInvariant()
+  switch ($k) {
+    'ctrl' { return 0x11 }
+    'control' { return 0x11 }
+    'alt' { return 0x12 }
+    'menu' { return 0x12 }
+    'shift' { return 0x10 }
+    'win' { return 0x5B }
+    'lwin' { return 0x5B }
+    'enter' { return 0x0D }
+    'return' { return 0x0D }
+    'tab' { return 0x09 }
+    'esc' { return 0x1B }
+    'escape' { return 0x1B }
+    'space' { return 0x20 }
+    'backspace' { return 0x08 }
+    'delete' { return 0x2E }
+    'del' { return 0x2E }
+    'home' { return 0x24 }
+    'end' { return 0x23 }
+    'pgup' { return 0x21 }
+    'pageup' { return 0x21 }
+    'pgdn' { return 0x22 }
+    'pagedown' { return 0x22 }
+    'up' { return 0x26 }
+    'down' { return 0x28 }
+    'left' { return 0x25 }
+    'right' { return 0x27 }
+    'f1' { return 0x70 }
+    'f2' { return 0x71 }
+    'f3' { return 0x72 }
+    'f4' { return 0x73 }
+    'f5' { return 0x74 }
+    'f11' { return 0x7A }
+    'f12' { return 0x7B }
+    'prtsc' { return 0x2C }
+    'printscreen' { return 0x2C }
+    default {
+      if ($k.Length -eq 1) {
+        $ch = [char]$k.ToUpperInvariant()
+        if (($ch -ge 'A' -and $ch -le 'Z') -or ($ch -ge '0' -and $ch -le '9')) {
+          return [uint16][int]$ch
+        }
+      }
+      return 0
+    }
+  }
+}
+
+function Get-InstalledDesktopApps {
+  $apps = New-Object System.Collections.ArrayList
+  $seen = @{}
+  function Add-DiscoveredApp($name, $source, $execPath, $appId, $arguments, $procName) {
+    if ([string]::IsNullOrWhiteSpace($name)) { return }
+    $cleanName = ($name -replace '\s+', ' ').Trim()
+    $norm = $cleanName.ToLowerInvariant()
+    if ($seen.ContainsKey($norm)) {
+      $existing = $seen[$norm]
+      if (-not $existing.execPath -and $execPath) { $existing.execPath = $execPath }
+      if (-not $existing.appId -and $appId) { $existing.appId = $appId }
+      return
+    }
+    $entry = @{
+      name           = $cleanName
+      normalizedName = $norm
+      source         = $source
+      execPath       = [string]$execPath
+      appId          = [string]$appId
+      arguments      = [string]$arguments
+      processName    = [string]$procName
+    }
+    $seen[$norm] = $entry
+    [void]$apps.Add($entry)
+  }
+
+  # 1. Start Menu shortcuts (.lnk)
+  $startDirs = @(
+    "$env:ProgramData\Microsoft\Windows\Start Menu\Programs",
+    "$env:AppData\Microsoft\Windows\Start Menu\Programs"
+  )
+  try {
+    $ws = New-Object -ComObject WScript.Shell
+    foreach ($dir in $startDirs) {
+      if (-not (Test-Path $dir)) { continue }
+      Get-ChildItem -Path $dir -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 250 | ForEach-Object {
+        try {
+          $sc = $ws.CreateShortcut($_.FullName)
+          $target = [string]$sc.TargetPath
+          if ($target -and $target -match '\.(exe|bat|cmd)$' -and $target -notmatch '(?i)unins|uninstall|setup') {
+            $pname = [System.IO.Path]::GetFileNameWithoutExtension($target)
+            Add-DiscoveredApp $_.BaseName 'start_menu' $target '' ([string]$sc.Arguments) $pname
+          }
+        } catch {}
+      }
+    }
+  } catch {}
+
+  # 2. Registry App Paths & Uninstall entries
+  $appPathRoots = @(
+    'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\*',
+    'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\*'
+  )
+  foreach ($root in $appPathRoots) {
+    Get-ItemProperty -Path $root -ErrorAction SilentlyContinue | ForEach-Object {
+      $exe = [string]$_.PSObject.Properties['(default)'].Value
+      if (-not $exe -and $_.PSObject.Properties['']) { $exe = [string]$_.PSObject.Properties[''].Value }
+      $keyName = $_.PSChildName -replace '\.exe$',''
+      if ($exe -and $keyName) {
+        Add-DiscoveredApp $keyName 'registry_app_path' $exe '' '' $keyName
+      }
+    }
+  }
+  $uninstallRoots = @(
+    'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+    'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+    'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+  )
+  foreach ($root in $uninstallRoots) {
+    Get-ItemProperty -Path $root -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -and -not $_.SystemComponent } | Select-Object -First 300 | ForEach-Object {
+      $exe = ""
+      if ($_.DisplayIcon) {
+        $rawIcon = ([string]$_.DisplayIcon -split ',')[0].Trim('"').Trim()
+        if ($rawIcon -match '\.exe$' -and (Test-Path $rawIcon)) { $exe = $rawIcon }
+      }
+      if ($exe) {
+        $pname = [System.IO.Path]::GetFileNameWithoutExtension($exe)
+        Add-DiscoveredApp ([string]$_.DisplayName) 'registry_uninstall' $exe '' '' $pname
+      }
+    }
+  }
+
+  # 3. Microsoft Store & StartApps
+  try {
+    Get-StartApps -ErrorAction SilentlyContinue | Select-Object -First 300 | ForEach-Object {
+      $appid = [string]$_.AppID
+      if ($appid -match '!') {
+        Add-DiscoveredApp ([string]$_.Name) 'ms_store' '' $appid '' ''
+      } else {
+        Add-DiscoveredApp ([string]$_.Name) 'start_apps' '' $appid '' ''
+      }
+    }
+  } catch {}
+
+  # 4. Running processes with visible windows
+  foreach ($w in (Get-OpenWindowsList)) {
+    if ($w.process) {
+      Add-DiscoveredApp $w.process 'running_process' '' '' '' $w.process
+    }
+  }
+
+  return @($apps)
+}
+
+function Restore-AppFromTrayOrWindow($target, $appId, $execPath, $procName) {
+  $win = Find-TargetWindowHandle $target
+  if (-not $win -and $procName) { $win = Find-TargetWindowHandle $procName }
+  if ($win) {
+    [void][JarvisWin32]::ForceForeground([IntPtr][int64]$win.hwnd)
+    return $win
+  }
+  # Check taskbar tray / overflow icons if matching target
+  try {
+    $trayWin = Get-Window 'Shell_TrayWnd'
+    if ($trayWin) {
+      $esc = [regex]::Escape($target)
+      $trayBtn = Get-Elements $trayWin $CT::Button "(?i)$esc" 80 | Select-Object -First 1
+      if ($trayBtn) {
+        [void](Invoke-Element $trayBtn)
+        Start-Sleep -Milliseconds 500
+        $win = Find-TargetWindowHandle $target
+        if ($win) { return $win }
+      }
+    }
+  } catch {}
+  # Re-invoking AUMID or executable restores UWP / single-instance tray apps (e.g., WhatsApp)
+  if ($appId) {
+    try { Start-Process "explorer.exe" -ArgumentList "shell:AppsFolder\$appId" } catch {}
+    Start-Sleep -Milliseconds 900
+    $win = Find-TargetWindowHandle $target
+    if (-not $win -and $procName) { $win = Find-TargetWindowHandle $procName }
+    if ($win) {
+      [void][JarvisWin32]::ForceForeground([IntPtr][int64]$win.hwnd)
+      return $win
+    }
+  }
+  return $null
+}
+
+function Ensure-GenericAppReady {
+  $target = [string](Get-Param 'name')
+  $execPath = [string](Get-Param 'execPath')
+  $appId = [string](Get-Param 'appId')
+  $arguments = [string](Get-Param 'arguments')
+  $procName = [string](Get-Param 'processName')
+  $timeoutMs = [int](Get-Param 'timeoutMs' 8000)
+  if ($timeoutMs -lt 1000) { $timeoutMs = 1000 }
+
+  # 1-2. Check running window / restore from minimized or tray
+  $win = Restore-AppFromTrayOrWindow $target $appId $execPath $procName
+  if (-not $win) {
+    # 3. Launch application automatically
+    $launched = $false
+    if ($execPath -and (Test-Path $execPath)) {
+      if ($arguments) { Start-Process -FilePath $execPath -ArgumentList $arguments }
+      else { Start-Process -FilePath $execPath }
+      $launched = $true
+    } elseif ($appId) {
+      Start-Process "explorer.exe" -ArgumentList "shell:AppsFolder\$appId"
+      $launched = $true
+    } elseif ($target) {
+      # Dynamic StartApps lookup fallback
+      try {
+        $esc = [regex]::Escape($target)
+        $sa = Get-StartApps -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "(?i)$esc" } | Select-Object -First 1
+        if ($sa) {
+          Start-Process "explorer.exe" -ArgumentList "shell:AppsFolder\$($sa.AppID)"
+          $launched = $true
+        }
+      } catch {}
+      if (-not $launched) {
+        Start-Process $target -ErrorAction Stop
+        $launched = $true
+      }
+    }
+    if (-not $launched) { throw "Application '$target' could not be launched" }
+
+    # 5. Wait until window is ready
+    $deadline = (Get-Date).AddMilliseconds($timeoutMs)
+    while ((Get-Date) -lt $deadline) {
+      Start-Sleep -Milliseconds 350
+      $win = Find-TargetWindowHandle $target
+      if (-not $win -and $procName) { $win = Find-TargetWindowHandle $procName }
+      if ($win) {
+        [void][JarvisWin32]::ForceForeground([IntPtr][int64]$win.hwnd)
+        break
+      }
+    }
+  }
+  return $win
+}
+
+function Invoke-WindowAction($action, $target) {
+  $win = Find-TargetWindowHandle $target
+  if (-not $win) { throw "No open window matching '$target'" }
+  $hwnd = [IntPtr][int64]$win.hwnd
+  switch ($action) {
+    'focus'    { [void][JarvisWin32]::ForceForeground($hwnd) }
+    'restore'  { [void][JarvisWin32]::ShowWindow($hwnd, 9); [void][JarvisWin32]::ForceForeground($hwnd) }
+    'minimize' { [void][JarvisWin32]::ShowWindow($hwnd, 6) }
+    'maximize' { [void][JarvisWin32]::ShowWindow($hwnd, 3); [void][JarvisWin32]::ForceForeground($hwnd) }
+    'close'    {
+      [void][JarvisWin32]::PostMessage($hwnd, [JarvisWin32]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+      Start-Sleep -Milliseconds 250
+    }
+    'restart'  {
+      $procObj = Get-Process -Id ([int]$win.pid) -ErrorAction SilentlyContinue
+      $exePath = if ($procObj) { $procObj.Path } else { "" }
+      Stop-Process -Id ([int]$win.pid) -Force -ErrorAction SilentlyContinue
+      Start-Sleep -Milliseconds 400
+      if ($exePath -and (Test-Path $exePath)) {
+        Start-Process -FilePath $exePath
+        Start-Sleep -Milliseconds 700
+      } else {
+        throw "Stopped $($win.process) but could not determine executable path to restart"
+      }
+    }
+  }
+  return $win
+}
+
+function Get-UIElementsSummary($target, [int]$max = 120) {
+  $winInfo = Find-TargetWindowHandle $target
+  if (-not $winInfo) { throw "No open window matching '$target'" }
+  $aeWin = Get-AutomationWindowForHandle $winInfo
+  if (-not $aeWin) { throw "UI Automation unavailable for window '$($winInfo.title)'" }
+  $items = New-Object System.Collections.ArrayList
+  $all = $aeWin.FindAll($TS::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+  foreach ($el in $all) {
+    if ($items.Count -ge $max) { break }
+    try {
+      $ct = $el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+      if ($ct -notin @('Button','Edit','MenuItem','ListItem','TabItem','ComboBox','CheckBox','RadioButton','Hyperlink','Document','Text')) { continue }
+      $name = ($el.Current.Name -replace '\s+', ' ').Trim()
+      $autoId = [string]$el.Current.AutomationId
+      if (-not $name -and -not $autoId -and $ct -ne 'Edit') { continue }
+      $rect = $el.Current.BoundingRectangle
+      if ($rect.IsEmpty -or $rect.Width -le 0 -or $rect.Height -le 0) { continue }
+      [void]$items.Add(@{
+        name         = $name
+        automationId = $autoId
+        controlType  = $ct
+        x            = [int]$rect.X
+        y            = [int]$rect.Y
+        width        = [int]$rect.Width
+        height       = [int]$rect.Height
+      })
+    } catch {}
+  }
+  return @{ window = $winInfo; elements = @($items) }
+}
+
+function Invoke-WindowOCR($target) {
+  Add-Type -AssemblyName System.Runtime.WindowsRuntime -ErrorAction Stop
+  $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+  function Await-WinRT($winRtTask, $resultType) {
+    $netTask = $asTaskGeneric.MakeGenericMethod($resultType).Invoke($null, @($winRtTask))
+    $netTask.Wait(-1) | Out-Null
+    $netTask.Result
+  }
+  [void][Windows.Storage.Streams.InMemoryRandomAccessStream, Windows.Storage.Streams, ContentType=WindowsRuntime]
+  [void][Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
+  [void][Windows.Graphics.Imaging.SoftwareBitmap, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
+  [void][Windows.Media.Ocr.OcrEngine, Windows.Media.Ocr, ContentType=WindowsRuntime]
+
+  $winInfo = Find-TargetWindowHandle $target
+  if ($winInfo -and $winInfo.rect.width -gt 20 -and $winInfo.rect.height -gt 20) {
+    $x = [int]$winInfo.rect.x; $y = [int]$winInfo.rect.y
+    $w = [int]$winInfo.rect.width; $h = [int]$winInfo.rect.height
+  } else {
+    $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $x = $b.X; $y = $b.Y; $w = $b.Width; $h = $b.Height
+  }
+  $bmp = New-Object System.Drawing.Bitmap($w, $h)
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $g.CopyFromScreen($x, $y, 0, 0, (New-Object System.Drawing.Size($w, $h)))
+  $ms = New-Object System.IO.MemoryStream
+  $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+  $bytes = $ms.ToArray()
+  $g.Dispose(); $bmp.Dispose(); $ms.Dispose()
+
+  $ras = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
+  $writer = New-Object Windows.Storage.Streams.DataWriter($ras)
+  $writer.WriteBytes($bytes)
+  [void]($writer.StoreAsync().AsTask().Wait())
+  [void]($writer.FlushAsync().AsTask().Wait())
+  $ras.Seek(0)
+  $decoder = Await-WinRT ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($ras)) ([Windows.Graphics.Imaging.BitmapDecoder])
+  $sbmp = Await-WinRT ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+  $ocr = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+  if (-not $ocr) { throw "Windows OCR engine is unavailable for user profile languages" }
+  $ocrRes = Await-WinRT ($ocr.RecognizeAsync($sbmp)) ([Windows.Media.Ocr.OcrResult])
+  $ras.Dispose()
+
+  $lines = New-Object System.Collections.ArrayList
+  foreach ($line in $ocrRes.Lines) {
+    $minX = [int]::MaxValue; $minY = [int]::MaxValue; $maxX = 0; $maxY = 0
+    foreach ($word in $line.Words) {
+      $r = $word.BoundingRect
+      if ($r.X -lt $minX) { $minX = [int]$r.X }
+      if ($r.Y -lt $minY) { $minY = [int]$r.Y }
+      if (($r.X + $r.Width) -gt $maxX) { $maxX = [int]($r.X + $r.Width) }
+      if (($r.Y + $r.Height) -gt $maxY) { $maxY = [int]($r.Y + $r.Height) }
+    }
+    if ($minX -eq [int]::MaxValue) { $minX = 0; $minY = 0 }
+    [void]$lines.Add(@{
+      text   = $line.Text
+      x      = $x + $minX
+      y      = $y + $minY
+      width  = [Math]::Max(1, $maxX - $minX)
+      height = [Math]::Max(1, $maxY - $minY)
+    })
+  }
+  return @{ text = $ocrRes.Text; lines = @($lines) }
+}
+
+function Invoke-GenericClick {
+  $targetWin = [string](Get-Param 'window')
+  $name = [string](Get-Param 'name')
+  $autoId = [string](Get-Param 'automationId')
+  $index = [int](Get-Param 'index' 0)
+  $useOcr = [bool](Get-Param 'useOcr' $true)
+  $rightClick = [bool](Get-Param 'rightClick' $false)
+  $doubleClick = [bool](Get-Param 'doubleClick' $false)
+
+  $winInfo = Find-TargetWindowHandle $targetWin
+  if (-not $winInfo) { throw "No active or matching window found" }
+  [void][JarvisWin32]::ForceForeground([IntPtr][int64]$winInfo.hwnd)
+  Start-Sleep -Milliseconds 100
+
+  $aeWin = Get-AutomationWindowForHandle $winInfo
+  if ($aeWin -and ($name -or $autoId -or $index -gt 0)) {
+    $matches = New-Object System.Collections.ArrayList
+    $all = $aeWin.FindAll($TS::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    $esc = if ($name) { [regex]::Escape($name) } else { "" }
+    foreach ($el in $all) {
+      if ($matches.Count -ge 60) { break }
+      try {
+        $ct = $el.Current.ControlType
+        if ($autoId -and $el.Current.AutomationId -eq $autoId) { [void]$matches.Add($el); continue }
+        if ($esc -and $el.Current.Name -match "(?i)$esc") {
+          if ($ct -in @($CT::Button, $CT::MenuItem, $CT::ListItem, $CT::TabItem, $CT::Hyperlink, $CT::CheckBox, $CT::RadioButton, $CT::ComboBox, $CT::Edit)) {
+            [void]$matches.Add($el)
+          }
+        } elseif (-not $name -and -not $autoId -and $index -gt 0) {
+          if ($ct -in @($CT::Button, $CT::ListItem, $CT::MenuItem, $CT::TabItem)) { [void]$matches.Add($el) }
+        }
+      } catch {}
+    }
+    $chosen = $null
+    if ($matches.Count -gt 0) {
+      if ($index -gt 0 -and $index -le $matches.Count) { $chosen = $matches[$index - 1] }
+      else { $chosen = $matches[0] }
+    }
+    if ($chosen) {
+      $rect = Get-Rect $chosen
+      if ($rect -and $rect.Width -gt 0 -and $rect.Height -gt 0) {
+        [JarvisWin32]::MouseClick([int]($rect.X + $rect.Width / 2), [int]($rect.Y + $rect.Height / 2), $rightClick, $doubleClick)
+        return @{ method = 'uia_mouse'; clicked = [string]$chosen.Current.Name }
+      }
+      if (-not $rightClick -and (Invoke-Element $chosen)) {
+        return @{ method = 'uia_invoke'; clicked = [string]$chosen.Current.Name }
+      }
+    }
+  }
+
+  # Windows OCR fallback when UI Automation tree doesn't expose element
+  if ($useOcr -and $name) {
+    $ocrRes = Invoke-WindowOCR $targetWin
+    $esc = [regex]::Escape($name)
+    foreach ($line in $ocrRes.lines) {
+      if ($line.text -match "(?i)$esc") {
+        [JarvisWin32]::MouseClick([int]($line.x + $line.width / 2), [int]($line.y + $line.height / 2), $rightClick, $doubleClick)
+        return @{ method = 'ocr'; clicked = $line.text }
+      }
+    }
+  }
+  throw "Could not locate clickable element '$name'"
+}
+
+function Invoke-GenericType {
+  $targetWin = [string](Get-Param 'window')
+  $elementName = [string](Get-Param 'element')
+  $text = [string](Get-Param 'text')
+  $submit = [bool](Get-Param 'submit' $false)
+  if ([string]::IsNullOrEmpty($text)) { throw "text is required" }
+
+  if ($targetWin) {
+    $winInfo = Find-TargetWindowHandle $targetWin
+    if (-not $winInfo) { throw "No open window matching '$targetWin'" }
+    [void][JarvisWin32]::ForceForeground([IntPtr][int64]$winInfo.hwnd)
+    Start-Sleep -Milliseconds 120
+    if ($elementName) {
+      $aeWin = Get-AutomationWindowForHandle $winInfo
+      $esc = [regex]::Escape($elementName)
+      foreach ($el in (Get-Elements $aeWin $CT::Edit "(?i)$esc" 200)) {
+        try { $el.SetFocus(); break } catch {}
+      }
+      Start-Sleep -Milliseconds 100
+    }
+  }
+  [JarvisWin32]::SendUnicodeText($text)
+  if ($submit) {
+    Start-Sleep -Milliseconds 60
+    [JarvisWin32]::SendKeyCombo(@(0x0D))
+  }
+  return @{ typed = $text.Length }
+}
+
+function Invoke-GenericScroll {
+  $targetWin = [string](Get-Param 'window')
+  $direction = ([string](Get-Param 'direction' 'down')).ToLowerInvariant()
+  $amount = [int](Get-Param 'amount' 5)
+  if ($amount -lt 1) { $amount = 5 }
+  if ($targetWin) {
+    $winInfo = Find-TargetWindowHandle $targetWin
+    if ($winInfo) { [void][JarvisWin32]::ForceForeground([IntPtr][int64]$winInfo.hwnd); Start-Sleep -Milliseconds 80 }
+  }
+  $delta = if ($direction -eq 'up') { 120 * $amount } else { -120 * $amount }
+  [JarvisWin32]::MouseWheel($delta)
+  return @{ scrolled = $direction; amount = $amount }
+}
+
 # ---------- dispatch ----------
 
 try {
@@ -625,7 +1371,7 @@ try {
         if (-not $win) { $script:Response.note = "its window is hidden (possibly in the system tray)." }
       }
       'status' {
-        $win = Get-WhatsAppWindow
+        $win = Get-WhatsAppWindow $false
         $proc = Get-Process WhatsApp.Root -ErrorAction SilentlyContinue
         $script:Response.running = [bool]($win -or $proc)
         $script:Response.visible = [bool]$win
@@ -728,6 +1474,102 @@ try {
         $script:Response.notifications = @(Get-OutlookNotifications)
       }
       default { throw "unsupported Outlook action: $Action" }
+    }
+  } elseif ($app -eq 'system') {
+    switch ($Action) {
+      'discover_apps' {
+        $script:Response.apps = @(Get-InstalledDesktopApps)
+      }
+      'list_windows' {
+        $script:Response.windows = @(Get-OpenWindowsList)
+      }
+      'active_window' {
+        $script:Response.window = Find-TargetWindowHandle 'foreground'
+      }
+      'clipboard_get' {
+        Add-Type -AssemblyName System.Windows.Forms
+        $script:Response.text = [System.Windows.Forms.Clipboard]::GetText()
+      }
+      'clipboard_set' {
+        $text = [string](Get-Param 'text')
+        Add-Type -AssemblyName System.Windows.Forms
+        [System.Windows.Forms.Clipboard]::SetText($text)
+        $script:Response.copied = $true
+      }
+      default { throw "unsupported system action: $Action" }
+    }
+  } elseif ($app -eq 'generic') {
+    switch ($Action) {
+      'ensure_app' {
+        $win = Ensure-GenericAppReady
+        $script:Response.running = $true
+        $script:Response.visible = [bool]$win
+        if ($win) {
+          $script:Response.window = $win.title
+          $script:Response.hwnd = $win.hwnd
+          $script:Response.pid = $win.pid
+          $script:Response.process = $win.process
+        }
+      }
+      'focus' { $script:Response.window = Invoke-WindowAction 'focus' ([string](Get-Param 'window')) }
+      'restore' { $script:Response.window = Invoke-WindowAction 'restore' ([string](Get-Param 'window')) }
+      'minimize' { $script:Response.window = Invoke-WindowAction 'minimize' ([string](Get-Param 'window')) }
+      'maximize' { $script:Response.window = Invoke-WindowAction 'maximize' ([string](Get-Param 'window')) }
+      'close' { $script:Response.window = Invoke-WindowAction 'close' ([string](Get-Param 'window')) }
+      'restart' { $script:Response.window = Invoke-WindowAction 'restart' ([string](Get-Param 'window')) }
+      'inspect_ui' {
+        $max = [int](Get-Param 'max' 100)
+        $res = Get-UIElementsSummary ([string](Get-Param 'window')) $max
+        $script:Response.window = $res.window
+        $script:Response.elements = $res.elements
+      }
+      'click' {
+        $res = Invoke-GenericClick
+        $script:Response.method = $res.method
+        $script:Response.clicked = $res.clicked
+      }
+      'select' {
+        $res = Invoke-GenericClick
+        $script:Response.method = $res.method
+        $script:Response.selected = $res.clicked
+      }
+      'type' {
+        $res = Invoke-GenericType
+        $script:Response.typed = $res.typed
+      }
+      'press_keys' {
+        $winTarget = [string](Get-Param 'window')
+        if ($winTarget) {
+          $winInfo = Find-TargetWindowHandle $winTarget
+          if ($winInfo) { [void][JarvisWin32]::ForceForeground([IntPtr][int64]$winInfo.hwnd); Start-Sleep -Milliseconds 80 }
+        }
+        $keysParam = Get-Param 'keys'
+        $vkList = New-Object System.Collections.ArrayList
+        if ($keysParam -is [string]) {
+          foreach ($part in ($keysParam -split '\+')) {
+            $vk = Resolve-VirtualKey $part
+            if ($vk -gt 0) { [void]$vkList.Add([uint16]$vk) }
+          }
+        } else {
+          foreach ($k in $keysParam) {
+            $vk = Resolve-VirtualKey ([string]$k)
+            if ($vk -gt 0) { [void]$vkList.Add([uint16]$vk) }
+          }
+        }
+        if ($vkList.Count -eq 0) { throw "No valid virtual keys supplied" }
+        [JarvisWin32]::SendKeyCombo($vkList.ToArray([uint16]))
+        $script:Response.pressed = $true
+      }
+      'scroll' {
+        $res = Invoke-GenericScroll
+        $script:Response.scrolled = $res.scrolled
+      }
+      'ocr' {
+        $ocr = Invoke-WindowOCR ([string](Get-Param 'window'))
+        $script:Response.text = $ocr.text
+        $script:Response.lines = $ocr.lines
+      }
+      default { throw "unsupported generic action: $Action" }
     }
   } else {
     throw "unsupported app: $App"

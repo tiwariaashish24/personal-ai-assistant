@@ -71,6 +71,29 @@
     return true;
   }
 
+  function isCompleteCommandTranscript(value) {
+    const text = normalizeSpeechText(value);
+    if (!text) {
+      return false;
+    }
+    const incompleteExact = new Set([
+      "open", "close", "launch", "start", "minimize", "maximize", "restore", "restart",
+      "focus", "switch", "switch to", "navigate", "navigate to", "go to", "play",
+      "search", "search for", "send", "send message", "send message to",
+      "send whatsapp to", "type", "click", "press", "move", "move this file",
+      "move this file to", "rename", "rename it", "rename it to", "set volume",
+      "set volume to", "set brightness", "set brightness to", "kholo",
+    ]);
+    if (incompleteExact.has(text)) {
+      return false;
+    }
+    const words = text.split(" ");
+    if (words.length <= 5 && /^(?:to|in|on|for|with|saying|and|then|named)$/u.test(words[words.length - 1])) {
+      return false;
+    }
+    return true;
+  }
+
   function isDuplicateTranscript(value, previousValue, elapsedMs, windowMs = 2500) {
     const current = normalizeSpeechText(value);
     return Boolean(current && current === normalizeSpeechText(previousValue) &&
@@ -602,7 +625,10 @@
   class VoiceActivitySegmenter {
     constructor(options = {}) {
       this.sampleRate = options.sampleRate || TARGET_SAMPLE_RATE;
-      this.threshold = options.threshold ?? 0.012;
+      this.baseThreshold = options.threshold ?? 0.012;
+      this.threshold = this.baseThreshold;
+      this.adaptive = options.adaptive !== false;
+      this.noiseFloor = 0;
       this.silenceSamples = Math.floor(this.sampleRate * (options.silenceMs || 600) / 1000);
       this.minimumSamples = Math.floor(this.sampleRate * (options.minimumMs || 180) / 1000);
       this.maximumSamples = Math.floor(this.sampleRate * (options.maximumMs || 12000) / 1000);
@@ -622,6 +648,19 @@
       this.lastFrameVoiced = false;
     }
 
+    peekAudio() {
+      if (!this.active || this.frameLength === 0) {
+        return null;
+      }
+      const snapshot = new Float32Array(this.frameLength);
+      let offset = 0;
+      for (const frame of this.frames) {
+        snapshot.set(frame, offset);
+        offset += frame.length;
+      }
+      return snapshot;
+    }
+
     push(samples) {
       if (!(samples instanceof Float32Array)) {
         throw new TypeError("voice activity input must be Float32Array");
@@ -633,7 +672,12 @@
       for (const sample of samples) {
         sum += sample * sample;
       }
-      const voiced = Math.sqrt(sum / samples.length) >= this.threshold;
+      const rms = Math.sqrt(sum / samples.length);
+      if (this.adaptive && !this.active && rms < this.baseThreshold * 2.5) {
+        this.noiseFloor = this.noiseFloor === 0 ? rms : (this.noiseFloor * 0.92 + rms * 0.08);
+        this.threshold = Math.max(this.baseThreshold, Math.min(0.055, this.noiseFloor * 2.4));
+      }
+      const voiced = rms >= this.threshold;
       this.lastFrameVoiced = voiced;
 
       if (!this.active) {
@@ -753,6 +797,7 @@
     completionSuggestion,
     encodeWav,
     extractWakeCommand,
+    isCompleteCommandTranscript,
     isDuplicateTranscript,
     isSpeechLikeAudio,
     isValidTranscript,

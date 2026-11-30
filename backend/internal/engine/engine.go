@@ -81,9 +81,49 @@ type Engine struct {
 	pendingMu      sync.Mutex
 	pending        map[string]pendingAction
 	desktop        *desktop.Client
+	discovery      *desktop.DiscoveryIndex
+	scheduler      *CommandScheduler
+	desktopCtx     *DesktopContext
 	desktopStateMu sync.Mutex
 	desktopState   *desktopState
 	desktopDone    chan struct{}
+}
+
+func (e *Engine) SetTaskEventHandler(handler func(ScheduledTask)) {
+	if e.scheduler != nil {
+		e.scheduler.SetEventHandler(handler)
+	}
+}
+
+func (e *Engine) CancelAll() int {
+	count := 0
+	if e.scheduler != nil {
+		count += e.scheduler.CancelAll()
+	}
+	if e.tasks != nil {
+		for _, task := range e.tasks.List() {
+			if task.Status == TaskQueued || task.Status == TaskRunning {
+				if err := e.tasks.Cancel(task.ID); err == nil {
+					count++
+				}
+			}
+		}
+	}
+	return count
+}
+
+func (e *Engine) recordAudit(action, target, decision, status, detail string, latencyMs int64) {
+	if e.permissions == nil {
+		return
+	}
+	_ = e.permissions.RecordAudit(permissions.AuditEntry{
+		Action:    action,
+		Target:    target,
+		Decision:  decision,
+		Status:    status,
+		Detail:    detail,
+		LatencyMs: latencyMs,
+	})
 }
 
 func (e *Engine) ClearConversation() {
@@ -140,6 +180,7 @@ func New(workspace string) (*Engine, error) {
 		_ = permissionStore.Close()
 		return nil, fmt.Errorf("initialize reminders: %w", err)
 	}
+	desktopClient := desktop.NewClient()
 	assistant := &Engine{
 		root:         root,
 		launch:       startApplication,
@@ -149,15 +190,92 @@ func New(workspace string) (*Engine, error) {
 		integrations: integrationManager,
 		tasks:        NewTaskManager(),
 		reminders:    reminderStore,
-		desktop:      desktop.NewClient(),
+		desktop:      desktopClient,
+		discovery:    desktop.NewDiscoveryIndex(desktopClient, permissionStore),
+		scheduler:    NewCommandScheduler(nil),
+		desktopCtx:   &DesktopContext{},
 		desktopDone:  make(chan struct{}),
 	}
 	assistant.restoreReminders()
 	if os.Getenv("JARVIS_DISABLE_DESKTOP_WATCHER") == "" {
 		assistant.startDesktopWatcher(assistant.desktopDone)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			_, _ = assistant.discovery.Refresh(ctx)
+		}()
 	}
 	go assistant.warmUpAI()
 	return assistant, nil
+}
+
+// ExecuteScheduled submits a command through the concurrent CommandScheduler
+// (honoring cancellation, duplicate suppression, priority, and UI locking),
+// awaits completion, and records audit + latency telemetry.
+func (e *Engine) ExecuteScheduled(input string, confirmed, skipDedup bool, onDelta func(string) error) (Result, error) {
+	if e.scheduler == nil {
+		return e.executeWithStream(input, confirmed, onDelta)
+	}
+	if IsIncompleteTranscript(input) {
+		return Result{}, errors.New("incomplete speech transcript ignored")
+	}
+	priority, requiresUI, resourceKey := classifyScheduledCommand(input)
+	if priority == PriorityCritical {
+		n := e.CancelAll()
+		e.recordAudit("emergency_stop", input, permissions.Allow, "completed", fmt.Sprintf("cancelled %d tasks", n), 0)
+		if n == 0 {
+			return Result{Output: "Stopped.", Data: map[string]any{"route": "fast", "cancelled": 0}}, nil
+		}
+		return Result{Output: fmt.Sprintf("Stopped %d active task(s).", n), Data: map[string]any{"route": "fast", "cancelled": n}}, nil
+	}
+
+	_, done, entry, err := e.scheduler.Submit(SubmitOptions{
+		Command:     input,
+		Priority:    priority,
+		RequiresUI:  requiresUI,
+		ResourceKey: resourceKey,
+		SkipDedup:   skipDedup || confirmed,
+		Confirmed:   confirmed,
+	}, func(ctx context.Context, task *ScheduledTask) (Result, error) {
+		routeStart := time.Now()
+		if err := ctx.Err(); err != nil {
+			return Result{}, err
+		}
+		res, execErr := e.executeWithStreamContext(ctx, input, confirmed, onDelta, task)
+		task.TotalMs = time.Since(routeStart).Milliseconds()
+		return res, execErr
+	})
+	if err != nil {
+		return Result{}, err
+	}
+	<-done
+	status := "completed"
+	if entry.err != nil {
+		status = "failed"
+	}
+	e.recordAudit("command", input, permissions.Allow, status, entry.task.Route, entry.task.TotalMs)
+	return entry.result, entry.err
+}
+
+func classifyScheduledCommand(input string) (priority TaskPriority, requiresUI bool, resourceKey string) {
+	lower := strings.ToLower(strings.TrimSpace(strings.TrimRight(input, ".!?")))
+	switch lower {
+	case "stop", "stop all", "stop everything", "cancel", "cancel all", "abort", "emergency stop", "ruko", "roko", "band karo", "रुक जाओ", "रुको":
+		return PriorityCritical, false, ""
+	}
+	for _, uiPfx := range []string{"type ", "click ", "double click ", "right click ", "press ", "scroll ", "select ", "copy", "paste", "cut", "undo"} {
+		if strings.HasPrefix(lower, uiPfx) || lower == strings.TrimSpace(uiPfx) {
+			return PriorityHigh, true, "ui"
+		}
+	}
+	if strings.Contains(lower, "whatsapp") || strings.Contains(lower, "outlook") {
+		return PriorityNormal, true, "desktop_msg"
+	}
+	if strings.HasPrefix(lower, "volume") || strings.HasPrefix(lower, "mute") || strings.HasPrefix(lower, "unmute") ||
+		strings.HasPrefix(lower, "pause") || strings.HasPrefix(lower, "next ") || strings.HasPrefix(lower, "previous ") {
+		return PriorityHigh, false, ""
+	}
+	return PriorityNormal, false, ""
 }
 
 func (e *Engine) Execute(input string) (Result, error) {
@@ -186,6 +304,9 @@ func (e *Engine) Close() error {
 		close(e.desktopDone)
 	}
 	var closeErrors []error
+	if e.scheduler != nil {
+		e.scheduler.Close()
+	}
 	if e.tasks != nil {
 		e.tasks.Close()
 	}
@@ -212,6 +333,14 @@ func (e *Engine) execute(input string, confirmed bool) (Result, error) {
 }
 
 func (e *Engine) executeWithStream(input string, confirmed bool, onDelta func(string) error) (Result, error) {
+	return e.executeWithStreamContext(context.Background(), input, confirmed, onDelta, nil)
+}
+
+func (e *Engine) executeWithStreamContext(ctx context.Context, input string, confirmed bool, onDelta func(string) error, task *ScheduledTask) (Result, error) {
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+	routeStart := time.Now()
 	originalInput := input
 	input = normalizeHindiCommand(input)
 	fields, err := parseFields(input)
@@ -221,40 +350,78 @@ func (e *Engine) executeWithStream(input string, confirmed bool, onDelta func(st
 	if len(fields) == 0 {
 		return Result{}, nil
 	}
+	setTaskRoute := func(route string) {
+		if task != nil {
+			task.Route = route
+			task.RouteMs = time.Since(routeStart).Milliseconds()
+		}
+	}
 
 	switch strings.ToLower(fields[0]) {
 	case "help":
 		if len(fields) != 1 {
 			return Result{}, errors.New("usage: help")
 		}
+		setTaskRoute("cli")
 		return Result{Output: helpText}, nil
 	case "exit", "quit":
 		if len(fields) != 1 {
 			return Result{}, errors.New("usage: exit")
 		}
+		setTaskRoute("cli")
 		return Result{Output: "Goodbye.", Exit: true}, nil
 	case "open":
-		if len(fields) != 2 {
-			return e.respondToAIStream(originalInput, onDelta)
-		}
-		app := strings.ToLower(fields[1])
-		if !isSupportedApp(app) {
-			if url, ok := webAppURL(app); ok {
-				return e.browse(url)
+		if len(fields) == 2 {
+			target := strings.ToLower(fields[1])
+			allowed, err := e.permissionAllowed("open_app", "*")
+			if err != nil {
+				return Result{}, err
 			}
-			return Result{}, errors.New("app must be a supported browser, vscode, notepad, or calculator")
+			if !allowed {
+				return Result{}, errors.New("opening applications is not permitted")
+			}
+			if isSupportedApp(target) {
+				if err := e.launch(target); err != nil {
+					return Result{}, fmt.Errorf("open %s: %w", target, err)
+				}
+				e.desktopCtx.RecordApp(target, target)
+				setTaskRoute("fast")
+				return Result{Output: "Opening " + target + "."}, nil
+			}
+			if siteURL, ok := webAppURL(target); ok {
+				setTaskRoute("fast")
+				res, err := e.browse(siteURL)
+				if err == nil {
+					e.desktopCtx.RecordApp(target, siteURL)
+				}
+				return res, err
+			}
+			// Dynamic discovery for installed apps when present (skip automatic PowerShell scan in test mode)
+			if e.discovery != nil {
+				if entry, ok := e.discovery.FindCachedApp(fields[1]); ok {
+					if out, lErr := e.launchWithDiscovery(ctx, entry.Name); lErr == nil {
+						setTaskRoute("discovery")
+						return Result{Output: out}, nil
+					}
+				} else if os.Getenv("JARVIS_DISABLE_DESKTOP_WATCHER") == "" {
+					if out, lErr := e.launchWithDiscovery(ctx, fields[1]); lErr == nil {
+						setTaskRoute("discovery")
+						return Result{Output: out}, nil
+					}
+				}
+			}
+			if fastRes, handled, fErr := e.tryFastLocalCommandCtx(ctx, originalInput); handled {
+				setTaskRoute("fast")
+				return fastRes, fErr
+			}
+			return Result{}, fmt.Errorf("application %q is not installed or supported", fields[1])
 		}
-		allowed, err := e.permissionAllowed("open_app", "*")
-		if err != nil {
-			return Result{}, err
+		if fastRes, handled, fErr := e.tryFastLocalCommandCtx(ctx, originalInput); handled {
+			setTaskRoute("fast")
+			return fastRes, fErr
 		}
-		if !allowed {
-			return Result{}, errors.New("opening applications is not permitted")
-		}
-		if err := e.launch(app); err != nil {
-			return Result{}, fmt.Errorf("open %s: %w", app, err)
-		}
-		return Result{Output: "Opening " + app + "."}, nil
+		setTaskRoute("ai")
+		return e.respondToAIStream(originalInput, onDelta)
 	case "browse":
 		if len(fields) == 2 {
 			return e.browse(fields[1])
@@ -323,9 +490,33 @@ func (e *Engine) executeWithStream(input string, confirmed bool, onDelta func(st
 			return Result{}, errors.New("usage: tasks")
 		}
 		return e.listTasks()
+	case "audit":
+		limit := 25
+		if len(fields) == 2 {
+			if parsed, convErr := strconv.Atoi(fields[1]); convErr == nil {
+				limit = parsed
+			}
+		}
+		entries, err := e.permissions.ListAudit(limit)
+		if err != nil {
+			return Result{}, err
+		}
+		if len(entries) == 0 {
+			return Result{Output: "No execution audit entries recorded yet."}, nil
+		}
+		var b strings.Builder
+		b.WriteString("Execution audit log:\n")
+		for _, item := range entries {
+			fmt.Fprintf(&b, "  #%d [%s] %-16s %-24s (%s, %dms)\n", item.ID, item.Status, item.Action, item.Target, item.Detail, item.LatencyMs)
+		}
+		return Result{Output: strings.TrimRight(b.String(), "\n"), Data: entries}, nil
 	case "cancel":
+		if len(fields) == 1 || (len(fields) == 2 && strings.EqualFold(fields[1], "all")) {
+			n := e.CancelAll()
+			return Result{Output: fmt.Sprintf("Cancelled %d active task(s).", n)}, nil
+		}
 		if len(fields) != 3 || !strings.EqualFold(fields[1], "task") {
-			return Result{}, errors.New("usage: cancel task <id>")
+			return Result{}, errors.New("usage: cancel task <id> | cancel all")
 		}
 		return e.cancelTask(fields[2])
 	case "remind":
@@ -386,13 +577,23 @@ func (e *Engine) executeWithStream(input string, confirmed bool, onDelta func(st
 		if strings.EqualFold(fields[0], "run") {
 			return Result{}, fmt.Errorf("%w: %s (type help for commands)", ErrUnknownCommand, fields[0])
 		}
-		if fastRes, handled, err := e.tryFastLocalCommand(originalInput); handled {
+		execStart := time.Now()
+		if fastRes, handled, err := e.tryFastLocalCommandCtx(ctx, originalInput); handled {
+			setTaskRoute("fast")
+			if task != nil {
+				task.ExecMs = time.Since(execStart).Milliseconds()
+			}
 			return fastRes, err
 		}
 		if e.ai == nil {
 			return Result{}, fmt.Errorf("%w: %s (type help for commands)", ErrUnknownCommand, fields[0])
 		}
-		return e.respondToAIStream(originalInput, onDelta)
+		setTaskRoute("ai")
+		res, err := e.respondToAIStream(originalInput, onDelta)
+		if task != nil {
+			task.ExecMs = time.Since(execStart).Milliseconds()
+		}
+		return res, err
 	}
 }
 
@@ -694,16 +895,35 @@ func (e *Engine) managePermission(fields []string) (Result, error) {
 	if len(fields) == 2 && strings.EqualFold(fields[1], "grant-all") {
 		for _, action := range []string{
 			"open_app", "device_control", "system_access", "manage_apps",
+			"window_control", "ui_automation", "clipboard",
 			"file_operations", "terminal_command", "admin_elevation", "system_monitor",
 		} {
 			if err := e.permissions.Set(action, "*", permissions.Allow); err != nil {
 				return Result{}, err
 			}
 		}
-		return Result{Output: "Granted persistent desktop, application, file, terminal, device, and admin permissions."}, nil
+		return Result{Output: "Granted persistent desktop, application, file, UI, clipboard, terminal, device, and admin permissions."}, nil
 	}
 	if len(fields) == 2 && strings.EqualFold(fields[1], "status") {
 		return e.listPermissions()
+	}
+	if len(fields) >= 2 && strings.EqualFold(fields[1], "revoke") {
+		if len(fields) == 3 && strings.EqualFold(fields[2], "all") {
+			if err := e.permissions.RevokeAllDesktop(); err != nil {
+				return Result{}, err
+			}
+			return Result{Output: "Revoked desktop automation permissions."}, nil
+		}
+		if len(fields) >= 3 {
+			resource := "*"
+			if len(fields) >= 4 {
+				resource = fields[3]
+			}
+			if err := e.permissions.Revoke(strings.ToLower(fields[2]), resource); err != nil {
+				return Result{}, err
+			}
+			return Result{Output: fmt.Sprintf("Revoked permission %s (%s).", fields[2], resource)}, nil
+		}
 	}
 	if len(fields) == 5 && strings.EqualFold(fields[1], "set") {
 		action := strings.ToLower(fields[2])
@@ -786,13 +1006,6 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 			return "", errors.New("app is required")
 		}
 		app := strings.ToLower(strings.TrimSpace(*args.App))
-		if !isSupportedApp(app) {
-			if url, ok := webAppURL(app); ok {
-				result, err := e.browseInBrowser("", url)
-				return result.Output, err
-			}
-			return fmt.Sprintf("Cannot open %q directly. Supported desktop apps are chrome, edge, brave, firefox, opera, vivaldi, vscode, notepad, and calculator. For websites, use open_website with an https:// URL.", app), nil
-		}
 		var launchArgs []string
 		if args.Directory != nil {
 			if app != "vscode" {
@@ -804,10 +1017,14 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 			}
 			launchArgs = append(launchArgs, directory)
 		}
-		if err := e.launch(app, launchArgs...); err != nil {
-			return "", fmt.Errorf("open %s: %w", app, err)
+		if isSupportedApp(app) {
+			if err := e.launch(app, launchArgs...); err != nil {
+				return "", fmt.Errorf("open %s: %w", app, err)
+			}
+			e.desktopCtx.RecordApp(app, app)
+			return "Opening " + app + ".", nil
 		}
-		return "Opening " + app + ".", nil
+		return e.launchWithDiscovery(context.Background(), *args.App, launchArgs...)
 	case "open_website":
 		var args struct {
 			URL     *string `json:"url"`
@@ -893,7 +1110,12 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 		if args.AppName != nil {
 			appName = *args.AppName
 		}
+		if strings.EqualFold(*args.Action, "launch") && appName != "" {
+			return e.launchWithDiscovery(context.Background(), appName)
+		}
 		return manageApplication(*args.Action, appName)
+	case "ui_automate":
+		return e.runUIAutomateTool(arguments)
 	case "manage_files_advanced":
 		var args struct {
 			Action      *string `json:"action"`
@@ -1403,6 +1625,9 @@ func (e *Engine) createBytes(name string, content []byte) (Result, error) {
 			)
 		}
 		return Result{}, fmt.Errorf("close file: %w", closeErr)
+	}
+	if e.desktopCtx != nil {
+		e.desktopCtx.RecordFile(path)
 	}
 	return Result{Output: "Created " + name + "."}, nil
 }

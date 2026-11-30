@@ -302,8 +302,8 @@ func TestCommandsAndAppAllowlist(t *testing.T) {
 	if launched != "edge" {
 		t.Fatalf("launched %q, want edge", launched)
 	}
-	if _, err := assistant.Execute("open powershell"); err == nil {
-		t.Fatal("expected unsupported app to be rejected")
+	if _, err := assistant.Execute("open nonexistent_unknown_app_xyz"); err == nil {
+		t.Fatal("expected unknown uninstalled app to be rejected")
 	}
 	if _, err := assistant.Execute("run whoami"); !errors.Is(err, ErrUnknownCommand) {
 		t.Fatalf("expected unknown command error, got %v", err)

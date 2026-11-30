@@ -28,6 +28,8 @@ type App string
 const (
 	WhatsApp App = "whatsapp"
 	Outlook  App = "outlook"
+	Generic  App = "generic"
+	System   App = "system"
 )
 
 type Status struct {
@@ -82,7 +84,7 @@ func (c *Client) call(ctx context.Context, app App, action string, params map[st
 	if runtime.GOOS != "windows" {
 		return nil, errors.New("desktop automation is only available on Windows")
 	}
-	if app != WhatsApp && app != Outlook {
+	if app != WhatsApp && app != Outlook && app != Generic && app != System {
 		return nil, fmt.Errorf("unsupported desktop app %q", app)
 	}
 	if strings.TrimSpace(action) == "" {
@@ -248,7 +250,7 @@ func (r *powershellRunner) scriptPath() (string, error) {
 			return
 		}
 		path := filepath.Join(dir, "uia.ps1")
-		if info, err := os.Stat(path); err == nil && info.Size() == int64(len(uiaScript)) {
+		if existing, err := os.ReadFile(path); err == nil && string(existing) == uiaScript {
 			r.path = path
 			return
 		}
