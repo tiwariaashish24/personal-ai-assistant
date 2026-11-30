@@ -302,4 +302,28 @@ func TestNaturalVoiceCleanupAndWhatsAppHinglish(t *testing.T) {
 	if len(launched) == 0 {
 		t.Fatal("expected notepad launch")
 	}
+
+	// Compound WhatsApp search + follow-up "send a message" must not fail on step 2
+	compoundOut, err := assistant.Execute("search Rahul on whatsapp and send a message")
+	if err != nil {
+		t.Fatalf("Execute(\"search Rahul on whatsapp and send a message\"): %v", err)
+	}
+	if !strings.Contains(compoundOut.Output, "Opened WhatsApp chat for Rahul") || !strings.Contains(compoundOut.Output, "What message") {
+		t.Fatalf("unexpected compound output: %q", compoundOut.Output)
+	}
+
+	compoundSendOut, err := assistant.Execute("search Rahul on whatsapp and send a message saying see you soon")
+	if err != nil {
+		t.Fatalf("Execute(\"search Rahul on whatsapp and send a message saying see you soon\"): %v", err)
+	}
+	if !strings.Contains(compoundSendOut.Confirmation, "Send this WhatsApp message to Rahul") {
+		t.Fatalf("expected confirmation prompt for compound send, got Output=%q Confirmation=%q", compoundSendOut.Output, compoundSendOut.Confirmation)
+	}
+	confirmedSendOut, err := assistant.ExecuteConfirmed("search Rahul on whatsapp and send a message saying see you soon")
+	if err != nil {
+		t.Fatalf("ExecuteConfirmed compound send: %v", err)
+	}
+	if !strings.Contains(confirmedSendOut.Output, "Sent WhatsApp message to Rahul") {
+		t.Fatalf("unexpected confirmed send output: %q", confirmedSendOut.Output)
+	}
 }

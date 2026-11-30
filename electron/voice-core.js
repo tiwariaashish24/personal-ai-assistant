@@ -11,6 +11,7 @@
     startAtLogin: true,
     listeningEnabled: true,
     muted: false,
+    requireWakeWord: false,
     communicationMode: "one-way",
     duckAudioOnVoice: true,
     whisperModel: "base",
@@ -49,11 +50,18 @@
 
   function isValidTranscript(value) {
     const text = sanitizeTranscript(value);
+    // Reject non-Latin/non-Devanagari stray script hallucinations from Whisper auto-detect on noise
+    if (/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\u0400-\u04ff\u0600-\u06ff\u0e00-\u0e7f♪♫]/u.test(text)) {
+      return false;
+    }
+    if (/^(?:\[[^\]]*\]|\([^)]*\)|\*[^*]*\*)+$/u.test(text)) {
+      return false;
+    }
     const words = text.match(/[\p{L}\p{N}]+/gu) || [];
     if (!text || text.length > 1000 || words.length === 0 || words.length > 100) {
       return false;
     }
-    if (/^(?:thanks?\s+for\s+watching|please\s+subscribe|subtitles?\s+by|you|thank\s+you|thanks|bye|goodbye|hmm+|uh+|um+|ah+|oh+)\.?$/iu.test(text)) {
+    if (/^(?:thanks?\s+(?:for\s+watching|you\s+for\s+watching)|thank\s+you(?:\s+for\s+watching)?|please\s+subscribe|subtitles?\s+by|amara\.org|copyright|silence|music|applause|laughter|you|thanks|bye|goodbye|hmm+|uh+|um+|ah+|oh+)\.?$/iu.test(text)) {
       return false;
     }
     if (words.length === 1 && words[0].length <= 2 && !/^\d+$/u.test(words[0]) && !/^(?:hi|no|ok|go)$/iu.test(words[0])) {
@@ -104,7 +112,7 @@
 
   function normalizeVoicePreferences(saved = {}) {
     const preferences = { ...VOICE_PREFERENCE_DEFAULTS };
-    for (const key of ["startAtLogin", "listeningEnabled", "muted", "duckAudioOnVoice", "proactiveSuggestionsEnabled",
+    for (const key of ["startAtLogin", "listeningEnabled", "muted", "requireWakeWord", "duckAudioOnVoice", "proactiveSuggestionsEnabled",
       "doNotDisturb", "announceTaskCompletions", "announceReminders", "announceMessages"]) {
       if (typeof saved[key] === "boolean") {
         preferences[key] = saved[key];
@@ -222,27 +230,32 @@
 
   function isSpeechLikeAudio(samples, sampleRate = TARGET_SAMPLE_RATE) {
     if (!(samples instanceof Float32Array) || sampleRate <= 0 ||
-      samples.length < sampleRate * 0.16) {
+      samples.length < sampleRate * 0.24) {
       return false;
     }
     const stats = analyzeAudio(samples);
-    if (stats.rms < 0.003 || stats.peak < 0.009 || stats.clippedRatio > 0.15 ||
-      stats.zeroCrossingRate < 0.002 || stats.zeroCrossingRate > 0.5) {
+    if (stats.rms < 0.008 || stats.peak < 0.024 || stats.clippedRatio > 0.14 ||
+      stats.zeroCrossingRate < 0.004 || stats.zeroCrossingRate > 0.42) {
       return false;
     }
     const frameSize = Math.max(80, Math.floor(sampleRate * 0.01));
+    const totalFrames = Math.floor(samples.length / frameSize);
     const energies = [];
+    let voicedFrames = 0;
     for (let offset = 0; offset + frameSize <= samples.length; offset += frameSize) {
       let sumSquares = 0;
       for (let index = offset; index < offset + frameSize; index += 1) {
         sumSquares += samples[index] * samples[index];
       }
       const frameRms = Math.sqrt(sumSquares / frameSize);
-      if (frameRms >= 0.002) {
+      if (frameRms >= 0.004) {
         energies.push(frameRms);
       }
+      if (frameRms >= 0.010) {
+        voicedFrames += 1;
+      }
     }
-    if (energies.length < 5) {
+    if (energies.length < 8 || (totalFrames > 0 && voicedFrames / totalFrames < 0.2)) {
       return false;
     }
     const mean = energies.reduce((total, value) => total + value, 0) / energies.length;
@@ -555,8 +568,9 @@
       }
     }
     let gain = 1;
-    if (peak > 0.005 && peak < 0.55) {
-      gain = Math.min(6, 0.65 / peak);
+    // Never amplify quiet background noise (< 0.04 peak); gently boost normal voice when soft
+    if (peak >= 0.04 && peak < 0.45) {
+      gain = Math.min(2.2, 0.55 / peak);
     }
     const padSamples = Math.floor(sampleRate * 0.15);
     const out = new Float32Array(samples.length + padSamples * 2);
@@ -673,6 +687,7 @@
       this.minimumSamples = Math.floor(this.sampleRate * (options.minimumMs || 180) / 1000);
       this.maximumSamples = Math.floor(this.sampleRate * (options.maximumMs || 12000) / 1000);
       this.preRollSamples = Math.floor(this.sampleRate * (options.preRollMs || 240) / 1000);
+      this.onsetSamplesRequired = Math.floor(this.sampleRate * (options.onsetMs || 0) / 1000);
       this.mediaPlaying = Boolean(options.mediaPlaying);
       this.lastFrameVoiced = false;
       this.reset();
@@ -693,6 +708,7 @@
       this.frames = [];
       this.frameLength = 0;
       this.voicedSamples = 0;
+      this.pendingOnsetSamples = 0;
       this.silentLength = 0;
       this.active = false;
       this.lastFrameVoiced = false;
@@ -736,12 +752,18 @@
       if (!this.active) {
         this.keepPreRoll(samples);
         if (!voiced) {
+          this.pendingOnsetSamples = 0;
+          return null;
+        }
+        this.pendingOnsetSamples += samples.length;
+        if (this.pendingOnsetSamples < this.onsetSamplesRequired) {
           return null;
         }
         this.active = true;
         this.frames = this.preRoll.map((frame) => frame.slice());
         this.frameLength = this.preRollLength;
-        this.voicedSamples = samples.length;
+        this.voicedSamples = this.pendingOnsetSamples;
+        this.pendingOnsetSamples = 0;
         this.silentLength = 0;
       } else {
         this.frames.push(samples.slice());
@@ -875,6 +897,40 @@
     return overlap / heardWords.length >= 0.6;
   }
 
+  function isActionableCommand(text) {
+    const normalized = normalizeSpeechText(text);
+    if (!normalized) {
+      return false;
+    }
+    if (/^(?:can you|could you|would you|will you|please|kindly|just)\s+/i.test(normalized)) {
+      const stripped = normalized.replace(/^(?:(?:can you|could you|would you|will you|please|kindly|just)\s+)+/i, "").trim();
+      if (stripped && isActionableCommand(stripped)) {
+        return true;
+      }
+    }
+    return /^(?:open|close|launch|start|quit|exit|focus|switch|minimize|maximize|restore|restart|type|click|double click|right click|press|copy|paste|scroll|select|play|pause|resume|stop|next|previous|skip|search|find|navigate|go to|set|volume|mute|unmute|increase|decrease|turn up|turn down|turn off|brightness|take screenshot|screenshot|lock|battery|time|what time|send|message|whatsapp|outlook|create|read|list|delete|move|rename|remind|duck|cancel|abort|help|system|permissions|notifications|media|ruko|roko|band|kholo|kolo|chalao|chalu|bajao|lagao|awaaz|awaz|agla|pichla)\b/iu.test(normalized) ||
+      /\b(?:kholo|kolo|chalao|band karo|roko|badhao|kam karo)\b/iu.test(normalized);
+  }
+
+  function shouldAcceptHandsFreeCommand(command, wakeActivated, options = {}) {
+    if (!isCompleteCommandTranscript(command)) {
+      return false;
+    }
+    if (options.requireWakeWord && !wakeActivated) {
+      return false;
+    }
+    if (wakeActivated) {
+      return true;
+    }
+    if (isActionableCommand(command)) {
+      return true;
+    }
+    if (options.communicationMode === "two-way" && isConversationalPrompt(command)) {
+      return true;
+    }
+    return false;
+  }
+
   return {
     TARGET_SAMPLE_RATE,
     VOICE_PREFERENCE_DEFAULTS,
@@ -886,6 +942,7 @@
     completionSuggestion,
     encodeWav,
     extractWakeCommand,
+    isActionableCommand,
     isCompleteCommandTranscript,
     isConversationalPrompt,
     isDuplicateTranscript,
@@ -902,6 +959,7 @@
     resemblesPlayingMedia,
     resampleTo16k,
     resumeAudioContext,
+    shouldAcceptHandsFreeCommand,
     shouldRestoreListeningStatus,
     shouldSpeakProactive,
     updateVoicePreference,

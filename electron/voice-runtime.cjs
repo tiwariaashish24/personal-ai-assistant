@@ -282,8 +282,10 @@ class VoiceRuntime {
       "-t", String(threads),
       "-nt",
       "-sns",
-      "-bs", "2",
-      "-bo", "2",
+      "-bs", "1",
+      "-bo", "1",
+      "-mc", "0",
+      "-nf",
       "--host", "127.0.0.1",
       "--port", String(port),
     ], { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
@@ -330,9 +332,8 @@ class VoiceRuntime {
     const server = await this.ensureWhisperServer();
     const audio = await fs.readFile(audioPath);
     const spokenLanguage = language || "auto";
-    const prompt = spokenLanguage === "hi"
-      ? "हे जार्विस, क्रोम, व्हाट्सएप, यूट्यूब, स्पॉटीफाई, नोटपैड खोलो, गाना चलाओ, बंद करो।"
-      : "Hey Jarvis, open Chrome, WhatsApp, YouTube, Spotify, Notepad, search, play song, pause, volume, kholo, chalao, band karo.";
+    // Keep prompt minimal (empty for auto/hi) so Whisper does not hallucinate prompt words on quiet noise
+    const prompt = spokenLanguage === "en" ? "Hey Jarvis." : "";
     this.whisperActive += 1;
     this.whisperLast = {
       status: "running",
@@ -342,12 +343,15 @@ class VoiceRuntime {
       language: spokenLanguage,
     };
     try {
-      const body = multipartBody([
+      const fields = [
         ["response_format", "json"],
         ["temperature", "0"],
         ["language", spokenLanguage],
-        ["prompt", prompt],
-      ], audio);
+      ];
+      if (prompt) {
+        fields.push(["prompt", prompt]);
+      }
+      const body = multipartBody(fields, audio);
       const responseText = await httpPost(
         server.port,
         "/inference",
@@ -355,7 +359,11 @@ class VoiceRuntime {
         body.payload,
       );
       const parsed = JSON.parse(responseText);
-      const transcript = String(parsed.text || "").replace(/\s+/g, " ").trim();
+      const transcript = String(parsed.text || "")
+        .replace(/\[[^\]]*\]/g, " ")
+        .replace(/\([^)]*\)/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
       this.whisperLast = {
         ...this.whisperLast,
         status: "completed",
@@ -384,23 +392,26 @@ class VoiceRuntime {
     return new Promise((resolve, reject) => {
       const startedAt = Date.now();
       const threads = Math.max(2, Math.min(8, this.whisperThreads || 6));
-      const prompt = language === "hi"
-        ? "हे जार्विस, क्रोम, व्हाट्सएप, यूट्यूब, स्पॉटीफाई, नोटपैड खोलो, गाना चलाओ, बंद करो।"
-        : "Hey Jarvis, open Chrome, WhatsApp, YouTube, Spotify, Notepad, search, play song, pause, volume, kholo, chalao, band karo.";
-      const child = this.spawnProcess(this.binaryPath, [
+      const prompt = language === "en" ? "Hey Jarvis." : "";
+      const args = [
         "-m", this.modelPath,
         "-f", audioPath,
         "-l", language,
         "-t", String(threads),
         "-nth", this.noSpeechThreshold || "0.6",
         "-et", "2.4",
-        "-bs", "2",
-        "-bo", "2",
+        "-bs", "1",
+        "-bo", "1",
         "-sns",
         "-nt",
         "-np",
-        "--prompt", prompt,
-      ], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+        "-mc", "0",
+        "-nf",
+      ];
+      if (prompt) {
+        args.push("--prompt", prompt);
+      }
+      const child = this.spawnProcess(this.binaryPath, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
       let stdout = "";
       let stderr = "";
       let settled = false;

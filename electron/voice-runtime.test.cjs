@@ -145,7 +145,7 @@ test("offline transcription uses the configured CPU thread limit", async () => {
   ]);
   assert.equal(whisperArguments[7], "3");
   assert.deepEqual(whisperArguments.slice(8, 17), [
-    "-nth", "0.6", "-et", "2.4", "-bs", "2", "-bo", "2", "-sns",
+    "-nth", "0.6", "-et", "2.4", "-bs", "1", "-bo", "1", "-sns",
   ]);
 });
 

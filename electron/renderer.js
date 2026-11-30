@@ -6,7 +6,7 @@ function agentDebugLog(hypothesisId, location, message, data) {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Debug-Session-Id": "a054d2" },
     body: JSON.stringify({ sessionId: "a054d2", runId: "pre-fix", hypothesisId, location, message, data, timestamp: Date.now() }),
-  }).catch(() => {});
+  }).catch(() => { });
 }
 // #endregion
 const microphoneButton = document.querySelector("#microphone-button");
@@ -442,6 +442,10 @@ function renderVoiceSettings() {
   if (duckAudioToggle) {
     duckAudioToggle.checked = voiceSettings?.duckAudioOnVoice !== false;
   }
+  const wakeToggle = document.querySelector("#require-wake-word");
+  if (wakeToggle) {
+    wakeToggle.checked = voiceSettings?.requireWakeWord === true;
+  }
   document.querySelector("#proactive-enabled").checked = voiceSettings?.proactiveSuggestionsEnabled !== false;
   document.querySelector("#dnd-enabled").checked = voiceSettings?.doNotDisturb === true;
   document.querySelector("#task-announcements").checked = voiceSettings?.announceTaskCompletions !== false;
@@ -624,8 +628,8 @@ async function startCapture() {
       updatePipelineDiagnostic("audioContext", `resuming at ${context.sampleRate} Hz`);
       const audioConstraints = {
         channelCount: 1,
-        echoCancellation: false,
-        noiseSuppression: false,
+        echoCancellation: true,
+        noiseSuppression: true,
         autoGainControl: true,
         ...(voiceSettings.microphoneDeviceId ? { deviceId: { exact: voiceSettings.microphoneDeviceId } } : {}),
       };
@@ -693,11 +697,12 @@ async function startCapture() {
       mutedOutput.gain.value = 0;
       segmenter = new voiceCore.VoiceActivitySegmenter({
         sampleRate: context.sampleRate,
-        threshold: 0.010,
-        silenceMs: 560,
-        preRollMs: 320,
-        minimumMs: 160,
-        maximumMs: 20000,
+        threshold: 0.022,
+        onsetMs: 90,
+        silenceMs: 520,
+        preRollMs: 260,
+        minimumMs: 260,
+        maximumMs: 18000,
         adaptive: true,
       });
       bargeInDetector = new voiceCore.VoiceOnsetDetector({
@@ -772,13 +777,6 @@ async function startCapture() {
             "vad",
             `speech detected; adaptive threshold ${segmenter.threshold.toFixed(3)} RMS`,
           );
-          if (!partialInFlight && segmenter.frameLength >= context.sampleRate * 0.9 && now - lastPartialCheckAt >= 950) {
-            const snapshot = segmenter.peekAudio();
-            if (snapshot) {
-              lastPartialCheckAt = now;
-              queuePartialInspection(snapshot, context.sampleRate, utteranceSeq);
-            }
-          }
         } else if (!utterance) {
           updatePipelineDiagnostic("vad", "waiting for speech");
         }
@@ -1054,10 +1052,18 @@ async function handleTranscript(transcript) {
     await triggerEmergencyStop(preservedTranscript);
     return true;
   }
-  if (!voiceCore.isCompleteCommandTranscript(command)) {
-    updatePipelineDiagnostic("wakeWord", "incomplete/ambiguous transcript ignored: " + command);
+  if (!voiceCore.shouldAcceptHandsFreeCommand(command, wake.activated, {
+    requireWakeWord: voiceSettings?.requireWakeWord === true,
+    communicationMode: voiceSettings?.communicationMode || "one-way",
+  })) {
+    const reason = voiceSettings?.requireWakeWord && !wake.activated
+      ? "wake word required"
+      : "ignored non-command ambient speech";
+    updatePipelineDiagnostic("wakeWord", `${reason}: ${command}`);
     if (commandBadge) {
-      commandBadge.textContent = `Ignored incomplete: "${command}"`;
+      commandBadge.textContent = voiceSettings?.requireWakeWord && !wake.activated
+        ? `Say "Hey Jarvis": "${command}"`
+        : `Ignored chatter: "${command.slice(0, 36)}"`;
       commandBadge.classList.remove("is-detected");
     }
     return false;
@@ -1348,7 +1354,9 @@ async function executeCommand(command, spoken = true, originalTranscript = comma
       commandBadge.classList.remove("is-detected");
     }
     document.body.dataset.execState = "completed";
-    void refreshMediaSession();
+    if (/\b(?:play|pause|resume|stop|next|previous|youtube|spotify|vlc|media|gaana)\b/i.test(trimmed)) {
+      void refreshMediaSession();
+    }
     const shouldSpeak = spoken && (
       voiceSettings?.communicationMode === "two-way" ||
       voiceCore.isConversationalPrompt(trimmed)
@@ -1510,6 +1518,7 @@ communicationModePicker?.addEventListener("change", () => {
   });
 });
 for (const [selector, key] of [
+  ["#require-wake-word", "requireWakeWord"],
   ["#duck-audio-enabled", "duckAudioOnVoice"],
   ["#proactive-enabled", "proactiveSuggestionsEnabled"],
   ["#dnd-enabled", "doNotDisturb"],
@@ -1655,10 +1664,10 @@ async function initializeDesktop() {
   }, 20000);
   void refreshMediaSession();
   window.setInterval(() => {
-    if (listening && !muted) {
+    if (listening && !muted && activeExecutions === 0) {
       void refreshMediaSession();
     }
-  }, 5000);
+  }, 15000);
 }
 
 if (navigator.mediaDevices?.addEventListener) {

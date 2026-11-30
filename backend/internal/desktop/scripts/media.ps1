@@ -25,7 +25,7 @@ function Get-Param($name, $default = $null) {
   return $default
 }
 
-Add-Type @"
+$coreAudioCode = @"
 using System;
 using System.Runtime.InteropServices;
 
@@ -96,6 +96,24 @@ public static class JarvisCoreAudio {
   }
 }
 "@
+
+$audioCacheDir = Join-Path $env:TEMP 'jarvis-desktop'
+if (-not (Test-Path $audioCacheDir)) { New-Item -ItemType Directory -Path $audioCacheDir -Force | Out-Null }
+$audioDll = Join-Path $audioCacheDir 'JarvisCoreAudio_v1.dll'
+if (Test-Path $audioDll) {
+  try {
+    Add-Type -Path $audioDll
+  } catch {
+    Add-Type -TypeDefinition $coreAudioCode
+  }
+} else {
+  try {
+    Add-Type -TypeDefinition $coreAudioCode -OutputAssembly $audioDll
+    Add-Type -Path $audioDll
+  } catch {
+    Add-Type -TypeDefinition $coreAudioCode
+  }
+}
 
 function Get-GSMTCManager {
   Add-Type -AssemblyName System.Runtime.WindowsRuntime -ErrorAction Stop
