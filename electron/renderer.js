@@ -597,9 +597,15 @@ async function startCapture() {
       mutedOutput.gain.value = 0;
       segmenter = new voiceCore.VoiceActivitySegmenter({
         sampleRate: context.sampleRate,
-        silenceMs: 360,
-        maximumMs: 25000,
-        adaptive: true,
+        threshold: 0.018, // ignore quiet room/fan noise while catching normal speech
+        silenceMs: 950,   // allow natural pauses in 10+ word prompts without splitting
+        minimumMs: 220,   // ignore very short pops / clicks
+        maximumMs: 30000,
+      });
+      bargeInDetector = new voiceCore.VoiceOnsetDetector({
+        sampleRate: context.sampleRate,
+        threshold: 0.035, // avoid self-barge-in from speaker playback
+        minimumMs: 160,
       });
       let resolveFirstFrame;
       const firstAudioFrame = new Promise((resolve) => {
@@ -634,11 +640,31 @@ async function startCapture() {
           inputLevelUpdatedAt = now;
           updateInputLevel(input);
         }
+        if (isSpeaking || voiceState === "Speaking") {
+          if (!bargeInRequested && bargeInDetector.push(input)) {
+            bargeInRequested = true;
+            void interruptCurrentSpeech().catch((error) => {
+              reportVoiceError("speech", new Error(`Could not interrupt speech: ${error.message}`));
+            });
+          }
+          // Do not accumulate JARVIS's own speaker output into the VAD segmenter.
+          segmenter.reset();
+          document.body.classList.remove("is-user-speaking");
+          updatePipelineDiagnostic("vad", "paused while JARVIS is speaking");
+          return;
+        }
+        bargeInDetector.reset();
+        bargeInRequested = false;
+        if (Date.now() < postSpeechCooldownUntil) {
+          segmenter.reset();
+          document.body.classList.remove("is-user-speaking");
+          return;
+        }
         const segmentWasActive = segmenter.active;
         const utterance = segmenter.push(input);
-        if (!segmentWasActive && segmenter.active) {
-          utteranceSeq += 1;
-          lastPartialCheckAt = now;
+        document.body.classList.toggle("is-user-speaking", Boolean(segmenter.active));
+        if (!segmentWasActive && (segmenter.active || utterance) && voiceState === "Speaking") {
+          segmentCapturedWhileSpeaking = true;
         }
         document.body.classList.toggle("is-user-speaking", segmenter.active);
         if (segmenter.active) {
