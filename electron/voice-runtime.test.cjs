@@ -222,3 +222,20 @@ test("SAPI speech queue rejects additional pending speech at its bounded capacit
   await Promise.all(pending);
   assert.ok(activeChild);
 });
+
+test("one-way mode skips SAPI TTS process spawning when ttsEnabled is false", async () => {
+  let spawnCount = 0;
+  const runtime = new VoiceRuntime({
+    voiceDirectory: "unused",
+    platform: "win32",
+    ttsEnabled: false,
+    spawnProcess: () => {
+      spawnCount += 1;
+      return fakeSpeechServerChild();
+    },
+  });
+  await runtime.speak("This should stay silent.");
+  assert.equal(spawnCount, 0);
+  const avail = await runtime.availability();
+  assert.equal(avail.available, false);
+});

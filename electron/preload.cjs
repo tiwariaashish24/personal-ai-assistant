@@ -1,7 +1,8 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("jarvis", {
-  executeCommand: (command, stream = false) => ipcRenderer.invoke("jarvis:execute", command, stream),
+  executeCommand: (command, stream = false, options = {}) => ipcRenderer.invoke("jarvis:execute", command, stream, options),
+  cancelAll: () => ipcRenderer.invoke("jarvis:cancel-all"),
   clearConversation: () => ipcRenderer.invoke("jarvis:clear-conversation"),
   getIntegrations: () => ipcRenderer.invoke("jarvis:integrations"),
   getTasks: () => ipcRenderer.invoke("jarvis:tasks"),
@@ -33,5 +34,10 @@ contextBridge.exposeInMainWorld("jarvis", {
     const handler = (_event, state) => listener(state);
     ipcRenderer.on("jarvis:voice-state", handler);
     return () => ipcRenderer.removeListener("jarvis:voice-state", handler);
+  },
+  onTaskEvent: (listener) => {
+    const handler = (_event, task) => listener(task);
+    ipcRenderer.on("jarvis:task-event", handler);
+    return () => ipcRenderer.removeListener("jarvis:task-event", handler);
   },
 });

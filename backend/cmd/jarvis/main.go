@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 
 	"jarvis/internal/engine"
 	"jarvis/internal/logx"
@@ -81,14 +82,19 @@ func main() {
 }
 
 type stdioRequest struct {
+	ID                 string `json:"id,omitempty"`
 	Command            string `json:"command"`
 	ClearConversation  bool   `json:"clearConversation,omitempty"`
 	Confirmed          bool   `json:"confirmed,omitempty"`
 	CancelConfirmation bool   `json:"cancelConfirmation,omitempty"`
+	CancelAll          bool   `json:"cancelAll,omitempty"`
+	SkipDedup          bool   `json:"skipDedup,omitempty"`
 	Stream             bool   `json:"stream,omitempty"`
 }
 
 type stdioResponse struct {
+	ID           string `json:"id,omitempty"`
+	Event        string `json:"event,omitempty"`
 	Stream       bool   `json:"stream,omitempty"`
 	Delta        string `json:"delta,omitempty"`
 	Output       string `json:"output,omitempty"`
@@ -102,31 +108,47 @@ func runStdio(assistant *engine.Engine) error {
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 4096), 1024*1024)
 	writer := bufio.NewWriter(os.Stdout)
-	for scanner.Scan() {
-		var request stdioRequest
-		response := stdioResponse{}
-		if err := json.Unmarshal(scanner.Bytes(), &request); err != nil {
-			response.Error = fmt.Sprintf("invalid request: %v", err)
-		} else if request.ClearConversation {
+	var writeMu sync.Mutex
+	var wg sync.WaitGroup
+	var eventsEnabled sync.Once
+
+	writeResponse := func(resp stdioResponse) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		if err := json.NewEncoder(writer).Encode(resp); err != nil {
+			return fmt.Errorf("encode response: %w", err)
+		}
+		if err := writer.Flush(); err != nil {
+			return fmt.Errorf("write response: %w", err)
+		}
+		return nil
+	}
+
+	handleRequest := func(request stdioRequest) {
+		response := stdioResponse{ID: request.ID}
+		if request.ClearConversation {
 			assistant.ClearConversation()
+		} else if request.CancelAll {
+			n := assistant.CancelAll()
+			response.Output = fmt.Sprintf("Cancelled %d active task(s).", n)
 		} else if request.CancelConfirmation {
 			assistant.CancelConfirmation(request.Command)
 			response.Output = "Cancelled. No changes were made."
 		} else {
 			var result engine.Result
 			var err error
-			if request.Confirmed {
+			var onDelta func(string) error
+			if request.Stream {
+				onDelta = func(delta string) error {
+					return writeResponse(stdioResponse{ID: request.ID, Stream: true, Delta: delta})
+				}
+			}
+			if request.ID != "" {
+				result, err = assistant.ExecuteScheduled(request.Command, request.Confirmed, request.SkipDedup, onDelta)
+			} else if request.Confirmed {
 				result, err = assistant.ExecuteConfirmed(request.Command)
 			} else if request.Stream {
-				result, err = assistant.ExecuteStreaming(request.Command, func(delta string) error {
-					if err := json.NewEncoder(writer).Encode(stdioResponse{Stream: true, Delta: delta}); err != nil {
-						return fmt.Errorf("encode streaming response: %w", err)
-					}
-					if err := writer.Flush(); err != nil {
-						return fmt.Errorf("write streaming response: %w", err)
-					}
-					return nil
-				})
+				result, err = assistant.ExecuteStreaming(request.Command, onDelta)
 			} else {
 				result, err = assistant.Execute(request.Command)
 			}
@@ -140,13 +162,40 @@ func runStdio(assistant *engine.Engine) error {
 				response.Data = result.Data
 			}
 		}
-		if err := json.NewEncoder(writer).Encode(response); err != nil {
-			return fmt.Errorf("encode response: %w", err)
+		_ = writeResponse(response)
+	}
+
+	for scanner.Scan() {
+		var request stdioRequest
+		if err := json.Unmarshal(scanner.Bytes(), &request); err != nil {
+			if err := writeResponse(stdioResponse{Error: fmt.Sprintf("invalid request: %v", err)}); err != nil {
+				wg.Wait()
+				return err
+			}
+			continue
 		}
-		if err := writer.Flush(); err != nil {
-			return fmt.Errorf("write response: %w", err)
+		if request.CancelAll {
+			n := assistant.CancelAll()
+			_ = writeResponse(stdioResponse{ID: request.ID, Output: fmt.Sprintf("Cancelled %d active task(s).", n)})
+			continue
+		}
+		if request.ID != "" {
+			eventsEnabled.Do(func() {
+				assistant.SetTaskEventHandler(func(task engine.ScheduledTask) {
+					_ = writeResponse(stdioResponse{Event: "task_update", Data: task})
+				})
+			})
+			wg.Add(1)
+			go func(req stdioRequest) {
+				defer wg.Done()
+				handleRequest(req)
+			}(request)
+		} else {
+			handleRequest(request)
 		}
 	}
+	wg.Wait()
+	assistant.SetTaskEventHandler(nil)
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("read request: %w", err)
 	}

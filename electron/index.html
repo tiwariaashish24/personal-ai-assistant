@@ -25,6 +25,7 @@
           <label class="language-picker">
             <span class="sr-only">Speech language</span>
             <select id="language">
+              <option value="auto" selected>Auto (EN / HI / Hinglish)</option>
               <option value="en-US">English</option>
               <option value="hi-IN">हिन्दी</option>
               <option value="en-IN">Hinglish</option>
@@ -44,9 +45,23 @@
         <p id="status" class="status" role="status"
           aria-live="polite">Offline</p>
         <p id="voice-detail" class="voice-detail">Starting voice runtime…</p>
-        <h1 id="assistant-title">At your service.</h1>
-        <p class="subtitle">Say <strong>“Hey Jarvis”</strong> once, then speak
-          naturally.</p>
+        <h1 id="assistant-title">One-Way Desktop Agent</h1>
+        <p class="subtitle">Continuous listening active — speak commands in English, Hindi, or Hinglish.</p>
+
+        <div class="live-telemetry" aria-live="polite">
+          <div class="telemetry-row">
+            <span id="mic-badge" class="telemetry-badge is-mic">Mic: Starting</span>
+            <span id="command-badge" class="telemetry-badge is-cmd">Command: Idle</span>
+            <span id="permission-badge" class="telemetry-badge is-perm" hidden>Permission Required</span>
+          </div>
+          <p id="live-transcript" class="live-transcript">Listening for voice commands…</p>
+          <div class="task-counters" aria-label="Task execution counters">
+            <span class="counter-pill is-active">Active: <strong id="count-active">0</strong></span>
+            <span class="counter-pill is-pending">Pending: <strong id="count-pending">0</strong></span>
+            <span class="counter-pill is-done">Completed: <strong id="count-completed">0</strong></span>
+            <span class="counter-pill is-failed">Failed: <strong id="count-failed">0</strong></span>
+          </div>
+        </div>
 
         <div class="voice-controls">
           <button id="microphone-button" class="microphone-button"
@@ -56,6 +71,7 @@
           </button>
           <button id="mute-button" class="mute-button" type="button">Mute
             microphone</button>
+          <button id="stop-all-button" class="mute-button stop-all-button" type="button">Stop all</button>
         </div>
       </section>
 
@@ -135,15 +151,15 @@
               </label>
               <label class="settings-toggle" for="task-announcements">
                 <input id="task-announcements" type="checkbox" checked />
-                Speak task completions
+                Show task completion alerts (silent one-way mode)
               </label>
               <label class="settings-toggle" for="reminder-announcements">
                 <input id="reminder-announcements" type="checkbox" checked />
-                Speak reminders
+                Show reminder alerts
               </label>
               <label class="settings-toggle" for="message-announcements">
                 <input id="message-announcements" type="checkbox" checked />
-                Speak new WhatsApp and Outlook messages
+                Show WhatsApp and Outlook notifications
               </label>
               <label for="quiet-hours-start">Quiet hours start</label>
               <input id="quiet-hours-start" type="time" value="22:00" />

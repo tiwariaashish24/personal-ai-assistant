@@ -1,5 +1,6 @@
 const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
+const { appendFileSync } = require("node:fs");
 const fs = require("node:fs/promises");
 const http = require("node:http");
 const net = require("node:net");
@@ -15,11 +16,6 @@ function agentDebugLog(payload) {
       `${JSON.stringify({ sessionId: "d05751", timestamp: Date.now(), ...payload })}\n`,
     );
   } catch {}
-  fetch("http://127.0.0.1:7485/ingest/4c2f2983-d537-441e-95ea-664c06b9414d", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Debug-Session-Id": "d05751" },
-    body: JSON.stringify({ sessionId: "d05751", timestamp: Date.now(), ...payload }),
-  }).catch(() => {});
 }
 // #endregion
 
@@ -58,12 +54,13 @@ function isMonoPcm16kWav(audio) {
 }
 
 class VoiceRuntime {
-  constructor({ voiceDirectory, onState = () => {}, spawnProcess = spawn, platform = process.platform, keepModelLoaded = false }) {
+  constructor({ voiceDirectory, onState = () => {}, spawnProcess = spawn, platform = process.platform, keepModelLoaded = false, ttsEnabled = true }) {
     this.voiceDirectory = voiceDirectory;
     this.onState = onState;
     this.spawnProcess = spawnProcess;
     this.platform = platform;
     this.keepModelLoaded = keepModelLoaded;
+    this.ttsEnabled = ttsEnabled;
     this.whisperServer = null;
     this.whisperServerStart = null;
     this.environment = { ...process.env };
@@ -163,6 +160,9 @@ class VoiceRuntime {
     }
     this.selectedModel = model;
     this.modelPath = this.modelPaths[model];
+    if (this.keepModelLoaded && this.whisperServer && this.whisperServer.modelPath !== this.modelPath) {
+      void this.stopWhisperServer();
+    }
     return this.modelPath;
   }
 
@@ -180,7 +180,12 @@ class VoiceRuntime {
         };
       }
     }
-    return { available: true, message: "Offline Whisper and Windows SAPI are ready." };
+    return {
+      available: true,
+      message: this.ttsEnabled
+        ? "Offline Whisper and Windows SAPI are ready."
+        : "Offline Whisper streaming STT is ready (one-way silent mode).",
+    };
   }
 
   async diagnostics() {
@@ -189,6 +194,8 @@ class VoiceRuntime {
       executablePath: this.binaryPath,
       selectedModel: this.selectedModel,
       modelPath: this.modelPath,
+      warmServerRunning: Boolean(this.whisperServer && this.whisperServer.child && this.whisperServer.child.exitCode === null),
+      ttsEnabled: this.ttsEnabled,
       models: await this.modelAvailability(),
       whisper: {
         active: this.whisperActive > 0,
@@ -266,23 +273,33 @@ class VoiceRuntime {
     const port = 18766;
     const child = this.spawnProcess(serverBinary, [
       "-m", this.modelPath,
-      "-l", "en",
+      "-l", "auto",
       "-t", String(this.whisperThreads || 4),
       "-nt",
       "-sns",
       "-nth", this.noSpeechThreshold || "0.6",
       "-bs", "1",
       "-bo", "1",
+      "-mc", "0",
       "-nf",
-      "-nc",
       "--host", "127.0.0.1",
       "--port", String(port),
     ], { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+    let serverStderr = "";
+    if (child.stderr) {
+      child.stderr.setEncoding("utf8");
+      child.stderr.on("data", (chunk) => {
+        serverStderr = (serverStderr + chunk).slice(-2048);
+      });
+    }
     const server = { child, port, modelPath: this.modelPath };
     this.whisperServer = server;
-    child.once("exit", () => {
+    child.once("exit", (code) => {
       if (this.whisperServer === server) {
         this.whisperServer = null;
+      }
+      if (code && code !== 0) {
+        agentDebugLog({ location: "voice-runtime.cjs:startWhisperServer", message: "whisper server exited", data: { code, stderr: serverStderr } });
       }
     });
     try {
@@ -292,7 +309,7 @@ class VoiceRuntime {
       if (this.whisperServer === server) {
         this.whisperServer = null;
       }
-      throw error;
+      throw new Error(`${error.message}${serverStderr ? ` (${serverStderr.trim().slice(0, 200)})` : ""}`);
     }
     return server;
   }
@@ -310,8 +327,8 @@ class VoiceRuntime {
     const startedAt = Date.now();
     const server = await this.ensureWhisperServer();
     const audio = await fs.readFile(audioPath);
-    const prompt = language === "hi" ? "हे जार्विस।" : "Hey Jarvis.";
-    const spokenLanguage = language === "auto" ? "en" : language;
+    const spokenLanguage = language || "auto";
+    const prompt = spokenLanguage === "hi" ? "हे जार्विस।" : "Hey Jarvis.";
     const body = multipartBody([
       ["response_format", "json"],
       ["temperature", "0"],
@@ -326,9 +343,7 @@ class VoiceRuntime {
     );
     const parsed = JSON.parse(responseText);
     const transcript = String(parsed.text || "").replace(/\s+/g, " ").trim();
-    // #region agent log
-    try { require("node:fs").appendFileSync("e:\\USER\\OneDrive\\Desktop\\assistend\\.cursor\\debug-a054d2.log", `${JSON.stringify({ sessionId: "a054d2", runId: "pre-fix", hypothesisId: "B", location: "voice-runtime.cjs:transcribeWithServer", message: "warm whisper finished", data: { elapsedMs: Date.now() - startedAt, transcriptChars: transcript.length }, timestamp: Date.now() })}\n`); } catch {}
-    // #endregion
+    agentDebugLog({ location: "voice-runtime.cjs:transcribeWithServer", message: "warm whisper finished", data: { elapsedMs: Date.now() - startedAt, transcriptChars: transcript.length } });
     return transcript;
   }
 
@@ -348,8 +363,6 @@ class VoiceRuntime {
         "-nt",
         "-np",
         "--prompt", language === "hi" ? "हे जार्विस।" : "Hey Jarvis.",
-        "-bs", "1",
-        "-bo", "1",
         "-nf",
       ], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
       let stdout = "";
@@ -413,6 +426,9 @@ class VoiceRuntime {
   }
 
   speak(text) {
+    if (!this.ttsEnabled) {
+      return Promise.resolve();
+    }
     if (this.platform !== "win32") {
       return Promise.reject(new Error("Offline SAPI speech output is available on Windows only."));
     }

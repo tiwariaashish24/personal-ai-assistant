@@ -129,12 +129,29 @@ func manageApplication(action, appName string) (string, error) {
 		escaped := strings.ReplaceAll(appName, `'`, `''`)
 		script := fmt.Sprintf(`$q = '%s'; $procs = Get-Process | Where-Object { $_.ProcessName -like "*$q*" -or $_.MainWindowTitle -like "*$q*" }; if (-not $procs) { throw "No running process matching '$q'" }; $procs | Stop-Process -Force; Write-Output ("Closed " + $q)`, escaped)
 		return runPowerShellJSONOrText(script, 10*time.Second)
-	case "focus":
+	case "focus", "restore", "minimize", "maximize", "restart":
 		if appName == "" {
 			return "", errors.New("app_name is required")
 		}
+		showCmd := 9
+		verb := "Focused"
+		switch action {
+		case "minimize":
+			showCmd = 6
+			verb = "Minimized"
+		case "maximize":
+			showCmd = 3
+			verb = "Maximized"
+		case "restore":
+			showCmd = 9
+			verb = "Restored"
+		}
 		escaped := strings.ReplaceAll(appName, `'`, `''`)
-		script := fmt.Sprintf(`Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class Win32Focus { [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow); }'; $q = '%s'; $p = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and ($_.ProcessName -like "*$q*" -or $_.MainWindowTitle -like "*$q*") } | Select-Object -First 1; if (-not $p) { throw "No open window matching '$q'" }; [Win32Focus]::ShowWindow($p.MainWindowHandle, 9) | Out-Null; [Win32Focus]::SetForegroundWindow($p.MainWindowHandle) | Out-Null; Write-Output ("Focused " + $p.ProcessName)`, escaped)
+		if action == "restart" {
+			script := fmt.Sprintf(`$q = '%s'; $p = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and ($_.ProcessName -like "*$q*" -or $_.MainWindowTitle -like "*$q*") } | Select-Object -First 1; if (-not $p) { throw "No running window matching '$q'" }; $exe = $p.Path; Stop-Process -Id $p.Id -Force; Start-Sleep -Milliseconds 350; if ($exe -and (Test-Path $exe)) { Start-Process -FilePath $exe }; Write-Output ("Restarted " + $p.ProcessName)`, escaped)
+			return runPowerShellJSONOrText(script, 12*time.Second)
+		}
+		script := fmt.Sprintf(`Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class Win32Focus { [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow); }'; $q = '%s'; $p = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and ($_.ProcessName -like "*$q*" -or $_.MainWindowTitle -like "*$q*") } | Select-Object -First 1; if (-not $p) { throw "No open window matching '$q'" }; [Win32Focus]::ShowWindow($p.MainWindowHandle, %d) | Out-Null; if (%d -ne 6) { [Win32Focus]::SetForegroundWindow($p.MainWindowHandle) | Out-Null }; Write-Output ("%s " + $p.ProcessName)`, escaped, showCmd, showCmd, verb)
 		return runPowerShellJSONOrText(script, 10*time.Second)
 	default:
 		return "", fmt.Errorf("unsupported manage_applications action %q", action)
@@ -190,6 +207,16 @@ func (e *Engine) runAdvancedFileOp(action, source, destination, pattern string) 
 		}
 		if err := os.Rename(src, dst); err != nil {
 			return "", err
+		}
+		if e.desktopCtx != nil {
+			e.desktopCtx.RecordFile(dst)
+			e.desktopCtx.PushUndo("Restore "+filepath.Base(dst), func() (string, error) {
+				if err := os.Rename(dst, src); err != nil {
+					return "", err
+				}
+				e.desktopCtx.RecordFile(src)
+				return fmt.Sprintf("Restored %s to %s.", filepath.Base(dst), src), nil
+			})
 		}
 		return fmt.Sprintf("Moved %s to %s.", src, dst), nil
 	case "copy":

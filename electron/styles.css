@@ -376,6 +376,77 @@ h1 {
   gap: 9px;
 }
 
+.live-telemetry {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  max-width: 680px;
+}
+
+.telemetry-row,
+.task-counters {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.telemetry-badge,
+.counter-pill {
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  color: var(--muted);
+  font: 11px Consolas, monospace;
+}
+
+.telemetry-badge.is-mic.is-on {
+  color: var(--cyan);
+  border-color: rgba(56, 225, 255, 0.45);
+}
+
+.telemetry-badge.is-cmd.is-detected {
+  color: #7dd3fc;
+  border-color: rgba(125, 211, 252, 0.45);
+}
+
+.telemetry-badge.is-perm {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.5);
+}
+
+.counter-pill.is-active strong {
+  color: var(--cyan);
+}
+
+.counter-pill.is-done strong {
+  color: #4ade80;
+}
+
+.counter-pill.is-failed strong {
+  color: #f87171;
+}
+
+.live-transcript {
+  min-height: 18px;
+  margin: 0;
+  color: #dbe6f8;
+  font-size: 13px;
+}
+
+.stop-all-button {
+  border-color: rgba(248, 113, 113, 0.38);
+  color: #fca5a5;
+}
+
+.stop-all-button:hover {
+  border-color: rgba(248, 113, 113, 0.7);
+  color: #fee2e2;
+}
+
 .microphone-button {
   display: inline-flex;
   min-width: 184px;

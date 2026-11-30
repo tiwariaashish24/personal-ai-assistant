@@ -1,0 +1,213 @@
+package engine
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"jarvis/internal/desktop"
+)
+
+func TestSchedulerParallelExecutionAndDuplicatePrevention(t *testing.T) {
+	var events []TaskStatus
+	var eventsMu sync.Mutex
+	s := NewCommandScheduler(func(st ScheduledTask) {
+		eventsMu.Lock()
+		events = append(events, st.Status)
+		eventsMu.Unlock()
+	})
+	defer s.Close()
+
+	var concurrent atomic.Int32
+	var maxConcurrent atomic.Int32
+	runSlow := func(ctx context.Context, _ *ScheduledTask) (Result, error) {
+		cur := concurrent.Add(1)
+		for {
+			prev := maxConcurrent.Load()
+			if cur <= prev || maxConcurrent.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		select {
+		case <-time.After(120 * time.Millisecond):
+		case <-ctx.Done():
+			concurrent.Add(-1)
+			return Result{}, ctx.Err()
+		}
+		concurrent.Add(-1)
+		return Result{Output: "ok"}, nil
+	}
+
+	_, d1, _, err := s.Submit(SubmitOptions{Command: "open notepad"}, runSlow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Duplicate within dedup window must be suppressed
+	if _, _, _, dupErr := s.Submit(SubmitOptions{Command: "open notepad."}, runSlow); dupErr == nil {
+		t.Fatal("expected duplicate command to be suppressed")
+	}
+	// Independent second command runs in parallel
+	_, d2, _, err := s.Submit(SubmitOptions{Command: "open calculator"}, runSlow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-d1
+	<-d2
+
+	if maxConcurrent.Load() < 2 {
+		t.Fatalf("expected parallel execution (>=2 concurrent), got %d", maxConcurrent.Load())
+	}
+	eventsMu.Lock()
+	hasRunning := false
+	hasCompleted := false
+	for _, ev := range events {
+		if ev == TaskRunning {
+			hasRunning = true
+		}
+		if ev == TaskCompleted {
+			hasCompleted = true
+		}
+	}
+	eventsMu.Unlock()
+	if !hasRunning || !hasCompleted {
+		t.Fatalf("expected running and completed task events, got %v", events)
+	}
+}
+
+func TestSchedulerDependentChainAndCancellation(t *testing.T) {
+	s := NewCommandScheduler(nil)
+	defer s.Close()
+
+	var order []string
+	var mu sync.Mutex
+	t1, _, _, err := s.Submit(SubmitOptions{Command: "step 1"}, func(ctx context.Context, _ *ScheduledTask) (Result, error) {
+		time.Sleep(40 * time.Millisecond)
+		mu.Lock()
+		order = append(order, "first")
+		mu.Unlock()
+		return Result{Output: "1"}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, d2, _, err := s.Submit(SubmitOptions{Command: "step 2", DependsOn: t1.ID}, func(ctx context.Context, _ *ScheduledTask) (Result, error) {
+		mu.Lock()
+		order = append(order, "second")
+		mu.Unlock()
+		return Result{Output: "2"}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-d2
+	if strings.Join(order, ",") != "first,second" {
+		t.Fatalf("dependent execution order = %v, want [first second]", order)
+	}
+
+	// Cancellation test
+	started := make(chan struct{})
+	tLong, dLong, entryLong, err := s.Submit(SubmitOptions{Command: "long work", SkipDedup: true}, func(ctx context.Context, _ *ScheduledTask) (Result, error) {
+		close(started)
+		<-ctx.Done()
+		return Result{}, ctx.Err()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	if err := s.CancelTask(tLong.ID); err != nil {
+		t.Fatal(err)
+	}
+	<-dLong
+	if entryLong.task.Status != TaskCancelled {
+		t.Fatalf("expected cancelled status, got %q", entryLong.task.Status)
+	}
+}
+
+func TestContextualCommandsUndoAndIncompleteGate(t *testing.T) {
+	assistant, root := newTestEngine(t)
+
+	for _, incomplete := range []string{"open", "navigate to", "send message to", "move this file to", "play"} {
+		if !IsIncompleteTranscript(incomplete) {
+			t.Fatalf("expected %q to be gated as incomplete", incomplete)
+		}
+	}
+	if IsIncompleteTranscript("open notepad") {
+		t.Fatal("complete command flagged as incomplete")
+	}
+
+	// Create + rename + undo via DesktopContext
+	if _, err := assistant.Execute(`create draft.txt "hello"`); err != nil {
+		t.Fatal(err)
+	}
+	res, handled, err := assistant.tryFastLocalCommand("rename it to renamed.txt")
+	if !handled || err != nil {
+		t.Fatalf("contextual rename failed: handled=%v err=%v out=%q", handled, err, res.Output)
+	}
+	if _, statErr := os.Stat(filepath.Join(root, "renamed.txt")); statErr != nil {
+		t.Fatalf("expected renamed.txt to exist: %v", statErr)
+	}
+	res, handled, err = assistant.tryFastLocalCommand("undo the last action")
+	if !handled || err != nil {
+		t.Fatalf("undo failed: handled=%v err=%v", handled, err)
+	}
+	if _, statErr := os.Stat(filepath.Join(root, "draft.txt")); statErr != nil {
+		t.Fatalf("expected draft.txt restored by undo: %v", statErr)
+	}
+
+	// Seed dynamic discovery and test launching an arbitrary discovered app + audit log
+	assistant.discovery.Seed([]desktop.AppEntry{{
+		Name:           "Obsidian Notes",
+		NormalizedName: "obsidian notes",
+		Source:         "start_menu",
+		ExecPath:       `C:\Nonexistent\Obsidian.exe`,
+		ProcessName:    "Obsidian",
+	}})
+	if _, ok := assistant.discovery.FindCachedApp("obsidian notes"); !ok {
+		t.Fatal("expected seeded app in discovery index")
+	}
+
+	scheduledRes, err := assistant.ExecuteScheduled("what time is it", false, true, nil)
+	if err != nil || !strings.Contains(scheduledRes.Output, "The current time is") {
+		t.Fatalf("ExecuteScheduled time failed: %+v err=%v", scheduledRes, err)
+	}
+	auditRes, err := assistant.Execute("audit 5")
+	if err != nil || !strings.Contains(auditRes.Output, "what time is it") {
+		t.Fatalf("expected audit log to contain scheduled command, got %q err=%v", auditRes.Output, err)
+	}
+
+	// Emergency stop test via ExecuteScheduled
+	stopRes, err := assistant.ExecuteScheduled("stop", false, true, nil)
+	if err != nil || !strings.Contains(stopRes.Output, "Stopped") {
+		t.Fatalf("emergency stop failed: %+v err=%v", stopRes, err)
+	}
+}
+
+func BenchmarkFastLocalRouter(b *testing.B) {
+	root := b.TempDir()
+	b.Setenv("JARVIS_DB_PATH", filepath.Join(b.TempDir(), "bench.db"))
+	b.Setenv("JARVIS_DISABLE_DESKTOP_WATCHER", "1")
+	assistant, err := New(root)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer assistant.Close()
+	assistant.launch = func(string, ...string) error { return nil }
+	assistant.openURL = func(string) error { return nil }
+
+	commands := []string{
+		"what time is it",
+		"open youtube in chrome and play lofi",
+		"send message on whatsapp some one",
+		"open notepad",
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_, _, _ = assistant.tryFastLocalCommand(commands[i%len(commands)])
+	}
+}

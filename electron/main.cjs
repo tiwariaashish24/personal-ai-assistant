@@ -7,18 +7,16 @@ const os = require("node:os");
 const path = require("node:path");
 
 // #region agent log
-function agentDebugLog(payload) {
+function agentDebugLog(payloadOrHypothesisId, location, message, data) {
+  const payload = (payloadOrHypothesisId && typeof payloadOrHypothesisId === "object")
+    ? payloadOrHypothesisId
+    : { hypothesisId: payloadOrHypothesisId, location, message, data };
   try {
     appendFileSync(
       path.join(__dirname, "..", "debug-d05751.log"),
       `${JSON.stringify({ sessionId: "d05751", timestamp: Date.now(), ...payload })}\n`,
     );
-  } catch {}
-  fetch("http://127.0.0.1:7485/ingest/4c2f2983-d537-441e-95ea-664c06b9414d", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Debug-Session-Id": "d05751" },
-    body: JSON.stringify({ sessionId: "d05751", timestamp: Date.now(), ...payload }),
-  }).catch(() => {});
+  } catch { }
 }
 // #endregion
 const { VoiceRuntime } = require("./voice-runtime.cjs");
@@ -26,22 +24,12 @@ const voiceCore = require("./voice-core.js");
 const { appendVoiceDiagnostic } = require("./voice-diagnostics.cjs");
 const fsSync = require("node:fs");
 
-// #region agent log
-function agentDebugLog(hypothesisId, location, message, data) {
-  try {
-    fsSync.appendFileSync(
-      "e:\\USER\\OneDrive\\Desktop\\assistend\\.cursor\\debug-a054d2.log",
-      `${JSON.stringify({ sessionId: "a054d2", runId: "pre-fix", hypothesisId, location, message, data, timestamp: Date.now() })}\n`,
-    );
-  } catch {}
-}
-// #endregion
-
 const backendDirectory = path.resolve(__dirname, "..", "backend");
 let mainWindow;
 let workspaceDirectory;
 let assistantProcess;
-let pendingRequests = [];
+let pendingRequests = new Map();
+let requestSeq = 0;
 let tray;
 let voiceRuntime;
 let voiceAvailability = { available: false, message: "Voice runtime is not initialized." };
@@ -103,10 +91,12 @@ function updateTrayMenu() {
       },
     },
     { type: "separator" },
-    { label: "Exit JARVIS", click: () => {
-      isQuitting = true;
-      app.quit();
-    } },
+    {
+      label: "Exit JARVIS", click: () => {
+        isQuitting = true;
+        app.quit();
+      }
+    },
   ]);
   tray.setContextMenu(menu);
   tray.setToolTip(`JARVIS — ${voiceState}`);
@@ -272,16 +262,10 @@ async function transcribeAudio(event, audio, language) {
   }
 }
 
-async function speakText(event, text) {
+async function speakText(event, _text) {
   checkTrustedWindow(event);
-  try {
-    await voiceRuntime.speak(text);
-  } catch (error) {
-    if (!voiceRuntime.speechProcess) {
-      setVoiceState("Error", error.message);
-    }
-    throw error;
-  }
+  // One-way voice communication mode: spoken TTS responses are disabled.
+  return;
 }
 
 function scheduleAssistantRestart() {
@@ -299,11 +283,17 @@ function scheduleAssistantRestart() {
 }
 
 function rejectPendingRequests(message) {
-  const pending = pendingRequests;
-  pendingRequests = [];
+  const pending = Array.from(pendingRequests.values());
+  pendingRequests.clear();
   for (const request of pending) {
     request.reject(new Error(message));
   }
+}
+
+function resolvePrebuiltBackend() {
+  const exeName = process.platform === "win32" ? "jarvis.exe" : "jarvis";
+  const exePath = path.join(backendDirectory, exeName);
+  return fsSync.existsSync(exePath) ? exePath : "";
 }
 
 function resolveGoExecutable() {
@@ -341,53 +331,64 @@ function startAssistant() {
     restartTimer = undefined;
   }
 
-  const goExecutable = resolveGoExecutable();
-  // #region agent log
-  agentDebugLog("D", "main.cjs:startAssistant", "resolving go executable", {
+  const prebuiltExe = resolvePrebuiltBackend();
+  const goExecutable = prebuiltExe ? "" : resolveGoExecutable();
+  agentDebugLog("D", "main.cjs:startAssistant", "starting go assistant", {
+    prebuiltExe,
     goExecutable,
-    found: Boolean(goExecutable),
     backendDirectory,
   });
-  // #endregion
-  if (!goExecutable) {
-    const error = new Error("Go is not installed. JARVIS looked in Program Files and %LOCALAPPDATA%\\JARVIS\\go.");
+  if (!prebuiltExe && !goExecutable) {
+    const error = new Error("Go is not installed and jarvis.exe was not found.");
     rejectPendingRequests(`Could not start the Go assistant: ${error.message}`);
     setVoiceState("Error", `Go assistant failed to start: ${error.message}`);
     scheduleAssistantRestart();
     return undefined;
   }
 
-  const goBin = path.dirname(goExecutable);
+  const spawnCmd = prebuiltExe || goExecutable;
+  const spawnArgs = prebuiltExe
+    ? ["-stdio", "-workspace", workspaceDirectory]
+    : ["run", "./cmd/jarvis", "-stdio", "-workspace", workspaceDirectory];
+  const goBin = goExecutable ? path.dirname(goExecutable) : "";
   const child = spawn(
-    goExecutable,
-    ["run", "./cmd/jarvis", "-stdio", "-workspace", workspaceDirectory],
+    spawnCmd,
+    spawnArgs,
     {
       cwd: backendDirectory,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
-      env: {
-        ...process.env,
-        GOROOT: path.resolve(goBin, ".."),
-        PATH: `${goBin}${path.delimiter}${process.env.PATH || ""}`,
-      },
+      env: goBin
+        ? {
+          ...process.env,
+          GOROOT: path.resolve(goBin, ".."),
+          PATH: `${goBin}${path.delimiter}${process.env.PATH || ""}`,
+        }
+        : process.env,
     },
   );
   assistantProcess = child;
 
   const output = readline.createInterface({ input: child.stdout });
   output.on("line", (line) => {
-    const request = pendingRequests[0];
-    if (!request) {
-      console.error("Received an unexpected response from the assistant process.");
-      return;
-    }
-
     let response;
     try {
       response = JSON.parse(line);
     } catch (error) {
-      pendingRequests.shift();
-      request.reject(new Error(`Invalid assistant response: ${error.message}`));
+      console.error(`Invalid assistant response: ${error.message}`);
+      return;
+    }
+    if (response.event === "task_update") {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("jarvis:task-event", response.data);
+      }
+      return;
+    }
+    const reqId = response.id;
+    const request = reqId
+      ? pendingRequests.get(reqId)
+      : pendingRequests.values().next().value;
+    if (!request) {
       return;
     }
     if (response.stream === true) {
@@ -401,7 +402,7 @@ function startAssistant() {
       }
       return;
     }
-    pendingRequests.shift();
+    pendingRequests.delete(request.id);
     if (request.streamError) {
       setVoiceState("Error", request.streamError.message);
       request.reject(request.streamError);
@@ -463,32 +464,29 @@ function startAssistant() {
 function sendAssistantRequest(request, onStream) {
   const child = startAssistant();
   if (!child) {
-    return Promise.reject(new Error("Could not start the Go assistant: Go is not installed."));
+    return Promise.reject(new Error("Could not start the Go assistant."));
   }
+  const id = `req-${++requestSeq}`;
+  const payload = { ...request, id };
   return new Promise((resolve, reject) => {
-    pendingRequests.push({ resolve, reject, onStream });
-    child.stdin.write(`${JSON.stringify(request)}\n`, (error) => {
+    pendingRequests.set(id, { id, resolve, reject, onStream });
+    child.stdin.write(`${JSON.stringify(payload)}\n`, (error) => {
       if (!error) {
         return;
       }
-      const index = pendingRequests.findIndex((request) => request.reject === reject);
-      if (index !== -1) {
-        pendingRequests.splice(index, 1);
-      }
+      pendingRequests.delete(id);
       reject(new Error(`Could not send command to the Go assistant: ${error.message}`));
     });
   });
 }
 
-async function executeCommand(command, stream = false) {
-  // #region agent log
+async function executeCommand(command, stream = false, options = {}) {
   agentDebugLog("D", "main.cjs:executeCommand", "backend command started", {
     commandPreview: typeof command === "string" ? command.slice(0, 120) : "",
     stream,
     assistantRunning: Boolean(assistantProcess),
-    pendingRequests: pendingRequests.length,
+    pendingRequests: pendingRequests.size,
   });
-  // #endregion
   if (typeof command !== "string" || command.trim() === "" || command.length > 4096) {
     throw new Error("Enter a command up to 4096 characters long.");
   }
@@ -498,7 +496,7 @@ async function executeCommand(command, stream = false) {
   let result;
   try {
     result = await sendAssistantRequest(
-      { command, stream },
+      { command, stream, skipDedup: Boolean(options?.skipDedup) },
       stream ? (delta) => {
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send("jarvis:assistant-delta", { delta });
@@ -506,21 +504,18 @@ async function executeCommand(command, stream = false) {
       } : undefined,
     );
   } catch (error) {
-    // #region agent log
     agentDebugLog("D", "main.cjs:executeCommand", "backend command failed", { error: error.message });
-    // #endregion
     throw error;
   }
-  // #region agent log
-  agentDebugLog("D", "main.cjs:executeCommand", "backend command returned", {
-    hasOutput: Boolean(result?.output),
-    outputPreview: typeof result?.output === "string" ? result.output.slice(0, 160) : "",
-    needsConfirmation: Boolean(result?.confirmation),
-    hasError: Boolean(result?.error),
-  });
-  // #endregion
   if (!result.confirmation) {
     return result;
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("jarvis:task-event", {
+      id: `confirm-${Date.now()}`,
+      command: result.confirmation,
+      status: "permission_required",
+    });
   }
   const confirmation = await dialog.showMessageBox(mainWindow, {
     type: "warning",
@@ -536,7 +531,7 @@ async function executeCommand(command, stream = false) {
     await sendAssistantRequest({ command, cancelConfirmation: true });
     return { output: "Cancelled. No changes were made." };
   }
-  return sendAssistantRequest({ command, confirmed: true });
+  return sendAssistantRequest({ command, confirmed: true, skipDedup: true });
 }
 
 function isTrustedWindow(event) {
@@ -646,11 +641,17 @@ async function getPerformanceDiagnostics() {
 }
 
 function registerIPC() {
-  ipcMain.handle("jarvis:execute", (event, command, stream) => {
+  ipcMain.handle("jarvis:execute", (event, command, stream, options) => {
     if (!isTrustedWindow(event)) {
       throw new Error("Untrusted command request.");
     }
-    return executeCommand(command, stream);
+    return executeCommand(command, stream, options);
+  });
+  ipcMain.handle("jarvis:cancel-all", (event) => {
+    if (!isTrustedWindow(event)) {
+      throw new Error("Untrusted cancel request.");
+    }
+    return sendAssistantRequest({ command: "cancel all", cancelAll: true });
   });
   ipcMain.handle("jarvis:clear-conversation", (event) => {
     if (!isTrustedWindow(event)) {
@@ -751,18 +752,18 @@ function registerIPC() {
       backend: {
         connected: Boolean(assistantProcess),
         pid: assistantProcess?.pid || null,
-        pendingRequests: pendingRequests.length,
+        pendingRequests: pendingRequests.size,
       },
     };
   });
   ipcMain.on("jarvis:voice-state", (event, update) => {
     if (!mainWindow || event.sender !== mainWindow.webContents ||
-        !update || typeof update.state !== "string") {
+      !update || typeof update.state !== "string") {
       return;
     }
     const allowed = new Set([
-      "Standby", "Listening", "Thinking", "Speaking", "Working in background",
-      "Sleep", "Offline", "Error",
+      "Standby", "Listening", "Command Detected", "Executing", "Thinking", "Speaking",
+      "Working in background", "Stopped", "Sleep", "Offline", "Error",
     ]);
     if (allowed.has(update.state)) {
       setVoiceState(update.state, String(update.detail || ""));
@@ -830,16 +831,15 @@ if (singleInstanceLock) {
         await fs.access(path.join(candidate, process.platform === "win32" ? "whisper-cli.exe" : "whisper-cli"));
         resolvedVoiceDirectory = candidate;
         break;
-      } catch {}
+      } catch { }
     }
     voiceRuntime = new VoiceRuntime({
       voiceDirectory: resolvedVoiceDirectory,
       keepModelLoaded: true,
+      ttsEnabled: false,
       onState: (state) => {
-        const nextState = state === "Speaking"
-          ? state
-          : !voiceAvailability.available ? "Offline"
-            : voicePreferences.listeningEnabled && !voicePreferences.muted ? "Listening" : "Sleep";
+        const nextState = !voiceAvailability.available ? "Offline"
+          : voicePreferences.listeningEnabled && !voicePreferences.muted ? "Listening" : "Sleep";
         setVoiceState(nextState);
       },
     });
@@ -931,5 +931,5 @@ if (singleInstanceLock) {
     }
   });
 
-  app.on("window-all-closed", () => {});
+  app.on("window-all-closed", () => { });
 }
