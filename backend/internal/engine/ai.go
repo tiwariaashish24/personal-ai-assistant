@@ -124,10 +124,35 @@ func newAIAssistant(cfg *config.Config) *aiAssistant {
 		return &aiAssistant{configErr: errors.New("OPENAI_API_KEY is required when JARVIS_AI_PROVIDER=openai")}
 	}
 	return &aiAssistant{
-		client:   &http.Client{Timeout: 20 * time.Second},
+		client:   &http.Client{Timeout: 120 * time.Second},
 		endpoint: strings.TrimRight(baseURL, "/") + "/chat/completions",
 		apiKey:   apiKey,
 		model:    model,
+	}
+}
+
+func (e *Engine) warmUpAI() {
+	if e.ai == nil || e.ai.configErr != nil || !strings.Contains(e.ai.endpoint, "127.0.0.1:11434") {
+		return
+	}
+	body, err := json.Marshal(map[string]any{
+		"model":      e.ai.model,
+		"prompt":     "",
+		"keep_alive": "10m",
+	})
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:11434/api/generate", bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := e.ai.client.Do(req)
+	if err == nil {
+		_ = resp.Body.Close()
 	}
 }
 

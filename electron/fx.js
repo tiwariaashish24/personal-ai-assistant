@@ -1,26 +1,28 @@
-/* JARVIS glowdots layer: GPU particle background + assistant core.
-   Loaded as a classic script after vendor/glowdots/*.global.js. */
+/* JARVIS glowdots layer: clean 360-rotating dot sphere + minimal HUD drawer. */
 (function () {
   "use strict";
 
   var glowdots = window.GLOWDOTS;
-  if (!glowdots || typeof glowdots.galaxy !== "function" || typeof glowdots.blackHole !== "function") {
+  if (!glowdots || typeof glowdots.sphere !== "function") {
     document.body.classList.add("fx-unavailable");
     return;
   }
 
   var PALETTES = {
-    idle: ["#082f49", "#0e7490", "#22d3ee", "#a5f3fc"],
-    awake: ["#1e1b4b", "#4f46e5", "#22d3ee", "#f0abfc"],
-    alert: ["#7f1d1d", "#ea580c", "#fbbf24", "#fef3c7"]
+    idle: ["#0c4a6e", "#0284c7", "#38bdf8", "#bae6fd"],
+    awake: ["#0369a1", "#0ea5e9", "#38e1ff", "#e0f2fe"],
+    alert: ["#0369a1", "#0ea5e9", "#7dd3fc", "#f0f9ff"]
   };
 
-  var background = null;
   var core = null;
   var morphTarget = null;
+  var pendingMorphTarget = null;
   var morphPending = false;
 
   function safeUpdate(instance, options) {
+    if (!instance) {
+      return;
+    }
     try {
       instance.update(options);
     } catch (error) {
@@ -29,16 +31,26 @@
   }
 
   function safeMorph(instance, target) {
-    if (!instance || morphPending || morphTarget === target) {
+    if (!instance || morphTarget === target) {
+      return;
+    }
+    if (morphPending) {
+      pendingMorphTarget = target;
       return;
     }
     morphPending = true;
     morphTarget = target;
-    Promise.resolve(instance.morphTo(target, { duration: 0.9 })).catch(function () {
-      morphPending = false;
+    Promise.resolve(instance.morphTo(target, { duration: 0.75 })).catch(function () {
       morphTarget = null;
     }).finally(function () {
       morphPending = false;
+      if (pendingMorphTarget && pendingMorphTarget !== morphTarget) {
+        var next = pendingMorphTarget;
+        pendingMorphTarget = null;
+        safeMorph(instance, next);
+      } else {
+        pendingMorphTarget = null;
+      }
     });
   }
 
@@ -46,97 +58,82 @@
     var state = document.body.dataset.voiceState || "";
     var listening = document.body.classList.contains("is-listening");
     var awake = document.body.classList.contains("is-awake");
+    var userSpeaking = document.body.classList.contains("is-user-speaking");
 
     var palette = PALETTES.idle;
-    var intensity = 1.0;
+    var intensity = 1.05;
     var bloom = 0.35;
-    var target = "blackHole";
+    var rotationSpeed = 0.03;
+    var scale = 1.18;
+    var target = "sphere";
 
     if (listening || awake) {
+      palette = PALETTES.awake;
+      intensity = 1.15;
+      bloom = 0.42;
+    }
+    if (userSpeaking) {
       palette = PALETTES.awake;
       intensity = 1.35;
       bloom = 0.5;
     }
     if (state === "speaking") {
       palette = PALETTES.alert;
-      intensity = 1.6;
-      bloom = 0.65;
-      target = "pulsar";
+      intensity = 1.4;
+      bloom = 0.52;
     } else if (state === "thinking" || state === "working-in-background") {
-      target = "lorenz";
+      intensity = 1.25;
+      bloom = 0.46;
     } else if (state === "error" || state === "offline") {
-      intensity = 0.7;
-      bloom = 0.25;
+      intensity = 0.75;
+      bloom = 0.22;
     }
 
     safeUpdate(core, {
       palette: palette,
       intensity: intensity,
       bloom: bloom,
-      bloomRadius: 6
+      bloomRadius: 6,
+      rotationSpeed: rotationSpeed,
+      scale: scale
     });
     safeMorph(core, target);
-    safeUpdate(background, {
-      palette: palette,
-      intensity: listening || awake ? 0.55 : 0.4,
-      bloom: listening || awake ? 0.3 : 0.22
-    });
   }
 
   function init() {
     try {
-      background = glowdots.galaxy("#fx-background", {
-        count: 36000,
-        size: 1.5,
-        intensity: 0.4,
-        softness: 0.55,
-        dust: 0.15,
+      core = glowdots.sphere("#fx-orb", {
+        count: 20000,
+        size: 1.85,
+        scale: 1.18,
+        intensity: 1.1,
+        softness: 0.45,
+        dust: 0,
         palette: PALETTES.idle,
         rotationSpeed: 0.03,
-        tilt: 0.28,
-        interaction: "none",
-        idleMotion: true,
-        bloom: 0.22,
-        bloomRadius: 10,
-        vignette: 0.25,
-        adaptive: true,
-        pauseOffscreen: false,
-        seed: 20261129
-      });
-
-      core = glowdots.blackHole("#fx-orb", {
-        count: 14000,
-        size: 1.7,
-        intensity: 1.1,
-        softness: 0.5,
-        palette: PALETTES.idle,
-        rotationSpeed: 0.06,
-        tilt: 0.35,
+        idleMotion: false,
+        tilt: 0.18,
         interaction: "repel",
         interactionRadius: 0.6,
-        interactionStrength: 0.5,
-        clickBurst: true,
-        bloom: 0.45,
+        interactionStrength: 0.45,
+        clickBurst: false,
+        bloom: 0.35,
         bloomRadius: 6,
-        entranceDuration: 1.2,
+        entranceDuration: 1.0,
         adaptive: true,
         pauseOffscreen: false,
         seed: 1337
       });
 
-      if (!background.canvas || !core.canvas) {
+      if (!core.canvas) {
         throw new Error("glowdots could not acquire a WebGL canvas");
       }
     } catch (error) {
       console.warn("[fx] glowdots init failed:", error);
       document.body.classList.add("fx-unavailable");
-      if (background) {
-        try { background.destroy(); } catch (_) {}
-      }
       if (core) {
         try { core.destroy(); } catch (_) {}
       }
-      background = null;
       core = null;
       return;
     }
@@ -150,9 +147,58 @@
 
     window.addEventListener("pagehide", function () {
       observer.disconnect();
-      if (background) { background.destroy(); }
       if (core) { core.destroy(); }
     });
+
+    // Minimal HUD drawer controller for footer/topbar toggles
+    var drawer = document.getElementById("hud-drawer");
+    var closeBtn = document.getElementById("hud-drawer-close");
+    var integrationsBtn = document.getElementById("integrations-button");
+
+    function openDrawerTab(tabName) {
+      if (!drawer) { return; }
+      drawer.hidden = false;
+      document.querySelectorAll("[data-drawer-tab]").forEach(function (btn) {
+        btn.classList.toggle("is-active", btn.dataset.drawerTab === tabName);
+      });
+      document.querySelectorAll("[data-drawer-pane]").forEach(function (pane) {
+        var match = pane.dataset.drawerPane === tabName;
+        pane.hidden = !match;
+        pane.classList.toggle("is-active", match);
+      });
+    }
+
+    document.querySelectorAll("[data-open-drawer]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var target = btn.dataset.openDrawer;
+        if (drawer && !drawer.hidden) {
+          var activeBtn = document.querySelector("[data-drawer-tab].is-active");
+          if (activeBtn && activeBtn.dataset.drawerTab === target) {
+            drawer.hidden = true;
+            return;
+          }
+        }
+        openDrawerTab(target);
+      });
+    });
+
+    document.querySelectorAll("[data-drawer-tab]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        openDrawerTab(btn.dataset.drawerTab);
+      });
+    });
+
+    if (closeBtn && drawer) {
+      closeBtn.addEventListener("click", function () {
+        drawer.hidden = true;
+      });
+    }
+
+    if (integrationsBtn) {
+      integrationsBtn.addEventListener("click", function () {
+        openDrawerTab("apps");
+      });
+    }
   }
 
   if (document.readyState === "loading") {

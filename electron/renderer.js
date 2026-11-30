@@ -787,8 +787,9 @@ function endConversationSession() {
   }
 }
 
-function refreshConversationSession(timeoutMs = 8000) {
+function refreshConversationSession(timeoutMs = 120000) {
   activeConversation = true;
+  document.body.classList.add("is-awake");
   updateSessionDiagnostic();
   document.body.classList.add("is-awake");
   window.clearTimeout(conversationTimer);
@@ -915,6 +916,11 @@ function enqueueCommand(command, spoken = true, originalTranscript = command) {
   return commandQueue;
 }
 
+function isDirectVoiceAction(text) {
+  const lower = String(text || "").trim().toLowerCase();
+  return /^(?:open|close|focus|switch\s+to|set\s+volume|volume\s+(?:up|down)|mute|unmute|pause|resume|next\s+track|previous\s+track|brightness\s+(?:up|down)|set\s+brightness|take\s+(?:a\s+)?screenshot|screenshot|lock\s+(?:screen|my\s+pc|computer)|battery|play\s+.+\s+on\s+youtube|search\s+(?:google|for)\s+|minimize\s+all|show\s+desktop|what\s+time|system\s+status)\b/i.test(lower);
+}
+
 async function handleTranscript(transcript) {
   const preservedTranscript = String(transcript || "");
   const safeTranscript = voiceCore.sanitizeTranscript(preservedTranscript);
@@ -953,11 +959,15 @@ async function handleTranscript(transcript) {
     "wakeWord",
     wake.activated ? "wake phrase recognized" : hadActiveConversation ? "follow-up accepted in active session" : "wake phrase not detected",
   );
-  const resolvedCommand = voiceCore.resolveConversationCommand(safeTranscript, activeConversation);
+  const directAction = !activeConversation && !wake.activated && isDirectVoiceAction(safeTranscript);
+  const resolvedCommand = directAction
+    ? safeTranscript.trim()
+    : voiceCore.resolveConversationCommand(safeTranscript, activeConversation);
   const command = resolvedCommand === null ? null : voiceCore.normalizeCommand(resolvedCommand);
   // #region agent log
   agentDebugLog("C", "renderer.js:handleTranscript", "wake and command decision", {
     wakeActivated: wake.activated,
+    directAction,
     hadActiveConversation,
     commandPreview: command === null ? null : String(command).slice(0, 120),
     transcriptPreview: safeTranscript.slice(0, 120),
@@ -966,6 +976,7 @@ async function handleTranscript(transcript) {
   });
   // #endregion
   if (command === null) {
+    setVoiceState("Standby", `Heard "${safeTranscript}" — say "Hey Jarvis" first.`);
     return false;
   }
   if (processing && !wake.activated) {
@@ -986,11 +997,11 @@ async function handleTranscript(transcript) {
     updatePipelineDiagnostic("wakeWord", "wake phrase accepted; waiting for a command");
     await speak(languagePicker.value === "hi-IN" ? "जी, बताइए।" : "Yes, I'm listening.");
     if (listening && !muted && voiceSettings?.listeningEnabled) {
-      refreshConversationSession(8000);
+      refreshConversationSession();
     }
     return true;
   }
-  endConversationSession();
+  refreshConversationSession();
   void enqueueCommand(command, true, preservedTranscript).catch((error) => {
     setVoiceState("Error", `Could not queue the spoken command: ${error.message}`);
   });
@@ -1377,16 +1388,9 @@ async function executeCommand(command, spoken = true, originalTranscript = comma
     }
     activeCommandStartedAt = 0;
     if (listening && activeConversation) {
-      // #region agent log
-      agentDebugLog("C", "renderer.js:executeCommand", "session closed after command finished", {
-        listening,
-        voiceState,
-        activeConversation,
-      });
-      // #endregion
-      endConversationSession();
+      refreshConversationSession();
     }
-    if (listening && voiceState !== "Speaking" && voiceState !== "Error") {
+    if (listening && voiceState !== "Speaking" && voiceState !== "Error" && !isSpeaking) {
       setVoiceState(activeConversation ? "Listening" : "Standby");
     }
   }
