@@ -132,14 +132,21 @@ If PowerShell blocks the script:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install-whisper.ps1
 ```
 
-The installer uses `%APPDATA%\JARVIS\voice` by default and can rebuild the pinned
-whisper.cpp source when no local bundle is present. Configure paths and CPU
-threads through `.env`:
+The installer uses `%APPDATA%\JARVIS\voice` by default and installs both
+`whisper-cli.exe` and `whisper-server.exe`. JARVIS keeps the selected model
+loaded in the server between utterances and falls back to the CLI if the server
+is unavailable. The installer can rebuild the pinned whisper.cpp source when
+no complete local bundle is present. Configure paths and CPU/GPU settings
+through `.env`. CPU builds are the default; CUDA builds can be selected with
+`.\install-whisper.ps1 -Cuda` when the NVIDIA CUDA Toolkit and `nvcc` are
+installed. Set `JARVIS_WHISPER_GPU_LAYERS` from 1 to 32 to request GPU offload;
+0 disables it. Start conservatively on 4 GB GPUs and check runtime diagnostics:
 
 ```text
 JARVIS_WHISPER_PATH=
 JARVIS_WHISPER_MODEL=
 JARVIS_WHISPER_THREADS=4
+JARVIS_WHISPER_GPU_LAYERS=0
 JARVIS_SAPI_VOICE=
 ```
 

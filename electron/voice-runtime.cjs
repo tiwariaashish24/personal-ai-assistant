@@ -87,7 +87,7 @@ class VoiceRuntime {
         throw new Error(`Could not read voice configuration: ${error.message}`);
       }
       for (const line of contents.split(/\r?\n/)) {
-        const match = /^\s*(JARVIS_WHISPER_PATH|JARVIS_WHISPER_MODEL|JARVIS_WHISPER_BASE_MODEL|JARVIS_WHISPER_SMALL_MODEL|JARVIS_WHISPER_THREADS|JARVIS_WHISPER_HINGLISH_LANGUAGE|JARVIS_WHISPER_NO_SPEECH_THRESHOLD|JARVIS_WHISPER_TIMEOUT_SECONDS|JARVIS_SAPI_VOICE)\s*=\s*(.*?)\s*$/.exec(line);
+        const match = /^\s*(JARVIS_WHISPER_PATH|JARVIS_WHISPER_MODEL|JARVIS_WHISPER_BASE_MODEL|JARVIS_WHISPER_SMALL_MODEL|JARVIS_WHISPER_THREADS|JARVIS_WHISPER_GPU_LAYERS|JARVIS_WHISPER_HINGLISH_LANGUAGE|JARVIS_WHISPER_NO_SPEECH_THRESHOLD|JARVIS_WHISPER_TIMEOUT_SECONDS|JARVIS_SAPI_VOICE)\s*=\s*(.*?)\s*$/.exec(line);
         if (!match || this.environment[match[1]]) {
           continue;
         }
@@ -112,6 +112,11 @@ class VoiceRuntime {
       throw new Error("JARVIS_WHISPER_THREADS must be an integer between 1 and 16.");
     }
     this.whisperThreads = Number(configuredThreads);
+    const configuredGpuLayers = this.environment.JARVIS_WHISPER_GPU_LAYERS || "0";
+    if (!/^\d+$/.test(configuredGpuLayers) || Number(configuredGpuLayers) > 32) {
+      throw new Error("JARVIS_WHISPER_GPU_LAYERS must be an integer between 0 and 32.");
+    }
+    this.whisperGpuLayers = Number(configuredGpuLayers);
     this.hinglishLanguage = this.environment.JARVIS_WHISPER_HINGLISH_LANGUAGE || "auto";
     if (!["auto", "en", "hi"].includes(this.hinglishLanguage)) {
       throw new Error("JARVIS_WHISPER_HINGLISH_LANGUAGE must be auto, en, or hi.");
@@ -211,9 +216,12 @@ class VoiceRuntime {
       const cudaBackendLibraryFound = files.some((file) => /^ggml-cuda.*\.dll$/i.test(file));
       return {
         cudaBackendLibraryFound,
+        gpuLayers: this.whisperGpuLayers,
         message: cudaBackendLibraryFound
-          ? "CUDA backend library found; active device selection is not confirmed."
-          : "No ggml CUDA backend DLL found beside Whisper; CUDA acceleration is not confirmed.",
+          ? this.whisperGpuLayers > 0
+            ? `${this.whisperGpuLayers} Whisper layers configured for CUDA; active device selection is not confirmed.`
+            : "CUDA backend found, but GPU offload is disabled (JARVIS_WHISPER_GPU_LAYERS=0)."
+          : "No ggml CUDA backend DLL found beside Whisper; CUDA acceleration is not available.",
       };
     } catch (error) {
       if (error.code === "ENOENT") {
@@ -300,6 +308,7 @@ class VoiceRuntime {
       "-m", this.modelPath,
       "-l", "auto",
       "-t", String(threads),
+      "-ngl", String(this.whisperGpuLayers || 0),
       "-nt",
       "-sns",
       "-bs", "1",
@@ -414,6 +423,7 @@ class VoiceRuntime {
         "-f", audioPath,
         "-l", language,
         "-t", String(threads),
+        "-ngl", String(this.whisperGpuLayers || 0),
         "-nth", this.noSpeechThreshold || "0.6",
         "-et", "2.4",
         "-bs", "1",

@@ -20,11 +20,13 @@ login by default.
 
 ## Voice
 
-The installer installs the CPU-optimized `whisper-cli.exe` and multilingual
-Whisper Base model to `%APPDATA%\JARVIS\voice` by default. Choose Small or both
-models when needed. If a local Windows bundle is present in
+The installer installs the CPU-optimized `whisper-cli.exe`,
+`whisper-server.exe`, and multilingual Whisper Base model to
+`%APPDATA%\JARVIS\voice` by default. Choose Small or both models when needed.
+If a local Windows bundle is present in
 the ignored repository `whisper\Release` and `whisper\models` folders, it uses
-that bundle; otherwise it builds the pinned official whisper.cpp v1.9.6 source.
+that bundle when it contains both `whisper-cli.exe` and `whisper-server.exe`;
+otherwise it builds the pinned official whisper.cpp v1.9.6 source.
 The source-build path requires CMake and Visual Studio Build Tools with the
 **Desktop development with C++** workload.
 
@@ -43,15 +45,34 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install-whisper.ps1
 
 The script is repeatable; use `.\install-whisper.ps1 -Model Small` to install
 only Small, `-Model Both` for both, or `-Force` to rebuild and redownload the
-requested model(s). Whisper uses four CPU threads by default. Select Base or
+requested model(s). The installer builds both the CLI and the persistent
+server. JARVIS preloads
+the selected model in `whisper-server.exe` and sends utterances to that worker,
+avoiding a fresh model load for each command; if the worker is unavailable,
+transcription falls back to `whisper-cli.exe`. Whisper uses four CPU threads by
+default. Select Base or
 Small in **Voice and communication settings**; Small is available after it is
 installed. Set `JARVIS_WHISPER_MODEL=base|small`,
-`JARVIS_WHISPER_BASE_MODEL`, `JARVIS_WHISPER_SMALL_MODEL`, and
-`JARVIS_WHISPER_THREADS` in the repository-root `.env` file to configure the
+`JARVIS_WHISPER_BASE_MODEL`, `JARVIS_WHISPER_SMALL_MODEL`,
+`JARVIS_WHISPER_THREADS`, and `JARVIS_WHISPER_GPU_LAYERS` in the
+repository-root `.env` file to configure the
 runtime (see [`.env.example`](../.env.example)). The model picker preference is
 saved locally. English and Hindi can be explicitly selected; Auto and Hinglish
 use Whisper language auto-detection by default so code-switched speech is not
 forced to Hindi. Mixed-language accuracy still depends on the installed model.
+
+CUDA builds are optional and require the NVIDIA CUDA Toolkit, a compatible
+driver, and `nvcc` on `PATH`:
+
+```powershell
+.\install-whisper.ps1 -Cuda
+```
+
+Set `JARVIS_WHISPER_GPU_LAYERS` to a value from `1` to `32` to request GPU
+offload; `0` leaves execution on CPU. Start conservatively on 4 GB GPUs and
+adjust after checking the runtime diagnostics because model choice and other
+GPU workloads affect available VRAM. A CUDA DLL being present does not prove
+that a GPU was selected successfully.
 The optional **Personal transcription vocabulary** setting adds up to 256
 characters of user-approved names and technical terms to the local decoder
 prompt; it is a hint, not a guarantee. Whisper's no-speech and non-speech token
