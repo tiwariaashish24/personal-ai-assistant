@@ -2,6 +2,7 @@ param(
   [string]$InstallDirectory = (Join-Path $env:APPDATA "JARVIS\voice"),
   [ValidateSet("Base", "Small", "Both")]
   [string]$Model = "Base",
+  [switch]$Cuda,
   [switch]$Force
 )
 
@@ -28,10 +29,18 @@ $selectedModels = if ($Model -eq "Both") { @("base", "small") } else { @($Model.
 if ([string]::IsNullOrWhiteSpace($env:APPDATA)) {
   throw "APPDATA is not set. Run this installer on Windows."
 }
+if ($Cuda -and -not (Get-Command nvcc -ErrorAction SilentlyContinue)) {
+  throw "CUDA installation requires the NVIDIA CUDA Toolkit (nvcc) on PATH. Install a toolkit compatible with your NVIDIA driver, then retry."
+}
 $workDirectory = Join-Path ([System.IO.Path]::GetTempPath()) ("jarvis-whisper-" + [guid]::NewGuid().ToString("N"))
 $binaryPath = Join-Path $InstallDirectory "whisper-cli.exe"
+$serverPath = Join-Path $InstallDirectory "whisper-server.exe"
 $localReleaseDirectory = Join-Path $PSScriptRoot "..\whisper\Release"
 $localBinary = Join-Path $localReleaseDirectory "whisper-cli.exe"
+$localServer = Join-Path $localReleaseDirectory "whisper-server.exe"
+$cudaBackend = Join-Path $InstallDirectory "ggml-cuda.dll"
+$localCudaBackend = Join-Path $localReleaseDirectory "ggml-cuda.dll"
+$ggmlCuda = if ($Cuda) { "ON" } else { "OFF" }
 
 function Test-WhisperExecutable([string]$Path) {
   $stdoutPath = Join-Path $env:TEMP ("jarvis-whisper-" + [guid]::NewGuid().ToString("N") + ".out")
@@ -41,7 +50,7 @@ function Test-WhisperExecutable([string]$Path) {
       -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
     if ($process.ExitCode -ne 0) {
       $diagnostic = Get-Content $stderrPath -Raw -ErrorAction SilentlyContinue
-      throw "whisper-cli.exe failed its startup check (exit $($process.ExitCode)): $diagnostic"
+      throw "Whisper executable failed its startup check (exit $($process.ExitCode)): $diagnostic"
     }
   } finally {
     Remove-Item -LiteralPath $stdoutPath, $stderrPath -Force -ErrorAction SilentlyContinue
@@ -52,6 +61,7 @@ New-Item -ItemType Directory -Path $InstallDirectory -Force | Out-Null
 
 try {
   $binaryInfo = Get-Item $binaryPath -ErrorAction SilentlyContinue
+  $serverInfo = Get-Item $serverPath -ErrorAction SilentlyContinue
   $modelsInstalled = $true
   foreach ($modelName in $selectedModels) {
     $spec = $modelSpecs[$modelName]
@@ -61,18 +71,25 @@ try {
       $modelsInstalled = $false
     }
   }
-  if (-not $Force -and $modelsInstalled -and $binaryInfo) {
+  $cudaAvailable = -not $Cuda -or (Test-Path $cudaBackend -PathType Leaf)
+  if (-not $Force -and $modelsInstalled -and $binaryInfo -and $serverInfo -and $cudaAvailable) {
     Test-WhisperExecutable $binaryPath
-    Write-Output "Whisper.cpp and the requested multilingual model(s) are already installed in $InstallDirectory"
+    Test-WhisperExecutable $serverPath
+    Write-Output "Whisper.cpp CLI, persistent server, and requested multilingual model(s) are already installed in $InstallDirectory"
     exit 0
   }
 
   New-Item -ItemType Directory -Path $workDirectory | Out-Null
-  if ($Force -or -not $binaryInfo) {
-    if (-not $Force -and (Test-Path $localBinary -PathType Leaf)) {
+  if ($Force -or -not $binaryInfo -or -not $serverInfo -or -not $cudaAvailable) {
+    if (-not $Force -and
+        (Test-Path $localBinary -PathType Leaf) -and
+        (Test-Path $localServer -PathType Leaf) -and
+        (-not $Cuda -or (Test-Path $localCudaBackend -PathType Leaf))) {
       Write-Output "Using the local whisper.cpp Windows bundle..."
       Copy-Item $localBinary "$binaryPath.new" -Force
       Move-Item "$binaryPath.new" $binaryPath -Force
+      Copy-Item $localServer "$serverPath.new" -Force
+      Move-Item "$serverPath.new" $serverPath -Force
       Get-ChildItem -Path $localReleaseDirectory -Filter "*.dll" -File |
         Copy-Item -Destination $InstallDirectory -Force
     } else {
@@ -96,25 +113,30 @@ try {
         -DWHISPER_BUILD_IS_DEV=OFF `
         -DWHISPER_BUILD_TESTS=OFF `
         -DWHISPER_BUILD_EXAMPLES=ON `
-        -DWHISPER_BUILD_SERVER=OFF `
+        -DWHISPER_BUILD_SERVER=ON `
         -DBUILD_SHARED_LIBS=OFF `
-        -DGGML_CUDA=OFF `
+        "-DGGML_CUDA=$ggmlCuda" `
         -DGGML_NATIVE=ON
       if ($LASTEXITCODE -ne 0) {
         throw "CMake configuration failed. Confirm the Visual Studio C++ build tools are installed."
       }
 
-      Write-Output "Building CPU-optimized whisper-cli (4 build workers)..."
-      & cmake --build $buildDirectory --config Release --target whisper-cli --parallel 4
+      Write-Output "Building whisper-cli and persistent whisper-server with CUDA=$ggmlCuda (4 build workers)..."
+      & cmake --build $buildDirectory --config Release --target whisper-cli whisper-server --parallel 4
       if ($LASTEXITCODE -ne 0) {
-        throw "whisper-cli build failed."
+        throw "whisper-cli or whisper-server build failed."
       }
       $builtBinary = Join-Path $buildDirectory "bin\whisper-cli.exe"
-      if (-not (Test-Path $builtBinary -PathType Leaf)) {
-        throw "The whisper-cli build completed without producing whisper-cli.exe."
+      $builtServer = Join-Path $buildDirectory "bin\whisper-server.exe"
+      if (-not (Test-Path $builtBinary -PathType Leaf) -or -not (Test-Path $builtServer -PathType Leaf)) {
+        throw "The Whisper build completed without producing both whisper-cli.exe and whisper-server.exe."
       }
       Copy-Item $builtBinary "$binaryPath.new" -Force
       Move-Item "$binaryPath.new" $binaryPath -Force
+      Copy-Item $builtServer "$serverPath.new" -Force
+      Move-Item "$serverPath.new" $serverPath -Force
+      Get-ChildItem -Path (Join-Path $buildDirectory "bin") -Filter "*.dll" -File |
+        Copy-Item -Destination $InstallDirectory -Force
     }
   }
 
@@ -151,7 +173,10 @@ try {
   }
 
   Test-WhisperExecutable $binaryPath
-  Write-Output "Whisper.cpp is ready: $binaryPath"
+  Test-WhisperExecutable $serverPath
+  Write-Output "Whisper.cpp CLI is ready: $binaryPath"
+  Write-Output "Persistent Whisper server is ready: $serverPath"
+  Write-Output "CUDA build: $ggmlCuda"
   foreach ($modelName in $selectedModels) {
     Write-Output "Multilingual model is ready: $(Join-Path $InstallDirectory $modelSpecs[$modelName].File)"
   }

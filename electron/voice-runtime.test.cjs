@@ -45,6 +45,7 @@ test("offline voice defaults to the multilingual base model and bounded CPU thre
     assert.equal(runtime.modelPath, path.join(voiceDirectory, "ggml-base.bin"));
     assert.equal(runtime.selectedModel, "base");
     assert.equal(runtime.whisperThreads, 4);
+    assert.equal(runtime.whisperGpuLayers, 0);
     assert.equal(runtime.hinglishLanguage, "auto");
   } finally {
     await fs.rm(voiceDirectory, { recursive: true, force: true });
@@ -108,6 +109,35 @@ test("offline voice rejects invalid thread limits", async () => {
   await assert.rejects(runtime.initialize(), /between 1 and 16/);
 });
 
+test("offline voice validates and forwards the configured CUDA layer count", async () => {
+  const invalidRuntime = new VoiceRuntime({ voiceDirectory: "unused" });
+  invalidRuntime.environment.JARVIS_WHISPER_GPU_LAYERS = "33";
+  await assert.rejects(invalidRuntime.initialize(), /JARVIS_WHISPER_GPU_LAYERS must be an integer between 0 and 32/);
+
+  let whisperArguments;
+  const runtime = new VoiceRuntime({
+    voiceDirectory: "unused",
+    platform: "win32",
+    spawnProcess: (_binary, args) => {
+      whisperArguments = args;
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      setImmediate(() => {
+        child.stdout.end("recognized speech\n");
+        setImmediate(() => child.emit("close", 0));
+      });
+      return child;
+    },
+  });
+  runtime.environment.JARVIS_WHISPER_GPU_LAYERS = "8";
+  await runtime.initialize();
+  runtime.binaryPath = "whisper-cli.exe";
+  runtime.modelPath = "ggml-base.bin";
+  assert.equal(await runtime.runWhisper("recording.wav", "en"), "recognized speech");
+  assert.equal(whisperArguments[whisperArguments.indexOf("-ngl") + 1], "8");
+});
+
 function fakeSpeechServerChild() {
   const child = new EventEmitter();
   child.stdin = new PassThrough();
@@ -166,6 +196,7 @@ test("offline transcription uses configured threads without wake-word prompt bia
   runtime.binaryPath = "whisper-cli.exe";
   runtime.modelPath = "ggml-base.bin";
   runtime.whisperThreads = 3;
+  runtime.whisperGpuLayers = 0;
   const transcript = await runtime.runWhisper("recording.wav", "en");
   assert.equal(transcript, "recognized speech");
   assert.deepEqual(whisperArguments.slice(0, 7), [
@@ -173,7 +204,7 @@ test("offline transcription uses configured threads without wake-word prompt bia
   ]);
   assert.equal(whisperArguments.includes("--prompt"), false);
   assert.equal(whisperArguments[7], "3");
-  assert.deepEqual(whisperArguments.slice(8, 17), [
+  assert.deepEqual(whisperArguments.slice(10, 19), [
     "-nth", "0.6", "-et", "2.4", "-bs", "1", "-bo", "1", "-sns",
   ]);
 });
