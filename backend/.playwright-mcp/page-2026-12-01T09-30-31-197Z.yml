@@ -1,0 +1,476 @@
+- generic [ref=e2]:
+  - banner [ref=e4]:
+    - generic [ref=e6]:
+      - generic [ref=e7]:
+        - button "Guide" [active] [ref=e9] [cursor=pointer]
+        - generic [ref=e11]:
+          - link "YouTube Home" [ref=e12] [cursor=pointer]:
+            - /url: /
+          - generic [ref=e16]: IN
+        - button "Skip navigation" [ref=e20] [cursor=pointer]
+      - generic [ref=e24]:
+        - search [ref=e25]:
+          - generic [ref=e27]:
+            - generic [ref=e28]:
+              - combobox "Search" [ref=e30]: I Know Travis Hills Court
+              - button "Clear search query" [ref=e32] [cursor=pointer]
+            - button "Search" [ref=e37] [cursor=pointer]
+        - generic [ref=e40]:
+          - button "Search with your voice" [ref=e42] [cursor=pointer]
+          - tooltip "tooltip"
+  - navigation [ref=e51]
+  - main [ref=e53]:
+    - generic [ref=e54]:
+      - generic [ref=e56]:
+        - tablist [ref=e61]:
+          - tab "All" [selected] [ref=e64] [cursor=pointer]
+          - tab "Shorts" [ref=e69] [cursor=pointer]
+          - tab "Unwatched" [ref=e74] [cursor=pointer]
+          - tab "Watched" [ref=e79] [cursor=pointer]
+          - tab "Videos" [ref=e84] [cursor=pointer]
+          - tab "Recently uploaded" [ref=e89] [cursor=pointer]
+          - tab "Live" [ref=e94] [cursor=pointer]
+        - generic [ref=e98]:
+          - button "Search filters" [ref=e100] [cursor=pointer]:
+            - generic: Filters
+          - tooltip "tooltip"
+      - generic [ref=e109]:
+        - generic [ref=e111]:
+          - link [aria-hidden] [ref=e113] [cursor=pointer]:
+            - /url: /watch?v=X7aF3nZOS98&list=RDX7aF3nZOS98&start_radio=1&pp=ygUZSSBLbm93IFRyYXZpcyBIaWxscyBDb3VydKAHAdIHCQlGCAGHKiGM7w%3D%3D
+            - img [ref=e118]:
+              - generic [aria-hidden] [ref=e120]: 3:47
+            - generic: Now playing
+          - generic [ref=e121] [cursor=pointer]:
+            - generic [ref=e122]:
+              - heading [level=3] [ref=e124]:
+                - link "Travis Scott - I KNOW ? (Official Music Video) 3 minutes, 47 seconds" [ref=e125]:
+                  - /url: /watch?v=X7aF3nZOS98&list=RDX7aF3nZOS98&start_radio=1&pp=ygUZSSBLbm93IFRyYXZpcyBIaWxscyBDb3VydKAHAdIHCQlGCAGHKiGM7w%3D%3D
+                  - text: Travis Scott - I KNOW ? (Official Music Video)
+              - generic [ref=e128]:
+                - generic [ref=e129]: 89M
+                - generic [ref=e130]: •2y ago
+            - generic [ref=e131]:
+              - link "Go to channel TravisScottVEVO" [ref=e132]:
+                - /url: /channel/UCtxdfwb9wfkoGocVUAJ-Bmg
+              - generic [ref=e134]:
+                - link "Travis Scott" [ref=e138]:
+                  - /url: /channel/UCtxdfwb9wfkoGocVUAJ-Bmg
+                - img "Official Artist Channel" [ref=e143]
+            - generic [ref=e145]:
+              - generic [ref=e146]: "Travis Scott - I KNOW ? (Official Music Video) \"UTOPIA\" available at: https://TravisScott.lnk.to/UTOPIA Directed by Dave Meyers ..."
+              - tooltip "tooltip"
+            - img "4K" [ref=e151]:
+              - generic [aria-hidden] [ref=e152]: 4K
+        - generic [ref=e154]:
+          - link [aria-hidden] [ref=e156] [cursor=pointer]:
+            - /url: /watch?v=0MnUD2Nu72s&list=RD0MnUD2Nu72s&start_radio=1&pp=ygUZSSBLbm93IFRyYXZpcyBIaWxscyBDb3VydKAHAQ%3D%3D
+            - img [ref=e161]:
+              - generic [aria-hidden] [ref=e163]: 3:32
+            - generic: Now playing
+          - generic [ref=e164] [cursor=pointer]:
+            - generic [ref=e165]:
+              - heading [level=3] [ref=e167]:
+                - link "I Know ? (Clean) - Travis Scott 3 minutes, 32 seconds" [ref=e168]:
+                  - /url: /watch?v=0MnUD2Nu72s&list=RD0MnUD2Nu72s&start_radio=1&pp=ygUZSSBLbm93IFRyYXZpcyBIaWxscyBDb3VydKAHAQ%3D%3D
+                  - text: I Know ? (Clean) - Travis Scott
+              - generic [ref=e171]:
+                - generic [ref=e172]: 11K
+                - generic [ref=e173]: •3y ago
+            - generic [ref=e174]:
+              - link "Go to channel Anthony Lee 69" [ref=e175]:
+                - /url: /@anthonylee69
+              - link "Anthony Lee 69" [ref=e181]:
+                - /url: /@anthonylee69
+            - generic [ref=e182]:
+              - generic [ref=e183]: I do not own this. All of this belongs to Travis Scott (Here is the whole UTOPIA album in clean) ...
+              - tooltip "tooltip"
+        - generic [ref=e185]:
+          - link [aria-hidden] [ref=e187] [cursor=pointer]:
+            - /url: /watch?v=BuNBLjJzRoo&list=RDBuNBLjJzRoo&start_radio=1&pp=ygUZSSBLbm93IFRyYXZpcyBIaWxscyBDb3VydKAHAQ%3D%3D
+            - img [ref=e192]:
+              - generic [aria-hidden] [ref=e194]: 5:06
+            - generic: Now playing
+          - generic [ref=e195] [cursor=pointer]:
+            - generic [ref=e196]:
+              - heading [level=3] [ref=e198]:
+                - link "Travis Scott - 90210 (Official Video) ft. Kacy Hill 5 minutes, 6 seconds" [ref=e199]:
+                  - /url: /watch?v=BuNBLjJzRoo&list=RDBuNBLjJzRoo&start_radio=1&pp=ygUZSSBLbm93IFRyYXZpcyBIaWxscyBDb3VydKAHAQ%3D%3D
+                  - text: Travis Scott - 90210 (Official Video) ft. Kacy Hill
+              - generic [ref=e202]:
+                - generic [ref=e203]: 71M
+                - generic [ref=e204]: •10y ago
+            - generic [ref=e205]:
+              - link "Go to channel TravisScottVEVO" [ref=e206]:
+                - /url: /channel/UCtxdfwb9wfkoGocVUAJ-Bmg
+              - generic [ref=e208]:
+                - link "Travis Scott" [ref=e212]:
+                  - /url: /channel/UCtxdfwb9wfkoGocVUAJ-Bmg
+                - img "Official Artist Channel" [ref=e217]
+            - generic [ref=e219]:
+              - generic [ref=e220]: "\"90120\" Official Video by Travis Scott feat. Kacy Hill Listen to Travis Scott: https://TravisScott.lnk.to/listenYD Subscribe to the official ..."
+              - tooltip "tooltip"
+        - generic [ref=e222]:
+          - link [aria-hidden] [ref=e224] [cursor=pointer]:
+            - /url: /watch?v=fmdLsdmYzTo&list=RDfmdLsdmYzTo&start_radio=1&pp=ygUZSSBLbm93IFRyYXZpcyBIaWxscyBDb3VydKAHAQ%3D%3D
+          - generic [ref=e226] [cursor=pointer]:
+            - generic [ref=e227]:
+              - heading [level=3] [ref=e229]:
+                - link "Travis Scott - I KNOW ? (Official Audio) 3 minutes, 34 seconds" [ref=e230]:
+                  - /url: /watch?v=fmdLsdmYzTo&list=RDfmdLsdmYzTo&start_radio=1&pp=ygUZSSBLbm93IFRyYXZpcyBIaWxscyBDb3VydKAHAQ%3D%3D
+                  - text: Travis Scott - I KNOW ? (Official Audio)
+              - generic [ref=e233]:
+                - generic [ref=e234]: 51M
+                - generic [ref=e235]: •3y ago
+            - generic [ref=e236]:
+              - link "Go to channel TravisScottVEVO" [ref=e237]:
+                - /url: /channel/UCtxdfwb9wfkoGocVUAJ-Bmg
+              - generic [ref=e239]:
+                - link "Travis Scott" [ref=e243]:
+                  - /url: /channel/UCtxdfwb9wfkoGocVUAJ-Bmg
+                - img "Official Artist Channel" [ref=e248]
+            - generic [ref=e250]:
+              - generic [ref=e251]: "Travis Scott - I KNOW ? (Official Audio) \"UTOPIA\" available at: https://TravisScott.lnk.to/UTOPIA Travis Scott online: ..."
+              - tooltip "tooltip"
+        - generic [ref=e253]:
+          - link [aria-hidden] [ref=e255] [cursor=pointer]:
+            - /url: /watch?v=_EyZUTDAH0U&list=RD_EyZUTDAH0U&start_radio=1&pp=ygUZSSBLbm93IFRyYXZpcyBIaWxscyBDb3VydKAHAQ%3D%3D
+          - generic [ref=e257] [cursor=pointer]:
+            - generic [ref=e258]:
+              - heading [level=3] [ref=e260]:
+                - link "Travis Scott - BUTTERFLY EFFECT (Official Video) 3 minutes, 33 seconds" [ref=e261]:
+                  - /url: /watch?v=_EyZUTDAH0U&list=RD_EyZUTDAH0U&start_radio=1&pp=ygUZSSBLbm93IFRyYXZpcyBIaWxscyBDb3VydKAHAQ%3D%3D
+                  - text: Travis Scott - BUTTERFLY EFFECT (Official Video)
+              - generic [ref=e264]:
+                - generic [ref=e265]: 565M
+                - generic [ref=e266]: •9y ago
+            - generic [ref=e267]:
+              - link "Go to channel TravisScottVEVO" [ref=e268]:
+                - /url: /channel/UCtxdfwb9wfkoGocVUAJ-Bmg
+              - generic [ref=e269]:
+                - link "Travis Scott" [ref=e273]:
+                  - /url: /channel/UCtxdfwb9wfkoGocVUAJ-Bmg
+                - img "Official Artist Channel" [ref=e278]
+            - generic [ref=e280]:
+              - text: "\"Butterfly Effect\" available at iTunes http://smarturl.it/ButterflyEffect_iT Apple Music http://smarturl.it/BufferflyEffect_AM Spotify ..."
+              - tooltip "tooltip"
+        - generic [ref=e282]:
+          - link [aria-hidden] [ref=e284] [cursor=pointer]:
+            - /url: /watch?v=_VRyoaNF9sk&list=RD_VRyoaNF9sk&start_radio=1&pp=ygUZSSBLbm93IFRyYXZpcyBIaWxscyBDb3VydKAHAQ%3D%3D
+          - generic [ref=e286] [cursor=pointer]:
+            - generic [ref=e287]:
+              - heading [level=3] [ref=e289]:
+                - link "Travis Scott feat. Young Thug & M.I.A. - FRANCHISE (Official Music Video) 3 minutes, 56 seconds" [ref=e290]:
+                  - /url: /watch?v=_VRyoaNF9sk&list=RD_VRyoaNF9sk&start_radio=1&pp=ygUZSSBLbm93IFRyYXZpcyBIaWxscyBDb3VydKAHAQ%3D%3D
+                  - text: Travis Scott feat. Young Thug & M.I.A. - FRANCHISE (Official Music Video)
+              - generic [ref=e293]:
+                - generic [ref=e294]: 184M
+                - generic [ref=e295]: •6y ago
+            - generic [ref=e296]:
+              - link "Go to channel TravisScottVEVO" [ref=e297]:
+                - /url: /channel/UCtxdfwb9wfkoGocVUAJ-Bmg
+              - generic [ref=e298]:
+                - link "Travis Scott" [ref=e302]:
+                  - /url: /channel/UCtxdfwb9wfkoGocVUAJ-Bmg
+                - img "Official Artist Channel" [ref=e307]
+            - generic [ref=e309]:
+              - generic [ref=e310]: "\"FRANCHISE\" available at: https://TravisScott.lnk.to/FRANCHISE Directed by Travis Scott Shot by White Trash Tyler & Jordan ..."
+              - tooltip "tooltip"
+            - generic [ref=e312]:
+              - img "4K" [ref=e315]:
+                - generic [aria-hidden] [ref=e316]: 4K
+              - img "Closed captions" [ref=e319]:
+                - generic [aria-hidden] [ref=e320]: CC
+        - generic [ref=e322]:
+          - link [aria-hidden] [ref=e324] [cursor=pointer]:
+            - /url: /watch?v=pildU9lK6vM&list=RDpildU9lK6vM&start_radio=1&pp=ygUZSSBLbm93IFRyYXZpcyBIaWxscyBDb3VydKAHAQ%3D%3D
+          - generic [ref=e326] [cursor=pointer]:
+            - generic [ref=e327]:
+              - heading [level=3] [ref=e329]:
+                - link "Travis Scott - MY EYES (Official Audio) 4 minutes, 13 seconds" [ref=e330]:
+                  - /url: /watch?v=pildU9lK6vM&list=RDpildU9lK6vM&start_radio=1&pp=ygUZSSBLbm93IFRyYXZpcyBIaWxscyBDb3VydKAHAQ%3D%3D
+                  - text: Travis Scott - MY EYES (Official Audio)
+              - generic [ref=e333]:
+                - generic [ref=e334]: 65M
+                - generic [ref=e335]: •3y ago
+            - generic [ref=e336]:
+              - link "Go to channel TravisScottVEVO" [ref=e337]:
+                - /url: /channel/UCtxdfwb9wfkoGocVUAJ-Bmg
+              - generic [ref=e338]:
+                - link "Travis Scott" [ref=e342]:
+                  - /url: /channel/UCtxdfwb9wfkoGocVUAJ-Bmg
+                - img "Official Artist Channel" [ref=e347]
+            - generic [ref=e349]:
+              - generic [ref=e350]: "Travis Scott - MY EYES (Official Audio) \"UTOPIA\" available at: https://TravisScott.lnk.to/UTOPIA Travis Scott online: ..."
+              - tooltip "tooltip"
+        - generic [ref=e352]:
+          - link [aria-hidden] [ref=e354] [cursor=pointer]:
+            - /url: /watch?v=yEyBe4yZd3Q&list=RDyEyBe4yZd3Q&start_radio=1&pp=ygUZSSBLbm93IFRyYXZpcyBIaWxscyBDb3VydKAHAQ%3D%3D
+          - generic [ref=e356] [cursor=pointer]:
+            - generic [ref=e357]:
+              - heading [level=3] [ref=e359]:
+                - link "Travis Scott - I Know (Official Video) 7 minutes, 59 seconds" [ref=e360]:
+                  - /url: /watch?v=yEyBe4yZd3Q&list=RDyEyBe4yZd3Q&start_radio=1&pp=ygUZSSBLbm93IFRyYXZpcyBIaWxscyBDb3VydKAHAQ%3D%3D
+                  - text: Travis Scott - I Know (Official Video)
+              - generic [ref=e363]:
+                - generic [ref=e364]: "333"
+                - generic [ref=e365]: •2w ago
+            - generic [ref=e366]:
+              - link "Go to channel Raspy Therapy" [ref=e367]:
+                - /url: /@RaspyTherapy-u2b7t
+              - link "Raspy Therapy" [ref=e372]:
+                - /url: /@RaspyTherapy-u2b7t
+            - generic [ref=e373]:
+              - generic [ref=e374]: I Know” by Travis Scott brings a captivating blend of atmospheric production, confidence, and unforgettable hip-hop vibes.
+              - tooltip "tooltip"
+        - generic [ref=e375]:
+          - heading "Shorts" [level=2] [ref=e383]
+          - generic [ref=e385]:
+            - generic [ref=e388]:
+              - link [aria-hidden] [ref=e389] [cursor=pointer]:
+                - /url: /shorts/XYHfp8J6p5o
+                - img [ref=e394]:
+                  - generic [aria-hidden] [ref=e395]: New
+              - generic [ref=e396] [cursor=pointer]:
+                - generic [ref=e397]:
+                  - heading [level=3] [ref=e398]:
+                    - link "Travis Scott Says New Album Is Coming, But No Title, No Date, Kanye Link Only Rumor" [ref=e399]:
+                      - /url: /shorts/XYHfp8J6p5o
+                  - generic [aria-hidden] [ref=e400]: 30 views · 17h ago
+                - button "More actions" [ref=e402]
+            - generic [ref=e408]:
+              - link [aria-hidden] [ref=e409] [cursor=pointer]:
+                - /url: /shorts/sL-uldN6ZNk
+              - generic [ref=e413] [cursor=pointer]:
+                - generic [ref=e414]:
+                  - heading [level=3] [ref=e415]:
+                    - link "I Know | Travis Scott" [ref=e416]:
+                      - /url: /shorts/sL-uldN6ZNk
+                  - generic [aria-hidden] [ref=e417]: 75K views · 2y ago
+                - button "More actions" [ref=e419]
+            - generic [ref=e425]:
+              - link [aria-hidden] [ref=e426] [cursor=pointer]:
+                - /url: /shorts/nIak4WAAmE4
+                - img [ref=e431]:
+                  - generic [aria-hidden] [ref=e432]: New
+              - generic [ref=e433] [cursor=pointer]:
+                - generic [ref=e434]:
+                  - heading [level=3] [ref=e435]:
+                    - 'link "Travis Scott is feeling love galore while spending time with his kids. (🎥: Instagram/travisscott)" [ref=e436]':
+                      - /url: /shorts/nIak4WAAmE4
+                  - generic [aria-hidden] [ref=e437]: 37K views · 1d ago
+                - button "More actions" [ref=e439]
+            - generic [ref=e445]:
+              - link [aria-hidden] [ref=e446] [cursor=pointer]:
+                - /url: /shorts/N3S3ZG1qP2A
+                - img [ref=e451]:
+                  - generic [aria-hidden] [ref=e452]: New
+              - generic [ref=e453] [cursor=pointer]:
+                - generic [ref=e454]:
+                  - heading [level=3] [ref=e455]:
+                    - link "Travis Scott Courtside Distraction" [ref=e456]:
+                      - /url: /shorts/N3S3ZG1qP2A
+                  - generic [aria-hidden] [ref=e457]: 8 views · 9h ago
+                - button "More actions" [ref=e459]
+            - generic [ref=e465]:
+              - link [aria-hidden] [ref=e466] [cursor=pointer]:
+                - /url: /shorts/REZIfqndRsQ
+              - generic [ref=e470] [cursor=pointer]:
+                - generic [ref=e471]:
+                  - heading [level=3] [ref=e472]:
+                    - link "⚖️ Travis Scott to Supreme Court" [ref=e473]:
+                      - /url: /shorts/REZIfqndRsQ
+                  - generic [aria-hidden] [ref=e474]: 21K views · 8mo ago
+                - button "More actions" [ref=e476]
+        - generic [ref=e481]:
+          - link [ref=e483] [cursor=pointer]:
+            - /url: /@TravisScottXX
+          - generic [ref=e486]:
+            - link "Travis Scott Official Artist Channel @TravisScottXX•20.9M subscribers JACKBOYS 2 OUT NOW https://JackBoys.lnk.to/JB2." [ref=e487] [cursor=pointer]:
+              - /url: /@TravisScottXX
+              - generic [ref=e488]:
+                - generic [ref=e489]:
+                  - generic [ref=e490]: Travis Scott
+                  - img "Official Artist Channel" [ref=e497]
+                - generic [ref=e499]: "@TravisScottXX•20.9M subscribers"
+                - generic [ref=e500]: JACKBOYS 2 OUT NOW https://JackBoys.lnk.to/JB2.
+            - link "Subscribe" [ref=e505] [cursor=pointer]:
+              - /url: https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26app%3Ddesktop%26hl%3Den%26next%3D%252Fresults%253Fsearch_query%253DI%252BKnow%252BTravis%252BHills%252BCourt%26continue_action%3DQUlxb01IWjhxM1g1aHkzdnU4RDNwc01UeFNGV3xBQnJ0NjltT0NsNnpxQ2RlYm9XUkhyUzBmcm82N3U5cmlfdzNPWE1lOVI4ZlpFN0dJTXVGZ1ZENEJtNnF1SERyWW81eU5DX1ZyRDRUTC1hS3B0Nkt1Z2I1bVRDUEZZajkwN05DQzBxY3djQkgxVkhqb25BOUVMajdTVG5wNkxUeF83VmhGa2ZnOGZxbFF5eWpxMTZ2YWh6a3lFbVR3V3lLTjlFbXlRNEF5NHcybzdJd2wzYlFhSmE2ME53&hl=en
+        - generic [ref=e510]:
+          - link [ref=e512] [cursor=pointer]:
+            - /url: /@travishill9212
+          - generic [ref=e515]:
+            - link "Travis Hill @travishill9212•52 subscribers Hey! Welcome to my channel where we go over all things movies and music and more! Podcasts, reviews, comedy content, etc." [ref=e516] [cursor=pointer]:
+              - /url: /@travishill9212
+              - generic [ref=e517]:
+                - generic [ref=e518]: Travis Hill
+                - generic [ref=e522]: "@travishill9212•52 subscribers"
+                - generic [ref=e523]: Hey! Welcome to my channel where we go over all things movies and music and more! Podcasts, reviews, comedy content, etc.
+            - link "Subscribe" [ref=e528] [cursor=pointer]:
+              - /url: https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26app%3Ddesktop%26hl%3Den%26next%3D%252Fresults%253Fsearch_query%253DI%252BKnow%252BTravis%252BHills%252BCourt%26continue_action%3DQUlxb01IWjJIRXpJaG1VOWV0VUNDclJfMkt4aHxBQnJ0NjlrOU5FbTN6ampaTEtmNDZPaWdBZXpPbzJ1UUZHZ1BZVnJnSDFMR2h5YVJLNnZoVDNiWFFsQUNocFhiTjEwd3Y0ZGpYeXpSdWI0OTZoS2haX3ZXb2E0RDFZM04wR19McHlVcnQydzBadjNLX1dvNl8yeEZmU3VUS2MzRFBlTVhxZGNRcldFZmtGM3VuV0l3cnhpaWpQakp2eGRfSUpTTU1MWTRxLUw3eGhVX1RyQW9sUmF6YkZV&hl=en
+        - generic [ref=e533]:
+          - link [aria-hidden] [ref=e535] [cursor=pointer]:
+            - /url: /watch?v=HpsDrJjEOdc&list=RDHpsDrJjEOdc&start_radio=1&pp=ygUZSSBLbm93IFRyYXZpcyBIaWxscyBDb3VydKAHAdIHCQlGCAGHKiGM7w%3D%3D
+          - generic [ref=e537] [cursor=pointer]:
+            - generic [ref=e538]:
+              - heading [level=3] [ref=e540]:
+                - link "Travis Scott - I Know? (Lyrics) 3 minutes, 32 seconds" [ref=e541]:
+                  - /url: /watch?v=HpsDrJjEOdc&list=RDHpsDrJjEOdc&start_radio=1&pp=ygUZSSBLbm93IFRyYXZpcyBIaWxscyBDb3VydKAHAdIHCQlGCAGHKiGM7w%3D%3D
+                  - text: Travis Scott - I Know? (Lyrics)
+              - generic [ref=e544]:
+                - generic [ref=e545]: 197K
+                - generic [ref=e546]: •3y ago
+            - generic [ref=e547]:
+              - link "Go to channel Blissful Mind" [ref=e548]:
+                - /url: /@BlissfulMind.
+              - link "Blissful Mind" [ref=e553]:
+                - /url: /@BlissfulMind.
+            - generic [ref=e554]:
+              - generic [ref=e555]: "Travis Scott - I Know? (Lyrics) Listen to \"I Know?\" on Spotify: ..."
+              - tooltip "tooltip"
+        - generic [ref=e556]:
+          - heading "Shorts" [level=2] [ref=e564]
+          - generic [ref=e565]:
+            - generic [ref=e566]:
+              - generic [ref=e569]:
+                - link [aria-hidden] [ref=e570] [cursor=pointer]:
+                  - /url: /shorts/xkR40qkjCzs
+                  - img [ref=e575]:
+                    - generic [aria-hidden] [ref=e576]: New
+                - generic [ref=e577] [cursor=pointer]:
+                  - generic [ref=e578]:
+                    - heading [level=3] [ref=e579]:
+                      - link "Travis Scott - Artist Review | Rating His Discography" [ref=e580]:
+                        - /url: /shorts/xkR40qkjCzs
+                    - generic [aria-hidden] [ref=e581]: 831 views · 17h ago
+                  - button "More actions" [ref=e583]
+              - generic [ref=e589]:
+                - link [aria-hidden] [ref=e590] [cursor=pointer]:
+                  - /url: /shorts/6W7_Gh1isRc
+                  - img [ref=e595]:
+                    - generic [aria-hidden] [ref=e596]: New
+                - generic [ref=e597] [cursor=pointer]:
+                  - generic [ref=e598]:
+                    - heading [level=3] [ref=e599]:
+                      - link "Travis Scott performs “Ya Hit” for the FIRST TIME at the GTA VI Festival" [ref=e600]:
+                        - /url: /shorts/6W7_Gh1isRc
+                    - generic [aria-hidden] [ref=e601]: 1.9K views · 1d ago
+                  - button "More actions" [ref=e603]
+              - generic [ref=e609]:
+                - link [aria-hidden] [ref=e610] [cursor=pointer]:
+                  - /url: /shorts/2jsNJwnWBTA
+                  - img [ref=e615]:
+                    - generic [aria-hidden] [ref=e616]: New
+                - generic [ref=e617] [cursor=pointer]:
+                  - generic [ref=e618]:
+                    - heading [level=3] [ref=e619]:
+                      - 'link "Travis Scott - Burn This Sh*t Down 🔥 EDM Remix #shorts" [ref=e620]':
+                        - /url: /shorts/2jsNJwnWBTA
+                    - generic [aria-hidden] [ref=e621]: 51 views · 14h ago
+                  - button "More actions" [ref=e623]
+              - generic [ref=e629]:
+                - link [aria-hidden] [ref=e630] [cursor=pointer]:
+                  - /url: /shorts/t8jpK93tLOE
+                  - img [ref=e635]:
+                    - generic [aria-hidden] [ref=e636]: New
+                - generic [ref=e637] [cursor=pointer]:
+                  - generic [ref=e638]:
+                    - heading [level=3] [ref=e639]:
+                      - link "When Travis Scott Turned ROME Into an EARTHQUAKE 🌋😳" [ref=e640]:
+                        - /url: /shorts/t8jpK93tLOE
+                    - generic [aria-hidden] [ref=e641]: No views · 4h ago
+                  - button "More actions" [ref=e643]
+              - generic [ref=e649]:
+                - link [aria-hidden] [ref=e650] [cursor=pointer]:
+                  - /url: /shorts/wn3DZn2pS4I
+                  - img [ref=e655]:
+                    - generic [aria-hidden] [ref=e656]: New
+                - generic [ref=e657] [cursor=pointer]:
+                  - generic [ref=e658]:
+                    - heading [level=3] [ref=e659]:
+                      - link "Travis Scott Caused an Earthquake, Yet Once Played for 5 People @ChrisHeynShow" [ref=e660]:
+                        - /url: /shorts/wn3DZn2pS4I
+                    - generic [aria-hidden] [ref=e661]: 619 views · 15h ago
+                  - button "More actions" [ref=e663]
+            - generic [ref=e667]:
+              - generic [ref=e670]:
+                - link [aria-hidden] [ref=e671] [cursor=pointer]:
+                  - /url: /shorts/RQ5liWPEM3A
+                  - img [ref=e676]:
+                    - generic [aria-hidden] [ref=e677]: New
+                - generic [ref=e678] [cursor=pointer]:
+                  - generic [ref=e679]:
+                    - heading [level=3] [ref=e680]:
+                      - 'link "Sicko Mode Facts You Didn''t Know: Travis Scott ft. Drake #shorts" [ref=e681]':
+                        - /url: /shorts/RQ5liWPEM3A
+                    - generic [aria-hidden] [ref=e682]: 1.2K views · 6d ago
+                  - button "More actions" [ref=e684]
+              - generic [ref=e690]:
+                - link [aria-hidden] [ref=e691] [cursor=pointer]:
+                  - /url: /shorts/laXK_zHx8jI
+                - generic [ref=e695] [cursor=pointer]:
+                  - generic [ref=e696]:
+                    - heading [level=3] [ref=e697]:
+                      - 'link "DO YOU KNOW WHO I AM? Yes, we do, now get off the court! #court #arena #security #travisscott" [ref=e698]':
+                        - /url: /shorts/laXK_zHx8jI
+                    - generic [aria-hidden] [ref=e699]: 1K views · 1y ago
+                  - button "More actions" [ref=e701]
+              - generic [ref=e707]:
+                - link [aria-hidden] [ref=e708] [cursor=pointer]:
+                  - /url: /shorts/6R24tlHnOEs
+                  - img [ref=e713]:
+                    - generic [aria-hidden] [ref=e714]: New
+                - generic [ref=e715] [cursor=pointer]:
+                  - generic [ref=e716]:
+                    - heading [level=3] [ref=e717]:
+                      - link "Travis Scott Squeezed Into Caitlin Clark's Sneakers! 😂👟" [ref=e718]:
+                        - /url: /shorts/6R24tlHnOEs
+                    - generic [aria-hidden] [ref=e719]: 5 views · 16h ago
+                  - button "More actions" [ref=e721]
+              - generic [ref=e727]:
+                - link [aria-hidden] [ref=e728] [cursor=pointer]:
+                  - /url: /shorts/NRRfZNGLxYc
+                  - img [ref=e733]:
+                    - generic [aria-hidden] [ref=e734]: New
+                - generic [ref=e735] [cursor=pointer]:
+                  - generic [ref=e736]:
+                    - heading [level=3] [ref=e737]:
+                      - 'link "Travis Scott’s 7-Carat Diamonds and a Sanctuary Revelation #shorts" [ref=e738]':
+                        - /url: /shorts/NRRfZNGLxYc
+                    - generic [aria-hidden] [ref=e739]: 1.3K views · 1d ago
+                  - button "More actions" [ref=e741]
+              - generic [ref=e747]:
+                - link [aria-hidden] [ref=e748] [cursor=pointer]:
+                  - /url: /shorts/iAmASH0O9Vw
+                  - img [ref=e753]:
+                    - generic [aria-hidden] [ref=e754]: New
+                - generic [ref=e755] [cursor=pointer]:
+                  - generic [ref=e756]:
+                    - heading [level=3] [ref=e757]:
+                      - link "Drake Went STUPID on SICKO MODE… Just Look at Travis" [ref=e758]:
+                        - /url: /shorts/iAmASH0O9Vw
+                    - generic [aria-hidden] [ref=e759]: 1K views · 7h ago
+                  - button "More actions" [ref=e761]
+          - button "Show more" [ref=e768] [cursor=pointer]
+        - generic [ref=e773]:
+          - link [aria-hidden] [ref=e775] [cursor=pointer]:
+            - /url: /watch?v=zptRsa1pqsk&list=RDzptRsa1pqsk&start_radio=1&pp=ygUZSSBLbm93IFRyYXZpcyBIaWxscyBDb3VydKAHAQ%3D%3D
+          - generic [ref=e777] [cursor=pointer]:
+            - generic [ref=e778]:
+              - heading [level=3] [ref=e780]:
+                - link "Travis Scott - TIL FURTHER NOTICE (Official Audio) ft. James Blake, 21 Savage 5 minutes, 17 seconds" [ref=e781]:
+                  - /url: /watch?v=zptRsa1pqsk&list=RDzptRsa1pqsk&start_radio=1&pp=ygUZSSBLbm93IFRyYXZpcyBIaWxscyBDb3VydKAHAQ%3D%3D
+                  - text: Travis Scott - TIL FURTHER NOTICE (Official Audio) ft. James Blake, 21 Savage
+              - generic [ref=e784]:
+                - generic [ref=e785]: 34M
+                - generic [ref=e786]: •3y ago
+            - generic [ref=e787]:
+              - link "Go to channel TravisScottVEVO" [ref=e788]:
+                - /url: /channel/UCtxdfwb9wfkoGocVUAJ-Bmg
+              - generic [ref=e789]:
+                - link "Travis Scott" [ref=e793]:
+                  - /url: /channel/UCtxdfwb9wfkoGocVUAJ-Bmg
+                - img "Official Artist Channel" [ref=e798]
+            - generic [ref=e800]:
+              - generic [ref=e801]: "Travis Scott feat. James Blake & 21 Savage - TIL FURTHER NOTICE (Official Audio) \"UTOPIA\" available at: ..."
+              - tooltip "tooltip"

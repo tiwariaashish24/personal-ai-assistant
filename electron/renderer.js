@@ -1,20 +1,14 @@
 const voiceCore = window.JarvisVoiceCore;
-
-// #region agent log
-function agentDebugLog(hypothesisId, location, message, data) {
-  fetch("http://127.0.0.1:7298/ingest/5c6b63f7-1d20-47e6-a655-0bc59455c0ef", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Debug-Session-Id": "a054d2" },
-    body: JSON.stringify({ sessionId: "a054d2", runId: "pre-fix", hypothesisId, location, message, data, timestamp: Date.now() }),
-  }).catch(() => { });
-}
-// #endregion
 const microphoneButton = document.querySelector("#microphone-button");
 const microphoneLabel = document.querySelector("#microphone-label");
 const muteButton = document.querySelector("#mute-button");
+const dictationButton = document.querySelector("#dictation-button");
 const languagePicker = document.querySelector("#language");
 const microphonePicker = document.querySelector("#microphone-device");
 const whisperModelPicker = document.querySelector("#whisper-model");
+const transcriptionVocabularyInput = document.querySelector("#transcription-vocabulary");
+const voicePreRollInput = document.querySelector("#voice-pre-roll");
+const voicePostRollInput = document.querySelector("#voice-post-roll");
 const communicationModePicker = document.querySelector("#communication-mode");
 const duckAudioToggle = document.querySelector("#duck-audio-enabled");
 const inputLevelMeter = document.querySelector("#input-level-meter");
@@ -61,15 +55,14 @@ let streamingMessage;
 let transcriptionQueue = Promise.resolve();
 let lastAcceptedTranscript = "";
 let lastAcceptedTranscriptAt = 0;
-let lastPartialCheckAt = 0;
-let partialInFlight = false;
-let utteranceSeq = 0;
-let earlyExecutedSeq = -1;
 let inputLevelUpdatedAt = 0;
 let activeCommandStartedAt = 0;
 let awaitingBackend = false;
 const liveTasks = new Map();
 const latencyMetrics = {
+  recordingMs: null,
+  preprocessingMs: null,
+  decoderMs: null,
   transcriptionMs: null,
   routeMs: null,
   execMs: null,
@@ -82,7 +75,7 @@ let taskPollPending = false;
 const rendererStartedAt = Date.now();
 const announcedTaskIds = new Set();
 let captureGeneration = 0;
-let segmentCapturedWhileSpeaking = false;
+let segmentCapturedNearAssistantSpeech = false;
 let speaking = false;
 let bargeInDetector;
 let bargeInRequested = false;
@@ -90,7 +83,9 @@ let postSpeechCooldownUntil = 0;
 let lastSpokenText = "";
 let speechEndedAt = 0;
 let activeMediaState = { playing: false, session: null };
+let mediaStatusKnown = false;
 let mediaPollPending = false;
+let mediaStatusPromise = Promise.resolve();
 let audioDuckedByVoice = false;
 let mediaDuckRestoreTimer;
 let captureStartPromise;
@@ -98,17 +93,45 @@ let cancelPendingFrameCheck;
 let audioContextResumePending = false;
 let audioFramesReceived = 0;
 let capturedSamples = 0;
+let expectedAudioSequence = 0;
+let audioGaps = 0;
+let reorderedAudioFrames = 0;
+let clippedSamples = 0;
+let analyzedAudioSamples = 0;
+let manualDictation = false;
+let dictationFinalizing = false;
+let dictationChunks = [];
+let dictationSamples = 0;
+let dictationStartSampleOffset = 0;
+let dictationSampleRate = 0;
+let dictationGeneration = 0;
+let dictationPartialInFlight = false;
+let dictationPartialPromise = Promise.resolve();
+let lastDictationPartialAt = 0;
 let lastPipelineRenderAt = 0;
 let rawTranscriptTimeout;
+let doubleClapDetector;
+let clapWakeUntil = 0;
+let clapWakeTimer;
+const CLAP_WAKE_DURATION_MS = 45_000;
+const DICTATION_CHUNK_MS = 24_000;
+const DICTATION_OVERLAP_MS = 1_500;
+const DICTATION_PREVIEW_WINDOW_MS = 8_000;
+const DICTATION_PREVIEW_INTERVAL_MS = 6_000;
+const MAX_DICTATION_MS = 15 * 60_000;
 const pipelineDiagnostics = {
   microphone: "starting",
   audioContext: "not initialized",
   audioWorklet: "waiting for frames",
   capturedAudio: "0.00 seconds",
+  audioGaps: "none detected",
+  audioFrameOrder: "in order",
+  clipping: "0.00%",
   vad: "waiting for speech",
   lastUtterance: "none",
   transcription: "idle",
-  wakeWord: "one-way continuous mode (no wake word required)",
+  wakeWord: "waiting for a double clap",
+  media: "not checked",
   session: "active (one-way hands-free)",
   backend: "not tested",
   ai: "idle",
@@ -126,11 +149,15 @@ function renderPipelineDiagnostics() {
     `AudioContext: ${pipelineDiagnostics.audioContext}`,
     `AudioWorklet: ${pipelineDiagnostics.audioWorklet}`,
     `Captured audio: ${pipelineDiagnostics.capturedAudio}`,
+    `Audio gaps: ${pipelineDiagnostics.audioGaps}`,
+    `Audio frame order: ${pipelineDiagnostics.audioFrameOrder}`,
+    `Clipping: ${pipelineDiagnostics.clipping}`,
     `VAD: ${pipelineDiagnostics.vad} (${vadSettings})`,
     `Last utterance: ${pipelineDiagnostics.lastUtterance}`,
     `Whisper: ${pipelineDiagnostics.whisper}`,
     `Transcription: ${pipelineDiagnostics.transcription}`,
-    `Wake word: ${pipelineDiagnostics.wakeWord}`,
+    `Wake trigger: ${pipelineDiagnostics.wakeWord}`,
+    `Media playback: ${pipelineDiagnostics.media}`,
     `Conversation: ${pipelineDiagnostics.session}`,
     `Go backend: ${pipelineDiagnostics.backend}`,
     `AI assistant (Ollama): ${pipelineDiagnostics.ai}`,
@@ -270,23 +297,33 @@ function discardAssistantStream() {
   }
 }
 
-async function refreshMediaSession() {
+function refreshMediaSession() {
   if (mediaPollPending || !window.jarvis?.getMediaState) {
-    return;
+    return mediaStatusPromise;
   }
   mediaPollPending = true;
-  try {
-    const res = await window.jarvis.getMediaState();
-    const audio = res?.data?.audio;
-    const sessions = Array.isArray(audio?.sessions) ? audio.sessions : [];
-    const playingSession = sessions.find((s) => String(s?.status || "").toLowerCase() === "playing") || null;
-    activeMediaState = { playing: Boolean(playingSession), session: playingSession };
-    segmenter?.setMediaPlaying?.(activeMediaState.playing);
-  } catch {
-    // Non-fatal: desktop media status check may fail during startup or headless mode.
-  } finally {
-    mediaPollPending = false;
-  }
+  mediaStatusPromise = (async () => {
+    try {
+      const res = await window.jarvis.getMediaState();
+      const audio = res?.data?.audio;
+      const sessions = Array.isArray(audio?.sessions) ? audio.sessions : [];
+      const playingSession = sessions.find((s) => String(s?.status || "").toLowerCase() === "playing") || null;
+      mediaStatusKnown = true;
+      activeMediaState = { playing: Boolean(playingSession), session: playingSession };
+      segmenter?.setMediaPlaying?.(activeMediaState.playing);
+      updatePipelineDiagnostic(
+        "media",
+        playingSession
+          ? `playing: ${playingSession.title || playingSession.appId || "untitled media"}`
+          : "no active media session",
+      );
+    } catch (error) {
+      updatePipelineDiagnostic("media", `status unavailable: ${error.message}`);
+    } finally {
+      mediaPollPending = false;
+    }
+  })();
+  return mediaStatusPromise;
 }
 
 async function duckMediaForVoice() {
@@ -297,8 +334,10 @@ async function duckMediaForVoice() {
   window.clearTimeout(mediaDuckRestoreTimer);
   try {
     await window.jarvis.duckAudio();
-  } catch {
+    updatePipelineDiagnostic("media", "playback volume lowered while listening");
+  } catch (error) {
     audioDuckedByVoice = false;
+    updatePipelineDiagnostic("media", `could not lower playback volume: ${error.message}`);
   }
 }
 
@@ -307,11 +346,18 @@ async function restoreMediaAfterVoice() {
   if (!audioDuckedByVoice || !window.jarvis?.restoreAudio) {
     return;
   }
-  audioDuckedByVoice = false;
   try {
     await window.jarvis.restoreAudio();
-  } catch {
-    // Ignore transient restore errors.
+    audioDuckedByVoice = false;
+    updatePipelineDiagnostic("media", activeMediaState.playing ? "playback volume restored" : "media idle");
+  } catch (error) {
+    updatePipelineDiagnostic("media", `could not restore playback volume: ${error.message}`);
+  }
+}
+
+function restoreMediaUnlessAwaitingCommand() {
+  if (clapWakeUntil <= Date.now()) {
+    void restoreMediaAfterVoice();
   }
 }
 
@@ -363,7 +409,176 @@ function updateMicrophoneButtons() {
     ? voiceState === "Error" && !listening ? "Retry microphone" : "Pause listening"
     : "Resume listening";
   muteButton.textContent = muted ? "Unmute microphone" : "Mute microphone";
+  dictationButton.textContent = dictationFinalizing
+    ? "Finalizing dictation…"
+    : manualDictation ? "Stop and transcribe" : "Start dictation";
+  dictationButton.disabled = dictationFinalizing;
+  dictationButton.setAttribute("aria-pressed", String(manualDictation));
   microphoneButton.disabled = false;
+}
+
+function copyDictationRange(chunks, sampleCount, start, end) {
+  const range = new Float32Array(Math.max(0, end - start));
+  for (const chunk of chunks) {
+    const chunkStart = chunk.start;
+    const chunkEnd = chunkStart + chunk.samples.length;
+    const overlapStart = Math.max(start, chunkStart);
+    const overlapEnd = Math.min(end, chunkEnd);
+    if (overlapEnd > overlapStart) {
+      range.set(
+        chunk.samples.subarray(overlapStart - chunkStart, overlapEnd - chunkStart),
+        overlapStart - start,
+      );
+    }
+  }
+  return range;
+}
+
+function appendDictationFrame(samples, sampleOffset) {
+  const relativeStart = Math.max(0, sampleOffset - dictationStartSampleOffset);
+  if (relativeStart >= Math.ceil(dictationSampleRate * MAX_DICTATION_MS / 1000)) {
+    void finishManualDictation(true);
+    return;
+  }
+  const remaining = Math.ceil(dictationSampleRate * MAX_DICTATION_MS / 1000) - relativeStart;
+  const accepted = samples.subarray(0, Math.min(samples.length, remaining)).slice();
+  dictationChunks.push({ start: relativeStart, samples: accepted });
+  dictationSamples = Math.max(dictationSamples, relativeStart + accepted.length);
+  if (accepted.length < samples.length) {
+    void finishManualDictation(true);
+    return;
+  }
+  if (Date.now() - lastDictationPartialAt >= DICTATION_PREVIEW_INTERVAL_MS &&
+    dictationSamples >= Math.ceil(dictationSampleRate * 2)) {
+    inspectDictationPartial();
+  }
+}
+
+function inspectDictationPartial() {
+  if (!manualDictation || dictationPartialInFlight || !dictationSampleRate) {
+    return;
+  }
+  const generation = dictationGeneration;
+  const windowSamples = Math.ceil(dictationSampleRate * DICTATION_PREVIEW_WINDOW_MS / 1000);
+  const start = Math.max(0, dictationSamples - windowSamples);
+  const snapshot = copyDictationRange(dictationChunks, dictationSamples, start, dictationSamples);
+  if (snapshot.length === 0) {
+    return;
+  }
+  dictationPartialInFlight = true;
+  lastDictationPartialAt = Date.now();
+  dictationPartialPromise = (async () => {
+    try {
+      const mono16k = voiceCore.resampleTo16k(snapshot, dictationSampleRate);
+      const prepared = voiceCore.prepareSpeechAudioForWhisper(mono16k, voiceCore.TARGET_SAMPLE_RATE);
+      const result = await window.jarvis.transcribeAudio(
+        voiceCore.encodeWav(prepared, voiceCore.TARGET_SAMPLE_RATE),
+        transcriptionLanguage(),
+      );
+      const partial = voiceCore.sanitizeTranscript(typeof result === "string" ? result : result?.text);
+      if (partial && manualDictation && generation === dictationGeneration && liveTranscriptEl) {
+        liveTranscriptEl.textContent = `Dictation preview (not executed): ${partial}`;
+      }
+    } catch (error) {
+      if (manualDictation && generation === dictationGeneration) {
+        updatePipelineDiagnostic("transcription", `dictation preview failed: ${error.message}`);
+      }
+    } finally {
+      dictationPartialInFlight = false;
+    }
+  })();
+}
+
+async function finishManualDictation(limitReached = false) {
+  if (!manualDictation) {
+    return;
+  }
+  manualDictation = false;
+  dictationFinalizing = true;
+  dictationGeneration += 1;
+  segmenter?.reset();
+  clearDoubleClapWake();
+  updateMicrophoneButtons();
+  if (liveTranscriptEl) {
+    liveTranscriptEl.textContent = "Finalizing dictation; this text will not be executed automatically…";
+  }
+  try {
+    await dictationPartialPromise;
+    const chunks = dictationChunks;
+    const sampleCount = dictationSamples;
+    const sampleRate = dictationSampleRate;
+    if (sampleCount === 0 || !sampleRate) {
+      if (liveTranscriptEl) {
+        liveTranscriptEl.textContent = "No dictation audio was captured.";
+      }
+      return;
+    }
+    const chunkSamples = Math.ceil(sampleRate * DICTATION_CHUNK_MS / 1000);
+    const overlapSamples = Math.ceil(sampleRate * DICTATION_OVERLAP_MS / 1000);
+    let transcript = "";
+    let recognitionMs = 0;
+    let preprocessingMs = 0;
+    let decoderMs = 0;
+    for (let start = 0; start < sampleCount; start += chunkSamples - overlapSamples) {
+      const end = Math.min(sampleCount, start + chunkSamples);
+      const audioChunk = copyDictationRange(chunks, sampleCount, start, end);
+      const preprocessingStartedAt = Date.now();
+      const mono16k = voiceCore.resampleTo16k(audioChunk, sampleRate);
+      const prepared = voiceCore.prepareSpeechAudioForWhisper(mono16k, voiceCore.TARGET_SAMPLE_RATE);
+      const wav = voiceCore.encodeWav(prepared, voiceCore.TARGET_SAMPLE_RATE);
+      preprocessingMs += Date.now() - preprocessingStartedAt;
+      const requestStartedAt = Date.now();
+      const result = await window.jarvis.transcribeAudio(
+        wav,
+        transcriptionLanguage(),
+      );
+      recognitionMs += result?.totalMs ?? Date.now() - requestStartedAt;
+      if (Number.isFinite(result?.decodeMs)) {
+        decoderMs += result.decodeMs;
+      }
+      const text = voiceCore.sanitizeTranscript(typeof result === "string" ? result : result?.text);
+      transcript = voiceCore.mergeTranscriptChunks(transcript, text);
+      if (liveTranscriptEl) {
+        liveTranscriptEl.textContent = `Finalizing dictation: ${Math.min(100, Math.round(end * 100 / sampleCount))}%`;
+      }
+    }
+    dictationChunks = [];
+    dictationSamples = 0;
+    if (transcript) {
+      commandInput.value = transcript;
+      showRawTranscript(transcript);
+      document.querySelector('[data-open-drawer="console"]').click();
+      window.setTimeout(() => {
+        commandInput.focus();
+        commandInput.setSelectionRange(commandInput.value.length, commandInput.value.length);
+      }, 0);
+      if (liveTranscriptEl) {
+        liveTranscriptEl.textContent = "Dictation ready to review and edit. Press Send when ready.";
+      }
+      latencyMetrics.recordingMs = sampleCount * 1000 / sampleRate;
+      latencyMetrics.preprocessingMs = preprocessingMs;
+      latencyMetrics.decoderMs = decoderMs || null;
+      latencyMetrics.transcriptionMs = recognitionMs;
+      renderLatencyMetrics();
+    } else if (liveTranscriptEl) {
+      liveTranscriptEl.textContent = "No speech was recognized in the dictation.";
+    }
+    updatePipelineDiagnostic(
+      "transcription",
+      `${transcript ? "dictation ready for review" : "no dictation text"}${limitReached ? "; 15 minute recording limit reached" : ""}`,
+    );
+  } catch (error) {
+    reportVoiceError("transcription", error);
+  } finally {
+    dictationChunks = [];
+    dictationSamples = 0;
+    dictationSampleRate = 0;
+    dictationFinalizing = false;
+    updateMicrophoneButtons();
+    if (limitReached) {
+      setVoiceState("Listening", "The 15-minute dictation limit was reached; review the transcript.");
+    }
+  }
 }
 
 function transcriptionLanguage() {
@@ -380,9 +595,13 @@ function transcriptionLanguage() {
 }
 
 function updateInputLevel(samples) {
-  const { rms, decibels } = voiceCore.analyzeAudio(samples);
+  const { rms, decibels, clippedRatio } = voiceCore.analyzeAudio(samples);
+  clippedSamples += Math.round(clippedRatio * samples.length);
+  analyzedAudioSamples += samples.length;
+  const totalClippedRatio = analyzedAudioSamples > 0 ? clippedSamples / analyzedAudioSamples : 0;
+  updatePipelineDiagnostic("clipping", `${(totalClippedRatio * 100).toFixed(2)}% of samples`);
   inputLevelMeter.value = Math.min(1, rms * 8);
-  inputLevelLabel.textContent = Number.isFinite(decibels) ? `${Math.round(decibels)} dBFS` : "-inf dBFS";
+  inputLevelLabel.textContent = `${Number.isFinite(decibels) ? `${Math.round(decibels)} dBFS` : "-inf dBFS"}${clippedRatio >= 0.01 ? " (clipping)" : ""}`;
 }
 
 async function refreshMicrophoneDevices() {
@@ -417,6 +636,9 @@ async function saveVoiceSetting(key, value) {
 function renderLatencyMetrics() {
   const format = (value) => value === null ? "not measured" : `${value} ms`;
   latencyOutput.textContent = [
+    `Recording duration: ${format(latencyMetrics.recordingMs)}`,
+    `Audio preprocessing: ${format(latencyMetrics.preprocessingMs)}`,
+    `Whisper decoding: ${format(latencyMetrics.decoderMs)}`,
     `Whisper transcription: ${format(latencyMetrics.transcriptionMs)}`,
     `Command routing: ${format(latencyMetrics.routeMs)}`,
     `Command execution: ${format(latencyMetrics.execMs)}`,
@@ -436,15 +658,18 @@ function renderVoiceSettings() {
     }
   }
   whisperModelPicker.value = voiceSettings?.whisperModel || "base";
+  transcriptionVocabularyInput.value = voiceSettings?.transcriptionVocabulary || "";
+  voicePreRollInput.value = String(voiceSettings?.preRollMs ?? 320);
+  voicePostRollInput.value = String(voiceSettings?.postRollMs ?? 450);
   if (communicationModePicker) {
     communicationModePicker.value = voiceSettings?.communicationMode === "two-way" ? "two-way" : "one-way";
   }
   if (duckAudioToggle) {
     duckAudioToggle.checked = voiceSettings?.duckAudioOnVoice !== false;
   }
-  const wakeToggle = document.querySelector("#require-wake-word");
+  const wakeToggle = document.querySelector("#require-clap-wake");
   if (wakeToggle) {
-    wakeToggle.checked = voiceSettings?.requireWakeWord === true;
+    wakeToggle.checked = voiceSettings?.requireClapWake !== false;
   }
   document.querySelector("#proactive-enabled").checked = voiceSettings?.proactiveSuggestionsEnabled !== false;
   document.querySelector("#dnd-enabled").checked = voiceSettings?.doNotDisturb === true;
@@ -459,8 +684,49 @@ function renderVoiceSettings() {
 function updateWhisperDiagnostics(runtime = voiceSettings?.runtime || {}) {
   updatePipelineDiagnostic(
     "whisper",
-    `${runtime.available ? "ready" : runtime.message || "unavailable"}; model=${runtime.selectedModel || voiceSettings?.whisperModel || "unknown"}; executable=${runtime.executablePath || "unknown"}; model path=${runtime.modelPath || "unknown"}`,
+    `${runtime.available ? "ready" : runtime.message || "unavailable"}; model=${runtime.selectedModel || voiceSettings?.whisperModel || "unknown"}; ${runtime.acceleration?.message || "acceleration not reported"}${runtime.whisper?.fallbackReason || runtime.whisper?.last?.fallbackReason ? `; fallback=${runtime.whisper.fallbackReason || runtime.whisper.last.fallbackReason}` : ""}`,
   );
+}
+
+function wakeWithDoubleClap() {
+  const wasAwake = clapWakeUntil > Date.now();
+  clapWakeUntil = Date.now() + CLAP_WAKE_DURATION_MS;
+  document.body.classList.add("is-awake");
+  window.clearTimeout(clapWakeTimer);
+  clapWakeTimer = window.setTimeout(() => {
+    clapWakeUntil = 0;
+    document.body.classList.remove("is-awake");
+    if (activeExecutions === 0) {
+      void restoreMediaAfterVoice();
+    }
+    if (listening && voiceState !== "Error" && activeExecutions === 0) {
+      setVoiceState("Listening", "Standby — double-clap to wake JARVIS.");
+    }
+  }, CLAP_WAKE_DURATION_MS);
+  if (!wasAwake) {
+    setVoiceState("Listening", "Awake — speak a command.");
+  }
+  void refreshMediaSession().then(() => {
+    if (clapWakeUntil > Date.now() && activeMediaState.playing) {
+      return duckMediaForVoice();
+    }
+    return undefined;
+  });
+}
+
+function clearDoubleClapWake() {
+  window.clearTimeout(clapWakeTimer);
+  clapWakeTimer = undefined;
+  clapWakeUntil = 0;
+  document.body.classList.remove("is-awake");
+  void restoreMediaAfterVoice();
+}
+
+function consumeDoubleClapWake() {
+  window.clearTimeout(clapWakeTimer);
+  clapWakeTimer = undefined;
+  clapWakeUntil = 0;
+  document.body.classList.remove("is-awake");
 }
 
 async function persistVoiceSetting(key, value) {
@@ -500,6 +766,16 @@ async function runPerformanceDiagnostics() {
 }
 
 async function stopCapture(nextState = "Sleep", detail = "") {
+  const nodeToFlush = audioNode;
+  if (nodeToFlush && listening) {
+    nodeToFlush.port.postMessage({ type: "flush" });
+    await new Promise((resolve) => window.setTimeout(resolve, 30));
+  }
+  if (manualDictation) {
+    void finishManualDictation();
+  } else {
+    segmenter?.reset();
+  }
   captureGeneration += 1;
   listening = false;
   cancelPendingFrameCheck?.();
@@ -527,6 +803,9 @@ async function stopCapture(nextState = "Sleep", detail = "") {
     audioContext = undefined;
     await context.close();
   }
+  doubleClapDetector?.reset();
+  doubleClapDetector = undefined;
+  clearDoubleClapWake();
   updatePipelineDiagnostic("microphone", "off");
   updatePipelineDiagnostic("audioContext", "closed");
   updatePipelineDiagnostic("audioWorklet", "stopped");
@@ -539,6 +818,36 @@ async function stopCapture(nextState = "Sleep", detail = "") {
   }
   updateMicrophoneButtons();
   setVoiceState(nextState, detail);
+}
+
+async function startManualDictation() {
+  if (manualDictation || dictationFinalizing) {
+    return;
+  }
+  await transcriptionQueue;
+  if (!listening) {
+    await startCapture();
+  }
+  if (!listening || !audioContext) {
+    throw new Error("Microphone capture is not available for dictation.");
+  }
+  dictationChunks = [];
+  dictationSamples = 0;
+  dictationSampleRate = audioContext.sampleRate;
+  dictationStartSampleOffset = capturedSamples;
+  dictationGeneration += 1;
+  dictationPartialInFlight = false;
+  dictationPartialPromise = Promise.resolve();
+  lastDictationPartialAt = Date.now();
+  manualDictation = true;
+  segmenter?.reset();
+  clearDoubleClapWake();
+  updateMicrophoneButtons();
+  updatePipelineDiagnostic("vad", "manual dictation recording; no commands are executed");
+  setVoiceState("Listening", "Dictation is recording. Stop to transcribe and review before sending.");
+  if (liveTranscriptEl) {
+    liveTranscriptEl.textContent = "Dictation recording… partial previews are never executed.";
+  }
 }
 
 async function resumeActiveAudioContext(context) {
@@ -570,23 +879,10 @@ async function startCapture() {
     return captureStartPromise;
   }
   if (muted || !voiceSettings?.listeningEnabled) {
-    // #region agent log
-    agentDebugLog("E", "renderer.js:startCapture", "capture blocked before microphone start", {
-      muted,
-      listeningEnabled: Boolean(voiceSettings?.listeningEnabled),
-      voiceState,
-    });
-    // #endregion
     await stopCapture("Sleep", muted ? "Microphone is muted." : "Listening is paused.");
     return;
   }
   if (!voiceSettings?.runtime?.available) {
-    // #region agent log
-    agentDebugLog("B", "renderer.js:startCapture", "offline voice runtime unavailable", {
-      message: voiceSettings?.runtime?.message || "",
-      whisperModel: voiceSettings?.whisperModel || "",
-    });
-    // #endregion
     updatePipelineDiagnostic("whisper", voiceSettings?.runtime?.message || "Offline runtime unavailable");
     await stopCapture("Offline", voiceSettings?.runtime?.message || "Configure offline voice recognition.");
     return;
@@ -599,11 +895,22 @@ async function startCapture() {
     try {
       audioFramesReceived = 0;
       capturedSamples = 0;
+      expectedAudioSequence = 0;
+      audioGaps = 0;
+      reorderedAudioFrames = 0;
+      clippedSamples = 0;
+      analyzedAudioSamples = 0;
+      updatePipelineDiagnostic("audioGaps", "none detected");
+      updatePipelineDiagnostic("audioFrameOrder", "in order");
+      updatePipelineDiagnostic("clipping", "0.00%");
       updatePipelineDiagnostic("microphone", "requesting access");
       updatePipelineDiagnostic("audioWorklet", "loading");
       updatePipelineDiagnostic("vad", "waiting for speech");
       updatePipelineDiagnostic("transcription", "idle");
-      updatePipelineDiagnostic("wakeWord", "waiting for Hey Jarvis");
+      updatePipelineDiagnostic(
+        "wakeWord",
+        voiceSettings?.requireClapWake === false ? "no double-clap required" : "waiting for a double clap",
+      );
       failureStage = "audioContext";
       try {
         audioContext = new AudioContext();
@@ -697,14 +1004,15 @@ async function startCapture() {
       mutedOutput.gain.value = 0;
       segmenter = new voiceCore.VoiceActivitySegmenter({
         sampleRate: context.sampleRate,
-        threshold: 0.022,
-        onsetMs: 90,
-        silenceMs: 520,
-        preRollMs: 260,
-        minimumMs: 260,
-        maximumMs: 18000,
+        threshold: 0.014,
+        onsetMs: 60,
+        silenceMs: voiceSettings?.postRollMs ?? 450,
+        preRollMs: voiceSettings?.preRollMs ?? 320,
+        minimumMs: 140,
+        maximumMs: 30000,
         adaptive: true,
       });
+      doubleClapDetector = new voiceCore.DoubleClapDetector({ sampleRate: context.sampleRate });
       bargeInDetector = new voiceCore.VoiceOnsetDetector({
         sampleRate: context.sampleRate,
         threshold: 0.035,
@@ -716,12 +1024,38 @@ async function startCapture() {
         cancelPendingFrameCheck = () => resolve(false);
       });
       audioNode.port.onmessage = ({ data }) => {
-        const input = data instanceof Float32Array ? data : new Float32Array(data);
+        const frame = data && data.samples ? data : null;
+        const sequence = frame && Number.isInteger(frame.sequence) ? frame.sequence : expectedAudioSequence;
+        if (sequence < expectedAudioSequence) {
+          reorderedAudioFrames += 1;
+          updatePipelineDiagnostic(
+            "audioFrameOrder",
+            `${reorderedAudioFrames} duplicate or out-of-order frames discarded`,
+          );
+          return;
+        }
+        let missingFrames = sequence - expectedAudioSequence;
+        expectedAudioSequence = sequence + 1;
+        const input = frame
+          ? (frame.samples instanceof Float32Array ? frame.samples : new Float32Array(frame.samples))
+          : (data instanceof Float32Array ? data : new Float32Array(data));
         if (generation !== captureGeneration || audioContext !== context || input.length === 0) {
           return;
         }
         audioFramesReceived += 1;
-        capturedSamples += input.length;
+        const sampleOffset = frame && Number.isSafeInteger(frame.sampleOffset) ? frame.sampleOffset : capturedSamples;
+        if (sampleOffset > capturedSamples) {
+          const gapSamples = sampleOffset - capturedSamples;
+          missingFrames = Math.max(
+            missingFrames,
+            Math.ceil(gapSamples / Math.max(1, Math.round(context.sampleRate * 0.02))),
+          );
+        }
+        if (missingFrames > 0) {
+          audioGaps += missingFrames;
+          updatePipelineDiagnostic("audioGaps", `${audioGaps} missing 20 ms frames detected`);
+        }
+        capturedSamples = Math.max(capturedSamples, sampleOffset + input.length);
         if (resolveFirstFrame) {
           resolveFirstFrame(true);
           resolveFirstFrame = undefined;
@@ -756,6 +1090,42 @@ async function startCapture() {
           updatePipelineDiagnostic("vad", "paused while JARVIS is speaking");
           return;
         }
+        if (manualDictation) {
+          appendDictationFrame(input, frame ? frame.sampleOffset : capturedSamples - input.length);
+          updatePipelineDiagnostic("vad", "manual dictation recording; no commands are executed");
+          return;
+        }
+        if (dictationFinalizing) {
+          segmenter.reset();
+          doubleClapDetector?.reset();
+          updatePipelineDiagnostic("vad", "waiting for manual dictation transcription to finish");
+          return;
+        }
+        const clapWakeRequired = voiceSettings?.requireClapWake !== false ||
+          activeMediaState.playing || !mediaStatusKnown;
+        if (clapWakeRequired && doubleClapDetector?.push(input)) {
+          segmenter.reset();
+          document.body.classList.remove("is-user-speaking");
+          updatePipelineDiagnostic("wakeWord", "double clap detected; JARVIS is awake");
+          wakeWithDoubleClap();
+          return;
+        }
+        if (clapWakeRequired && doubleClapDetector?.clapDetected) {
+          segmenter.reset();
+          document.body.classList.remove("is-user-speaking");
+          return;
+        }
+        if (clapWakeRequired && clapWakeUntil <= Date.now()) {
+          segmenter.reset();
+          document.body.classList.remove("is-user-speaking");
+          updatePipelineDiagnostic(
+            "vad",
+            activeMediaState.playing
+              ? "media playing; waiting for a double-clap wake"
+              : "waiting for a double-clap wake",
+          );
+          return;
+        }
         bargeInDetector?.reset();
         bargeInRequested = false;
         if (Date.now() < postSpeechCooldownUntil) {
@@ -766,9 +1136,8 @@ async function startCapture() {
         const segmentWasActive = segmenter.active;
         const utterance = segmenter.push(input);
         if (!segmentWasActive && segmenter.active) {
-          utteranceSeq += 1;
-          lastPartialCheckAt = now;
-          segmentCapturedWhileSpeaking = speaking || voiceState === "Speaking";
+          segmentCapturedNearAssistantSpeech = speaking || voiceState === "Speaking" ||
+            (speechEndedAt > 0 && now - speechEndedAt < 3000);
           void duckMediaForVoice();
         }
         document.body.classList.toggle("is-user-speaking", segmenter.active);
@@ -781,13 +1150,12 @@ async function startCapture() {
           updatePipelineDiagnostic("vad", "waiting for speech");
         }
         if (utterance) {
-          const seq = utteranceSeq;
           const durationSeconds = utterance.length / context.sampleRate;
           updatePipelineDiagnostic("lastUtterance", `${durationSeconds.toFixed(2)} seconds`);
           const speechLike = voiceCore.isSpeechLikeAudio(utterance, context.sampleRate);
           if (speechLike) {
             updatePipelineDiagnostic("vad", "utterance accepted; sending to Whisper");
-            queueTranscription(utterance, context.sampleRate, seq);
+            queueTranscription(utterance, context.sampleRate);
           } else {
             updatePipelineDiagnostic("vad", "utterance rejected by speech-quality filter");
           }
@@ -803,7 +1171,12 @@ async function startCapture() {
       listening = true;
       updateMicrophoneButtons();
       refreshConversationSession();
-      setVoiceState("Listening", "Listening for commands and questions.");
+      setVoiceState(
+        "Listening",
+        voiceSettings?.requireClapWake === false
+          ? "Listening for commands and questions."
+          : "Listening for two claps to wake.",
+      );
       failureStage = "audioWorklet";
       const receivedAudioFrame = await Promise.race([
         firstAudioFrame,
@@ -819,16 +1192,15 @@ async function startCapture() {
         return;
       }
       updatePipelineDiagnostic("audioWorklet", `receiving microphone frames (${audioFramesReceived} received)`);
-      setVoiceState("Listening", "Continuous listening active.");
+      setVoiceState(
+        "Listening",
+        voiceSettings?.requireClapWake === false
+          ? "Continuous listening active."
+          : "Listening for two claps to wake.",
+      );
     } catch (error) {
       failed = true;
       window.clearTimeout(frameTimeout);
-      // #region agent log
-      agentDebugLog("A", "renderer.js:startCapture", "capture failed", {
-        failureStage,
-        error: error.message,
-      });
-      // #endregion
       await stopCapture("Error", `Could not start voice capture: ${error.message}`);
       reportVoiceError(failureStage, error);
     } finally {
@@ -883,42 +1255,6 @@ function isImmediateStopPhrase(text) {
   ].includes(normalized);
 }
 
-async function queuePartialInspection(samples, sampleRate, seq) {
-  if (!listening || partialInFlight || seq === earlyExecutedSeq) {
-    return;
-  }
-  partialInFlight = true;
-  try {
-    const mono16k = voiceCore.resampleTo16k(samples, sampleRate);
-    const wav = voiceCore.encodeWav(mono16k, voiceCore.TARGET_SAMPLE_RATE);
-    const partial = await window.jarvis.transcribeAudio(wav, transcriptionLanguage());
-    const clean = voiceCore.sanitizeTranscript(partial);
-    if (!clean || !listening) {
-      return;
-    }
-    if (liveTranscriptEl) {
-      liveTranscriptEl.textContent = `Live: ${clean}`;
-    }
-    const wake = voiceCore.extractWakeCommand(clean);
-    const cmdText = voiceCore.normalizeCommand(wake.activated ? wake.command : clean);
-    if (isPausePhrase(cmdText || clean)) {
-      earlyExecutedSeq = seq;
-      segmenter?.reset();
-      await window.jarvis.setVoiceControl("pause");
-      return;
-    }
-    if (isImmediateStopPhrase(cmdText)) {
-      earlyExecutedSeq = seq;
-      segmenter?.reset();
-      await triggerEmergencyStop(clean);
-    }
-  } catch {
-    // Partial inspection errors are non-fatal; final utterance transcription retries cleanly.
-  } finally {
-    partialInFlight = false;
-  }
-}
-
 async function triggerEmergencyStop(reasonText = "stop") {
   setVoiceState("Stopped", "Cancelling active commands…");
   if (commandBadge) {
@@ -938,29 +1274,34 @@ async function triggerEmergencyStop(reasonText = "stop") {
   }
 }
 
-function queueTranscription(samples, sampleRate, seq = utteranceSeq) {
+function queueTranscription(samples, sampleRate) {
   transcriptionQueue = transcriptionQueue.then(async () => {
     if (!listening) {
       return;
     }
-    if (seq === earlyExecutedSeq) {
-      return;
-    }
     let failed = false;
     const durationSeconds = samples.length / sampleRate;
+    latencyMetrics.recordingMs = durationSeconds * 1000;
     updatePipelineDiagnostic("transcription", `encoding ${durationSeconds.toFixed(2)} second utterance`);
-    const transcriptionStartedAt = Date.now();
+    const preprocessingStartedAt = Date.now();
     try {
       const mono16k = voiceCore.resampleTo16k(samples, sampleRate);
       const prepared = voiceCore.prepareSpeechAudioForWhisper(mono16k, voiceCore.TARGET_SAMPLE_RATE);
       const wav = voiceCore.encodeWav(prepared, voiceCore.TARGET_SAMPLE_RATE);
+      latencyMetrics.preprocessingMs = Date.now() - preprocessingStartedAt;
       updatePipelineDiagnostic(
         "whisper",
         `${voiceSettings?.whisperModel || "base"} model; ${sampleRate} Hz → 16000 Hz; ${wav.byteLength} byte WAV`,
       );
       updatePipelineDiagnostic("transcription", "transcribing offline with Whisper");
-      const transcript = await window.jarvis.transcribeAudio(wav, transcriptionLanguage());
-      latencyMetrics.transcriptionMs = Date.now() - transcriptionStartedAt;
+      const requestStartedAt = Date.now();
+      const result = await window.jarvis.transcribeAudio(wav, transcriptionLanguage());
+      const transcript = typeof result === "string" ? result : result?.text || "";
+      latencyMetrics.transcriptionMs = result?.totalMs ?? Date.now() - requestStartedAt;
+      latencyMetrics.decoderMs = Number.isFinite(result?.decodeMs) ? result.decodeMs : null;
+      if (result?.fallbackReason) {
+        updatePipelineDiagnostic("whisper", `persistent worker failed; CLI fallback: ${result.fallbackReason}`);
+      }
       renderLatencyMetrics();
       showRawTranscript(transcript);
       if (liveTranscriptEl && transcript) {
@@ -974,22 +1315,22 @@ function queueTranscription(samples, sampleRate, seq = utteranceSeq) {
       if (!transcriptValid) {
         updatePipelineDiagnostic("wakeWord", "transcript rejected as empty, invalid, or hallucinated");
         if (activeExecutions === 0) {
-          void restoreMediaAfterVoice();
+          restoreMediaUnlessAwaitingCommand();
         }
         return;
       }
-      if ((segmentCapturedWhileSpeaking || Date.now() - speechEndedAt < 1800) &&
+      if ((segmentCapturedNearAssistantSpeech || Date.now() - speechEndedAt < 3000) &&
         voiceCore.resemblesEcho(transcript, lastSpokenText)) {
         updatePipelineDiagnostic("wakeWord", "self-speech echo rejected");
         if (activeExecutions === 0) {
-          void restoreMediaAfterVoice();
+          restoreMediaUnlessAwaitingCommand();
         }
         return;
       }
       if (voiceCore.resemblesPlayingMedia(transcript, activeMediaState.session)) {
         updatePipelineDiagnostic("wakeWord", "background media lyrics/audio filtered");
         if (activeExecutions === 0) {
-          void restoreMediaAfterVoice();
+          restoreMediaUnlessAwaitingCommand();
         }
         return;
       }
@@ -1002,7 +1343,7 @@ function queueTranscription(samples, sampleRate, seq = utteranceSeq) {
       )) {
         updatePipelineDiagnostic("transcription", "duplicate transcript suppressed");
         if (activeExecutions === 0) {
-          void restoreMediaAfterVoice();
+          restoreMediaUnlessAwaitingCommand();
         }
         return;
       }
@@ -1010,7 +1351,7 @@ function queueTranscription(samples, sampleRate, seq = utteranceSeq) {
         lastAcceptedTranscript = transcript;
         lastAcceptedTranscriptAt = now;
       } else if (activeExecutions === 0) {
-        void restoreMediaAfterVoice();
+        restoreMediaUnlessAwaitingCommand();
       }
     } catch (error) {
       failed = true;
@@ -1041,34 +1382,58 @@ async function handleTranscript(transcript) {
   if (!command) {
     return false;
   }
+  if (clapWakeUntil > Date.now()) {
+    await mediaStatusPromise;
+  }
+  const mediaWakeRequired = activeMediaState.playing || !mediaStatusKnown;
+  const clapWakeRequired = voiceSettings?.requireClapWake !== false || mediaWakeRequired;
+  const wakeActivated = clapWakeRequired
+    ? clapWakeUntil > Date.now()
+    : wake.activated;
+  if (mediaWakeRequired && !wakeActivated) {
+    updatePipelineDiagnostic("wakeWord", "media is playing; double-clap required before a voice command");
+    return false;
+  }
   if (isPausePhrase(command || safeTranscript)) {
+    if (clapWakeRequired && wakeActivated) {
+      consumeDoubleClapWake();
+    }
     void interruptCurrentSpeech();
     await window.jarvis.setVoiceControl("pause");
+    void restoreMediaAfterVoice();
     updatePipelineDiagnostic("wakeWord", "pause phrase recognized");
     return true;
   }
   if (isImmediateStopPhrase(command)) {
+    if (clapWakeRequired && wakeActivated) {
+      consumeDoubleClapWake();
+    }
     void interruptCurrentSpeech();
     await triggerEmergencyStop(preservedTranscript);
+    void restoreMediaAfterVoice();
     return true;
   }
-  if (!voiceCore.shouldAcceptHandsFreeCommand(command, wake.activated, {
-    requireWakeWord: voiceSettings?.requireWakeWord === true,
+  if (!voiceCore.shouldAcceptHandsFreeCommand(command, wakeActivated, {
+    requireWakeTrigger: clapWakeRequired,
     communicationMode: voiceSettings?.communicationMode || "one-way",
   })) {
-    const reason = voiceSettings?.requireWakeWord && !wake.activated
-      ? "wake word required"
+    const reason = clapWakeRequired && !wakeActivated
+      ? "double clap required"
       : "ignored non-command ambient speech";
     updatePipelineDiagnostic("wakeWord", `${reason}: ${command}`);
     if (commandBadge) {
-      commandBadge.textContent = voiceSettings?.requireWakeWord && !wake.activated
-        ? `Say "Hey Jarvis": "${command}"`
+      commandBadge.textContent = clapWakeRequired && !wakeActivated
+        ? `Double-clap to wake: "${command}"`
         : `Ignored chatter: "${command.slice(0, 36)}"`;
       commandBadge.classList.remove("is-detected");
     }
     return false;
   }
-  updatePipelineDiagnostic("wakeWord", wake.activated ? "wake prefix stripped; command detected" : "command detected");
+  updatePipelineDiagnostic("wakeWord", wakeActivated ? "wake active; command detected" : "command detected");
+  if (clapWakeRequired) {
+    consumeDoubleClapWake();
+    updatePipelineDiagnostic("wakeWord", "wake consumed; double-clap again for the next command");
+  }
   if (commandBadge) {
     commandBadge.textContent = `Command: ${command.slice(0, 48)}`;
     commandBadge.classList.add("is-detected");
@@ -1408,6 +1773,15 @@ microphoneButton.addEventListener("click", () => {
     .catch((error) => setVoiceState("Error", error.message));
 });
 
+dictationButton.addEventListener("click", () => {
+  const action = manualDictation
+    ? finishManualDictation()
+    : startManualDictation();
+  void action.catch((error) => {
+    reportVoiceError("transcription", error);
+  });
+});
+
 muteButton.addEventListener("click", () => {
   void window.jarvis.setVoiceControl(muted ? "unmute" : "mute")
     .catch((error) => setVoiceState("Error", error.message));
@@ -1510,6 +1884,24 @@ whisperModelPicker.addEventListener("change", () => {
     renderVoiceSettings();
   });
 });
+transcriptionVocabularyInput.addEventListener("change", () => {
+  void persistVoiceSetting("transcriptionVocabulary", transcriptionVocabularyInput.value)
+    .catch(() => renderVoiceSettings());
+});
+for (const [input, key] of [
+  [voicePreRollInput, "preRollMs"],
+  [voicePostRollInput, "postRollMs"],
+]) {
+  input.addEventListener("change", () => {
+    void persistVoiceSetting(key, Number(input.value)).then(() => {
+      if (segmenter) {
+        segmenter.preRollSamples = Math.floor(segmenter.sampleRate * voiceSettings.preRollMs / 1000);
+        segmenter.silenceSamples = Math.floor(segmenter.sampleRate * voiceSettings.postRollMs / 1000);
+        renderPipelineDiagnostics();
+      }
+    }).catch(() => renderVoiceSettings());
+  });
+}
 communicationModePicker?.addEventListener("change", () => {
   void persistVoiceSetting("communicationMode", communicationModePicker.value).then(() => {
     renderVoiceSettings();
@@ -1518,7 +1910,7 @@ communicationModePicker?.addEventListener("change", () => {
   });
 });
 for (const [selector, key] of [
-  ["#require-wake-word", "requireWakeWord"],
+  ["#require-clap-wake", "requireClapWake"],
   ["#duck-audio-enabled", "duckAudioOnVoice"],
   ["#proactive-enabled", "proactiveSuggestionsEnabled"],
   ["#dnd-enabled", "doNotDisturb"],
@@ -1527,7 +1919,13 @@ for (const [selector, key] of [
   ["#message-announcements", "announceMessages"],
 ]) {
   document.querySelector(selector).addEventListener("change", (event) => {
-    void persistVoiceSetting(key, event.currentTarget.checked).catch(() => {
+    const enabled = event.currentTarget.checked;
+    void persistVoiceSetting(key, enabled).then(() => {
+      if (key === "requireClapWake") {
+        clearDoubleClapWake();
+        updatePipelineDiagnostic("wakeWord", enabled ? "waiting for a double clap" : "no double-clap required");
+      }
+    }).catch(() => {
       renderVoiceSettings();
     });
   });
@@ -1667,7 +2065,7 @@ async function initializeDesktop() {
     if (listening && !muted && activeExecutions === 0) {
       void refreshMediaSession();
     }
-  }, 15000);
+  }, 5000);
 }
 
 if (navigator.mediaDevices?.addEventListener) {

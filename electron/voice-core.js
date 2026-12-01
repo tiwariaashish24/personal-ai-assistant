@@ -11,11 +11,14 @@
     startAtLogin: true,
     listeningEnabled: true,
     muted: false,
-    requireWakeWord: false,
+    requireClapWake: true,
     communicationMode: "one-way",
     duckAudioOnVoice: true,
     whisperModel: "base",
     microphoneDeviceId: "",
+    transcriptionVocabulary: "",
+    preRollMs: 320,
+    postRollMs: 450,
     proactiveSuggestionsEnabled: true,
     doNotDisturb: false,
     quietHoursStart: "22:00",
@@ -110,13 +113,40 @@
       Number.isFinite(elapsedMs) && elapsedMs >= 0 && elapsedMs < windowMs);
   }
 
+  function mergeTranscriptChunks(previous, next, maximumOverlapWords = 12) {
+    const left = sanitizeTranscript(previous).split(/\s+/u).filter(Boolean);
+    const right = sanitizeTranscript(next).split(/\s+/u).filter(Boolean);
+    if (left.length === 0) {
+      return right.join(" ");
+    }
+    if (right.length === 0) {
+      return left.join(" ");
+    }
+    const normalizeWord = (word) => word.replace(/[^\p{L}\p{M}\p{N}]/gu, "").toLocaleLowerCase();
+    const maximum = Math.min(maximumOverlapWords, left.length, right.length);
+    let overlap = 0;
+    for (let size = maximum; size > 0; size -= 1) {
+      const suffix = left.slice(-size).map(normalizeWord);
+      const prefix = right.slice(0, size).map(normalizeWord);
+      if (suffix.every((word, index) => word && word === prefix[index]) &&
+        (size > 1 || suffix[0].length >= 5)) {
+        overlap = size;
+        break;
+      }
+    }
+    return sanitizeTranscript([...left, ...right.slice(overlap)].join(" "));
+  }
+
   function normalizeVoicePreferences(saved = {}) {
     const preferences = { ...VOICE_PREFERENCE_DEFAULTS };
-    for (const key of ["startAtLogin", "listeningEnabled", "muted", "requireWakeWord", "duckAudioOnVoice", "proactiveSuggestionsEnabled",
+    for (const key of ["startAtLogin", "listeningEnabled", "muted", "requireClapWake", "duckAudioOnVoice", "proactiveSuggestionsEnabled",
       "doNotDisturb", "announceTaskCompletions", "announceReminders", "announceMessages"]) {
       if (typeof saved[key] === "boolean") {
         preferences[key] = saved[key];
       }
+    }
+    if (typeof saved.requireClapWake !== "boolean" && saved.requireWakeWord === true) {
+      preferences.requireClapWake = true;
     }
     if (saved.communicationMode === "one-way" || saved.communicationMode === "two-way") {
       preferences.communicationMode = saved.communicationMode;
@@ -126,6 +156,15 @@
     }
     if (typeof saved.microphoneDeviceId === "string" && saved.microphoneDeviceId.length <= 512) {
       preferences.microphoneDeviceId = saved.microphoneDeviceId;
+    }
+    if (typeof saved.transcriptionVocabulary === "string" && saved.transcriptionVocabulary.length <= 256) {
+      preferences.transcriptionVocabulary = saved.transcriptionVocabulary.replace(/[\r\n]+/gu, " ").trim();
+    }
+    if (Number.isInteger(saved.preRollMs) && saved.preRollMs >= 100 && saved.preRollMs <= 1000) {
+      preferences.preRollMs = saved.preRollMs;
+    }
+    if (Number.isInteger(saved.postRollMs) && saved.postRollMs >= 150 && saved.postRollMs <= 1500) {
+      preferences.postRollMs = saved.postRollMs;
     }
     for (const key of ["quietHoursStart", "quietHoursEnd"]) {
       if (typeof saved[key] === "string" && /^([01]\d|2[0-3]):[0-5]\d$/u.test(saved[key])) {
@@ -228,9 +267,93 @@
     };
   }
 
+  class DoubleClapDetector {
+    constructor({
+      sampleRate = TARGET_SAMPLE_RATE,
+      minimumIntervalMs = 140,
+      maximumIntervalMs = 850,
+      minimumRms = 0.012,
+      minimumPeak = 0.08,
+      minimumCrestFactor = 1.5,
+      minimumZeroCrossingRate = 0.08,
+    } = {}) {
+      if (!Number.isFinite(sampleRate) || sampleRate <= 0) {
+        throw new TypeError("a positive sample rate is required");
+      }
+      this.sampleRate = sampleRate;
+      this.windowSamples = Math.max(1, Math.round(sampleRate * 0.01));
+      this.minimumIntervalMs = minimumIntervalMs;
+      this.maximumIntervalMs = maximumIntervalMs;
+      this.minimumRms = minimumRms;
+      this.minimumPeak = minimumPeak;
+      this.minimumCrestFactor = minimumCrestFactor;
+      this.minimumZeroCrossingRate = minimumZeroCrossingRate;
+      this.reset();
+    }
+
+    push(samples) {
+      if (!(samples instanceof Float32Array)) {
+        throw new TypeError("audio samples are required");
+      }
+      this.clapDetected = false;
+      for (const sample of samples) {
+        const absolute = Math.abs(sample);
+        this.sumSquares += sample * sample;
+        this.peak = Math.max(this.peak, absolute);
+        if (this.previousSample !== undefined && ((sample >= 0) !== (this.previousSample >= 0))) {
+          this.zeroCrossings += 1;
+        }
+        this.previousSample = sample;
+        this.windowCount += 1;
+        this.sampleCount += 1;
+        if (this.windowCount < this.windowSamples) {
+          continue;
+        }
+        const rms = Math.sqrt(this.sumSquares / this.windowCount);
+        const zeroCrossingRate = this.zeroCrossings / this.windowCount;
+        const isClap = this.peak >= this.minimumPeak &&
+          rms >= this.minimumRms &&
+          this.peak / rms >= this.minimumCrestFactor &&
+          zeroCrossingRate >= this.minimumZeroCrossingRate;
+        this.sumSquares = 0;
+        this.peak = 0;
+        this.zeroCrossings = 0;
+        this.windowCount = 0;
+        if (!isClap) {
+          continue;
+        }
+        const clapAt = this.sampleCount * 1000 / this.sampleRate;
+        if (this.lastClapAt !== null && clapAt - this.lastClapAt < 100) {
+          continue;
+        }
+        this.clapDetected = true;
+        if (this.lastClapAt !== null) {
+          const interval = clapAt - this.lastClapAt;
+          if (interval >= this.minimumIntervalMs && interval <= this.maximumIntervalMs) {
+            this.lastClapAt = null;
+            return true;
+          }
+        }
+        this.lastClapAt = clapAt;
+      }
+      return false;
+    }
+
+    reset() {
+      this.sampleCount = 0;
+      this.windowCount = 0;
+      this.sumSquares = 0;
+      this.peak = 0;
+      this.zeroCrossings = 0;
+      this.previousSample = undefined;
+      this.lastClapAt = null;
+      this.clapDetected = false;
+    }
+  }
+
   function isSpeechLikeAudio(samples, sampleRate = TARGET_SAMPLE_RATE) {
     if (!(samples instanceof Float32Array) || sampleRate <= 0 ||
-      samples.length < sampleRate * 0.24) {
+      samples.length < sampleRate * 0.14) {
       return false;
     }
     const stats = analyzeAudio(samples);
@@ -255,7 +378,7 @@
         voicedFrames += 1;
       }
     }
-    if (energies.length < 8 || (totalFrames > 0 && voicedFrames / totalFrames < 0.2)) {
+    if (energies.length < 6 || (totalFrames > 0 && voicedFrames / totalFrames < 0.15)) {
       return false;
     }
     const mean = energies.reduce((total, value) => total + value, 0) / energies.length;
@@ -569,7 +692,7 @@
     }
     let gain = 1;
     // Never amplify quiet background noise (< 0.04 peak); gently boost normal voice when soft
-    if (peak >= 0.04 && peak < 0.45) {
+    if (peak >= 0.02 && peak < 0.45) {
       gain = Math.min(2.2, 0.55 / peak);
     }
     const padSamples = Math.floor(sampleRate * 0.15);
@@ -881,7 +1004,7 @@
       return false;
     }
     // Never suppress explicit commands or wake-word triggers
-    if (/\bjarvis\b/i.test(heard) || /^(pause|play|resume|stop|next|previous|volume|mute|unmute|open|close|send|search|type|click|roko|band|agla|pichla)\b/i.test(heard)) {
+    if (/\bjarvis\b/i.test(heard) || /^(pause|play|resume|stop|next|previous|volume|mute|unmute|open|close|launch|start|focus|switch|minimize|maximize|restore|send|search|type|click|roko|band|agla|pichla)\b/i.test(heard)) {
       return false;
     }
     const mediaText = normalizeSpeechText(`${mediaSession.title || ""} ${mediaSession.artist || ""}`);
@@ -916,16 +1039,18 @@
     if (!isCompleteCommandTranscript(command)) {
       return false;
     }
-    if (options.requireWakeWord && !wakeActivated) {
+    if (options.requireWakeTrigger && !wakeActivated) {
       return false;
     }
+    const actionable = isActionableCommand(command);
+    const conversational = isConversationalPrompt(command);
     if (wakeActivated) {
+      return actionable || conversational;
+    }
+    if (actionable) {
       return true;
     }
-    if (isActionableCommand(command)) {
-      return true;
-    }
-    if (options.communicationMode === "two-way" && isConversationalPrompt(command)) {
+    if (options.communicationMode === "two-way" && conversational) {
       return true;
     }
     return false;
@@ -933,6 +1058,7 @@
 
   return {
     TARGET_SAMPLE_RATE,
+    DoubleClapDetector,
     VOICE_PREFERENCE_DEFAULTS,
     StreamingResampler,
     StreamingSpeechQueue,
@@ -949,6 +1075,7 @@
     isSpeechLikeAudio,
     isValidTranscript,
     isWithinQuietHours,
+    mergeTranscriptChunks,
     normalizeCommand,
     normalizeVoicePreferences,
     normalizeSpeechText,

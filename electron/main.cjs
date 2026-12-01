@@ -2,23 +2,8 @@ const { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, session, Tray } 
 const { spawn } = require("node:child_process");
 const readline = require("node:readline");
 const fs = require("node:fs/promises");
-const { appendFileSync } = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-
-// #region agent log
-function agentDebugLog(payloadOrHypothesisId, location, message, data) {
-  const payload = (payloadOrHypothesisId && typeof payloadOrHypothesisId === "object")
-    ? payloadOrHypothesisId
-    : { hypothesisId: payloadOrHypothesisId, location, message, data };
-  try {
-    appendFileSync(
-      path.join(__dirname, "..", "debug-d05751.log"),
-      `${JSON.stringify({ sessionId: "d05751", timestamp: Date.now(), ...payload })}\n`,
-    );
-  } catch { }
-}
-// #endregion
 const { VoiceRuntime } = require("./voice-runtime.cjs");
 const voiceCore = require("./voice-core.js");
 const { appendVoiceDiagnostic } = require("./voice-diagnostics.cjs");
@@ -235,31 +220,21 @@ function checkTrustedWindow(event) {
 
 async function transcribeAudio(event, audio, language) {
   checkTrustedWindow(event);
-  // #region agent log
-  agentDebugLog("B", "main.cjs:transcribeAudio", "transcription started", {
-    language,
-    audioBytes: audio?.byteLength || audio?.length || 0,
-    model: voiceRuntime?.selectedModel || "",
-    modelPathExists: Boolean(voiceRuntime?.modelPath) && fsSync.existsSync(voiceRuntime.modelPath),
-    binaryExists: Boolean(voiceRuntime?.binaryPath) && fsSync.existsSync(voiceRuntime.binaryPath),
-  });
-  // #endregion
+  const startedAt = Date.now();
   try {
-    const transcript = await voiceRuntime.transcribe(audio, language);
-    // #region agent log
-    agentDebugLog("B", "main.cjs:transcribeAudio", "transcription finished", {
-      transcriptChars: typeof transcript === "string" ? transcript.length : 0,
-      transcriptPreview: typeof transcript === "string" ? transcript.slice(0, 120) : "",
-    });
-    // #endregion
-    if (!transcript) {
-      return "";
-    }
-    return transcript;
+    const transcript = await voiceRuntime.transcribe(
+      audio,
+      language,
+      voicePreferences.transcriptionVocabulary,
+    );
+    const last = voiceRuntime.whisperLast || {};
+    return {
+      text: transcript || "",
+      totalMs: Date.now() - startedAt,
+      decodeMs: Number.isFinite(last.durationMs) ? last.durationMs : null,
+      fallbackReason: last.fallbackReason || "",
+    };
   } catch (error) {
-    // #region agent log
-    agentDebugLog("B", "main.cjs:transcribeAudio", "transcription failed", { error: error.message });
-    // #endregion
     setVoiceState("Error", error.message);
     throw error;
   }
@@ -352,11 +327,6 @@ function startAssistant() {
 
   const prebuiltExe = resolvePrebuiltBackend();
   const goExecutable = prebuiltExe ? "" : resolveGoExecutable();
-  agentDebugLog("D", "main.cjs:startAssistant", "starting go assistant", {
-    prebuiltExe,
-    goExecutable,
-    backendDirectory,
-  });
   if (!prebuiltExe && !goExecutable) {
     const error = new Error("Go is not installed and jarvis.exe was not found.");
     rejectPendingRequests(`Could not start the Go assistant: ${error.message}`);
@@ -439,12 +409,6 @@ function startAssistant() {
     console.error(`[JARVIS backend] ${message.trimEnd()}`);
   });
   child.on("error", (error) => {
-    // #region agent log
-    agentDebugLog("D", "main.cjs:startAssistant", "go assistant process error", {
-      error: error.message,
-      goExecutable,
-    });
-    // #endregion
     if (assistantProcess === child) {
       assistantProcess = undefined;
       rejectPendingRequests(`Could not start the Go assistant: ${error.message}`);
@@ -453,12 +417,6 @@ function startAssistant() {
     }
   });
   child.on("close", (code) => {
-    // #region agent log
-    agentDebugLog("D", "main.cjs:startAssistant", "go assistant exited", {
-      code,
-      stderrTail: backendStderr.trim(),
-    });
-    // #endregion
     if (assistantProcess === child) {
       assistantProcess = undefined;
       rejectPendingRequests(`The Go assistant stopped${code === null ? "" : ` (exit ${code})`}.`);
@@ -469,12 +427,6 @@ function startAssistant() {
     }
   });
   child.once("spawn", () => {
-    // #region agent log
-    agentDebugLog("D", "main.cjs:startAssistant", "go assistant spawned", {
-      pid: child.pid,
-      goExecutable,
-    });
-    // #endregion
     restartDelay = 1000;
   });
   return child;
@@ -500,12 +452,6 @@ function sendAssistantRequest(request, onStream) {
 }
 
 async function executeCommand(command, stream = false, options = {}) {
-  agentDebugLog("D", "main.cjs:executeCommand", "backend command started", {
-    commandPreview: typeof command === "string" ? command.slice(0, 120) : "",
-    stream,
-    assistantRunning: Boolean(assistantProcess),
-    pendingRequests: pendingRequests.size,
-  });
   if (typeof command !== "string" || command.trim() === "" || command.length > 4096) {
     throw new Error("Enter a command up to 4096 characters long.");
   }
@@ -513,19 +459,14 @@ async function executeCommand(command, stream = false, options = {}) {
     throw new Error("The streaming option must be a boolean.");
   }
   let result;
-  try {
-    result = await sendAssistantRequest(
-      { command, stream, skipDedup: Boolean(options?.skipDedup) },
-      stream ? (delta) => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send("jarvis:assistant-delta", { delta });
-        }
-      } : undefined,
-    );
-  } catch (error) {
-    agentDebugLog("D", "main.cjs:executeCommand", "backend command failed", { error: error.message });
-    throw error;
-  }
+  result = await sendAssistantRequest(
+    { command, stream, skipDedup: Boolean(options?.skipDedup) },
+    stream ? (delta) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("jarvis:assistant-delta", { delta });
+      }
+    } : undefined,
+  );
   if (!result.confirmation) {
     return result;
   }
@@ -742,11 +683,6 @@ function registerIPC() {
   ipcMain.handle("jarvis:voice-transcribe", transcribeAudio);
   ipcMain.handle("jarvis:voice-speak", speakText);
   ipcMain.handle("jarvis:voice-diagnostic-log", writeVoiceDiagnostic);
-  // #region agent log
-  ipcMain.on("jarvis:debug-agent-log", (_event, payload) => {
-    agentDebugLog(payload && typeof payload === "object" ? payload : { message: "invalid-debug-payload" });
-  });
-  // #endregion
   ipcMain.handle("jarvis:voice-interrupt", (event) => {
     checkTrustedWindow(event);
     return voiceRuntime.interrupt();
@@ -898,20 +834,11 @@ if (singleInstanceLock) {
     } else {
       voicePreferences.whisperModel = voiceRuntime.selectedModel;
     }
-    void voiceRuntime.prewarmWhisper();
-    voiceAvailability = await voiceRuntime.availability();
-    // #region agent log
-    agentDebugLog("B", "main.cjs:startup", "voice runtime availability", {
-      available: voiceAvailability.available,
-      message: voiceAvailability.message,
-      binaryPath: voiceRuntime.binaryPath,
-      modelPath: voiceRuntime.modelPath,
-      binaryExists: fsSync.existsSync(voiceRuntime.binaryPath),
-      modelExists: fsSync.existsSync(voiceRuntime.modelPath),
-      listeningEnabled: voicePreferences.listeningEnabled,
-      muted: voicePreferences.muted,
+    void voiceRuntime.prewarmWhisper().catch((error) => {
+      voiceRuntime.whisperFallbackReason = error.message;
+      console.error(`[JARVIS Whisper] Prewarm failed; transcription will use CLI fallback: ${error.message}`);
     });
-    // #endregion
+    voiceAvailability = await voiceRuntime.availability();
     if (!voiceAvailability.available) {
       setVoiceState("Offline", voiceAvailability.message);
     }
