@@ -10,6 +10,7 @@ const {
   extractWakeCommand,
   isCompleteCommandTranscript,
   isDuplicateTranscript,
+  mergeTranscriptChunks,
   isSpeechLikeAudio,
   isValidTranscript,
   isWithinQuietHours,
@@ -78,6 +79,27 @@ test("wake phrase activates only on the explicit phrase and preserves its comman
   assert.equal(extractWakeCommand("These are with open chrome.").activated, false);
 });
 
+test("double-clap detector requires two distinct transient claps", () => {
+  const { DoubleClapDetector } = require("./voice-core.js");
+  const detector = new DoubleClapDetector({ sampleRate: 16000 });
+  const clap = new Float32Array(160);
+  for (let index = 0; index < 64; index += 1) {
+    clap[index] = index % 2 === 0 ? 0.1 : -0.1;
+  }
+  assert.equal(detector.push(clap), false);
+  assert.equal(detector.clapDetected, true);
+  assert.equal(detector.push(new Float32Array(160 * 30)), false);
+  assert.equal(detector.push(clap), true);
+
+  detector.reset();
+  const speech = Float32Array.from(
+    { length: 160 },
+    (_, index) => 0.3 * Math.sin(2 * Math.PI * 220 * index / 16000),
+  );
+  assert.equal(detector.push(speech), false);
+  assert.equal(detector.clapDetected, false);
+});
+
 test("conversation accepts follow-ups without a wake phrase only during an active session", () => {
   assert.equal(resolveConversationCommand("What is next?", false), null);
   assert.equal(resolveConversationCommand("Hey Jarvis, what is next?", false), "what is next?");
@@ -92,6 +114,7 @@ test("voice activity segmenter keeps pre-roll and ends after silence", () => {
     minimumMs: 100,
     preRollMs: 100,
   });
+
   segmenter.push(new Float32Array(50).fill(0));
   segmenter.push(new Float32Array(50).fill(0.1));
   segmenter.push(new Float32Array(100).fill(0.1));
@@ -99,6 +122,35 @@ test("voice activity segmenter keeps pre-roll and ends after silence", () => {
   assert.equal(utterance.length, 400);
   assert.equal(utterance[0], 0);
   assert.ok(Math.abs(utterance[100] - 0.1) < 1e-6);
+});
+
+test("overlapping dictation chunks merge without repeating boundary words", () => {
+  assert.equal(
+    mergeTranscriptChunks("Open the calendar and review", "calendar and review the new invite."),
+    "Open the calendar and review the new invite.",
+  );
+  assert.equal(mergeTranscriptChunks("Send to Rahul", "Rahul"), "Send to Rahul");
+  assert.equal(mergeTranscriptChunks("नमस्ते दुनिया", "दुनिया फिर मिलेंगे"), "नमस्ते दुनिया फिर मिलेंगे");
+});
+
+test("voice activity segmenter retains complete utterances beyond the old 18-second limit", () => {
+  const segmenter = new VoiceActivitySegmenter({
+    sampleRate: 1000,
+    threshold: 0.05,
+    onsetMs: 0,
+    silenceMs: 500,
+    minimumMs: 140,
+    maximumMs: 30000,
+    adaptive: false,
+  });
+  let utterance;
+  for (let second = 0; second < 30; second += 1) {
+    utterance = segmenter.push(new Float32Array(1000).fill(0.1)) || utterance;
+    if (second < 29) {
+      assert.equal(utterance, undefined);
+    }
+  }
+  assert.equal(utterance.length, 30000);
 });
 
 test("short, low-level wake speech survives VAD and transcript gating", () => {
@@ -121,6 +173,18 @@ test("short, low-level wake speech survives VAD and transcript gating", () => {
   assert.equal(isSpeechLikeAudio(utterance), true);
   assert.equal(isValidTranscript("Hey Jarvis"), true);
   assert.equal(resolveConversationCommand("Hey Jarvis", false), "");
+});
+
+test("quiet speech down to 200 ms passes speech filtering and gets gentle gain", () => {
+  const quietSpeech = new Float32Array(3200);
+  for (let index = 0; index < quietSpeech.length; index += 1) {
+    const time = index / 16000;
+    const envelope = 0.022 + 0.006 * Math.sin(2 * Math.PI * 4 * time);
+    quietSpeech[index] = envelope * Math.sin(2 * Math.PI * 180 * time);
+  }
+  assert.equal(isSpeechLikeAudio(quietSpeech), true);
+  const prepared = require("./voice-core.js").prepareSpeechAudioForWhisper(quietSpeech);
+  assert.ok(Math.abs(prepared[2405]) > Math.abs(quietSpeech[5]) * 1.8);
 });
 
 test("suspended microphone AudioContext is resumed and invalid state is surfaced", async () => {
@@ -309,6 +373,16 @@ test("audio diagnostics reject silence and steady tones while retaining speech-l
 
 test("proactive communication respects quiet hours, do-not-disturb, preferences, and cooldowns", () => {
   const preferences = normalizeVoicePreferences({});
+  assert.equal(preferences.requireClapWake, true);
+  assert.equal(preferences.transcriptionVocabulary, "");
+  assert.equal(preferences.preRollMs, 320);
+  assert.equal(preferences.postRollMs, 450);
+  assert.equal(normalizeVoicePreferences({ requireWakeWord: false }).requireClapWake, true);
+  assert.equal(normalizeVoicePreferences({ requireClapWake: false }).requireClapWake, false);
+  assert.equal(
+    normalizeVoicePreferences({ transcriptionVocabulary: "Ashish,\nVS Code" }).transcriptionVocabulary,
+    "Ashish, VS Code",
+  );
   assert.equal(isWithinQuietHours(new Date(2026, 0, 1, 23, 0), "22:00", "08:00"), true);
   assert.equal(isWithinQuietHours(new Date(2026, 0, 1, 12, 0), "22:00", "08:00"), false);
   assert.equal(shouldSpeakProactive(preferences, "task", new Date(2026, 0, 1, 12, 0)), true);
@@ -317,6 +391,9 @@ test("proactive communication respects quiet hours, do-not-disturb, preferences,
   assert.equal(shouldSpeakProactive(preferences, "suggestion", new Date(2026, 0, 1, 12, 10), suggestionStarted), false);
   assert.equal(shouldSpeakProactive({ ...preferences, doNotDisturb: true }, "reminder"), false);
   assert.throws(() => updateVoicePreference(preferences, "quietHoursStart", "25:00"), /Invalid value/);
+  assert.throws(() => updateVoicePreference(preferences, "transcriptionVocabulary", "x".repeat(257)), /Invalid value/);
+  assert.throws(() => updateVoicePreference(preferences, "preRollMs", 99), /Invalid value/);
+  assert.equal(updateVoicePreference(preferences, "postRollMs", 700).postRollMs, 700);
   assert.match(completionSuggestion({ description: "Create website", output: "Created website folder." }), /review or open/);
   assert.equal(completionSuggestion({ description: "Reminder: stand up", output: "Completed." }), "");
 });
@@ -432,5 +509,19 @@ test("prepareSpeechAudioForWhisper pads margins without amplifying background no
   assert.equal(shouldAcceptHandsFreeCommand("whatsapp kholo", false), true);
   assert.equal(shouldAcceptHandsFreeCommand("the keys are on the table", false), false);
   assert.equal(shouldAcceptHandsFreeCommand("who is Albert Einstein", true), true);
-  assert.equal(shouldAcceptHandsFreeCommand("open notepad", false, { requireWakeWord: true }), false);
+  assert.equal(
+    shouldAcceptHandsFreeCommand(
+      "bowling kage do my advertisements prad disturbance prediction hat smiling",
+      true,
+    ),
+    false,
+  );
+  assert.equal(
+    shouldAcceptHandsFreeCommand(
+      "bowling kage do my advertisements prad disturbance yaya prediction can i tell you minimize these sentence",
+      true,
+    ),
+    false,
+  );
+  assert.equal(shouldAcceptHandsFreeCommand("open notepad", false, { requireWakeTrigger: true }), false);
 });

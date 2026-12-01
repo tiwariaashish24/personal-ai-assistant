@@ -49,13 +49,30 @@ installed. Set `JARVIS_WHISPER_MODEL=base|small`,
 `JARVIS_WHISPER_BASE_MODEL`, `JARVIS_WHISPER_SMALL_MODEL`, and
 `JARVIS_WHISPER_THREADS` in the repository-root `.env` file to configure the
 runtime (see [`.env.example`](../.env.example)). The model picker preference is
-saved locally. English and Hindi are pinned to their selected language;
-Hinglish uses Hindi as its constrained default. Set
-`JARVIS_WHISPER_HINGLISH_LANGUAGE=auto` only if mixed-script recognition needs
-automatic detection. Whisper's no-speech, decoder-confidence, and non-speech
-token filters are enabled; local VAD rejects silence and steady-tone input and
+saved locally. English and Hindi can be explicitly selected; Auto and Hinglish
+use Whisper language auto-detection by default so code-switched speech is not
+forced to Hindi. Mixed-language accuracy still depends on the installed model.
+The optional **Personal transcription vocabulary** setting adds up to 256
+characters of user-approved names and technical terms to the local decoder
+prompt; it is a hint, not a guarantee. Whisper's no-speech and non-speech token
+filters are enabled; local VAD rejects silence and steady-tone input and
 repeated or invalid transcripts are ignored. These filters reduce background
 music and hallucinations but do not replace a real microphone test.
+
+The AudioWorklet batches microphone samples into 20 ms frames with sequence and
+sample offsets. Diagnostics report missing frames and clipping rather than
+silently treating them as continuous audio. Use **Start dictation** for manual
+dictation: it does not end on short pauses, shows preview-only partial text,
+transcribes the full recording in overlapping chunks when stopped, and puts the
+final text in the editable command field. Dictation never executes partial or
+final text automatically; review it and press **Send**. A recording is limited
+to 15 minutes to bound in-memory audio use. Speech onset pre-roll and
+silence-ending post-roll can be adjusted in settings (100–1000 ms and
+150–1500 ms respectively. While system media is playing, voice commands require
+the double-clap wake even if that setting is otherwise disabled; media is
+ducked after wake to improve the voice-to-music ratio. A wake does not make
+arbitrary transcription text actionable: only a recognized command or
+question-shaped request can be dispatched.
 
 JARVIS speaks complete sentences as they arrive instead of waiting for the
 whole answer. The sentence queue is bounded; overflow or SAPI errors are shown
@@ -83,9 +100,12 @@ memory is constrained.
 
 Select English, Hindi, or Hinglish, choose an input device, grant microphone
 access, and leave listening enabled. The input meter shows the current local
-audio level. Say **“Hey Jarvis”** or **“हे जार्विस”** to start a conversation
-session; natural follow-ups do not need another wake phrase. The session returns
-to standby after 45 seconds without speech. JARVIS resumes listening after its
+audio level. Clap twice to wake JARVIS; the orb turns gold, then speak one command
+or question. Clap again before each additional voice command. An unused wake
+expires after 45 seconds. The **Require two claps before each voice command**
+setting is enabled by default and can be turned off to restore always-on command
+acceptance.
+JARVIS resumes listening after its
 spoken response unless listening is paused or the microphone is muted. Say
 **“stop listening”** or
 **“सुनना बंद करो”** to pause. The
@@ -111,13 +131,15 @@ actions continue to use the existing permission and confirmation controls.
 
 Use **Performance diagnostics → Measure now** for a one-time system CPU/RAM,
 Electron-process, NVIDIA GPU/VRAM snapshot. It does not poll in the background.
-Voice latency readings report Whisper transcription, first AI text token, and
-first SAPI speech-start times for the latest voice request. These readings are
-local and are not uploaded.
+Voice latency readings separate recording duration, preprocessing, Whisper
+decoder time, total transcription, command routing, first AI text token, and
+first SAPI speech-start where applicable. These readings are local and are not
+uploaded.
 
 The **Voice pipeline status** panel shows the selected microphone, AudioContext
-state and sample rate, AudioWorklet frame count, captured duration, VAD settings
-and decisions, Whisper executable/model paths, transcript state, wake-word
+state and sample rate, AudioWorklet frame count, captured duration, detected
+frame gaps, clipping ratio, VAD settings and decisions, Whisper model and
+acceleration availability, transcript state, clap-wake
 decision, Go command status, and SAPI playback status. AudioContext is resumed
 explicitly and capture fails visibly if no worklet frames arrive within three
 seconds. The latest raw Whisper transcript is shown temporarily and cleared
@@ -127,6 +149,36 @@ directory, with a 1 MiB size cap.
 
 The voice layer invokes the Go assistant's existing supported commands. It does
 not interpret or run arbitrary shell commands.
+
+### Reproducible transcription benchmark
+
+Provide a local manifest with the same WAV recordings and human-verified
+reference transcripts for every model:
+
+```json
+[
+  { "id": "english-01", "audio": "audio/english-01.wav", "reference": "Open the calendar", "language": "en" },
+  { "id": "hinglish-01", "audio": "audio/hinglish-01.wav", "reference": "Kal meeting schedule karo", "language": "auto" }
+]
+```
+
+WAV files must be mono 16 kHz PCM and under 1 MiB per sample. Run from
+`electron` after installing the models:
+
+```powershell
+npm run benchmark:voice -- .\samples\manifest.json --models=base,small
+```
+
+The JSON report includes per-sample and aggregate WER, CER, substitutions,
+deletions, insertions, adjacent duplicate words, wall-clock latency, and
+decoder time. Scores normalize case and Unicode (including combining marks);
+WER tokenizes on letter/number runs, while CER includes normalized spaces.
+Benchmark language groups separately and keep the manifest, audio, and
+references identical when comparing changes. The repository does not include
+labeled voice recordings, so no accuracy baseline or improvement is claimed.
+The currently supported install script provides Base and Small only; Medium
+quantized and Large-v3-turbo quantized models are not installed or benchmarked
+by this checkout.
 
 ## Connected applications
 
@@ -221,14 +273,14 @@ Set-Location electron
 .\install-whisper.ps1 -Model Both
 $env:JARVIS_WHISPER_MODEL = "base"
 $env:JARVIS_WHISPER_THREADS = "4"
-$env:JARVIS_WHISPER_HINGLISH_LANGUAGE = "hi"
+$env:JARVIS_WHISPER_HINGLISH_LANGUAGE = "auto"
 ollama pull qwen2.5:3b
 npm start
 ```
 
 In JARVIS, select the Base model and a microphone, confirm the meter responds,
-then say **“Hey Jarvis, tell me a short greeting.”** Ask a follow-up without the
-wake phrase and confirm the first sentence is spoken before the answer finishes
+clap twice, then say **“Tell me a short greeting.”** Ask a follow-up during the
+awake window and confirm the first sentence is spoken before the answer finishes
 appearing. Repeat with Hindi and Hinglish, then select Small and repeat. Speak
 over an answer to test barge-in and queue cancellation. Test silence, background
 music, quiet hours, do-not-disturb, task/reminder announcements, and pause/mute

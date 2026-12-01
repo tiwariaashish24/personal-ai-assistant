@@ -524,6 +524,20 @@ body.fx-unavailable #fx-orb {
   display: none;
 }
 
+.is-awake .hud-center .orb-wrap {
+  border-color: rgba(251, 191, 36, 0.42);
+  box-shadow: 0 0 42px rgba(245, 158, 11, 0.3), inset 0 0 24px rgba(251, 191, 36, 0.12);
+}
+
+body.fx-unavailable.is-awake .orb-wrap::after {
+  background:
+    radial-gradient(circle at 38% 30%, rgba(255, 251, 235, 0.96), transparent 9%),
+    radial-gradient(circle at 50% 50%, rgba(217, 119, 6, 0.9), rgba(120, 53, 15, 0.9) 58%, #0a1428);
+  box-shadow:
+    0 0 30px rgba(245, 158, 11, 0.6),
+    inset 0 0 26px rgba(253, 230, 138, 0.4);
+}
+
 @keyframes orbit-spin {
   to {
     transform: rotate(360deg);

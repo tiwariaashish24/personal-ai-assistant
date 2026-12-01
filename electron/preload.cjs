@@ -10,7 +10,6 @@ contextBridge.exposeInMainWorld("jarvis", {
   getVoiceSettings: () => ipcRenderer.invoke("jarvis:voice-settings"),
   setVoiceSetting: (key, value) => ipcRenderer.invoke("jarvis:voice-setting", key, value),
   logVoiceDiagnostic: (record) => ipcRenderer.invoke("jarvis:voice-diagnostic-log", record),
-  debugAgentLog: (payload) => ipcRenderer.send("jarvis:debug-agent-log", payload),
   getDiagnostics: () => ipcRenderer.invoke("jarvis:diagnostics"),
   getVoiceDiagnostics: () => ipcRenderer.invoke("jarvis:voice-diagnostics"),
   setVoiceControl: (action) => ipcRenderer.invoke("jarvis:voice-control", action),

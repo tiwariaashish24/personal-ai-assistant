@@ -11,6 +11,7 @@
   var PALETTES = {
     idle: ["#0c4a6e", "#0284c7", "#38bdf8", "#bae6fd"],
     awake: ["#0369a1", "#0ea5e9", "#38e1ff", "#e0f2fe"],
+    clapAwake: ["#92400e", "#d97706", "#fbbf24", "#fef3c7"],
     alert: ["#0369a1", "#0ea5e9", "#7dd3fc", "#f0f9ff"]
   };
 
@@ -101,6 +102,12 @@
     } else if (state === "stopped") {
       intensity = 0.9;
       bloom = 0.28;
+    }
+    if (awake && !hasPendingPerms && !hasActiveTasks &&
+      state !== "error" && state !== "offline" && state !== "stopped") {
+      palette = PALETTES.clapAwake;
+      intensity = 1.28;
+      bloom = 0.56;
     }
 
     safeUpdate(core, {

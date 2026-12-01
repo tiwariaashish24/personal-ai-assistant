@@ -46,7 +46,7 @@
           aria-live="polite">Offline</p>
         <p id="voice-detail" class="voice-detail">Starting voice runtime…</p>
         <h1 id="assistant-title">One-Way Desktop Agent</h1>
-        <p class="subtitle">Continuous listening active — speak commands in English, Hindi, or Hinglish.</p>
+        <p class="subtitle">Clap twice to wake, then speak in English, Hindi, or Hinglish.</p>
 
         <div class="live-telemetry" aria-live="polite">
           <div class="telemetry-row">
@@ -71,6 +71,7 @@
           </button>
           <button id="mute-button" class="mute-button" type="button">Mute
             microphone</button>
+          <button id="dictation-button" class="mute-button" type="button">Start dictation</button>
           <button id="stop-all-button" class="mute-button stop-all-button" type="button">Stop all</button>
         </div>
       </section>
@@ -147,9 +148,16 @@
                 <option value="base">Whisper Base</option>
                 <option value="small">Whisper Small</option>
               </select>
-              <label class="settings-toggle" for="require-wake-word">
-                <input id="require-wake-word" type="checkbox" />
-                Require "Hey Jarvis" wake word for all speech
+              <label for="transcription-vocabulary">Personal transcription vocabulary</label>
+              <input id="transcription-vocabulary" type="text" maxlength="256"
+                placeholder="Names and terms, separated by commas" />
+              <label for="voice-pre-roll">Speech pre-roll (ms)</label>
+              <input id="voice-pre-roll" type="number" min="100" max="1000" step="50" />
+              <label for="voice-post-roll">Speech post-roll (ms)</label>
+              <input id="voice-post-roll" type="number" min="150" max="1500" step="50" />
+              <label class="settings-toggle" for="require-clap-wake">
+                <input id="require-clap-wake" type="checkbox" />
+                Require two claps before each voice command
               </label>
               <label class="settings-toggle" for="duck-audio-enabled">
                 <input id="duck-audio-enabled" type="checkbox" checked />
@@ -183,7 +191,8 @@
               <input id="proactive-cooldown" type="number" min="1" max="1440"
                 value="30" />
             </div>
-            <p id="microphone-privacy" class="hint">Microphone runs locally; quiet hours keep updates visible but silent.</p>
+            <p id="microphone-privacy" class="hint">Microphone and transcription run locally. Vocabulary terms are sent only to the local Whisper model and are hints, not guaranteed corrections.</p>
+            <p class="hint">Dictation stays in preview until you stop, review or edit the text, and press Send. Maximum continuous dictation: 15 minutes.</p>
           </div>
         </div>
 

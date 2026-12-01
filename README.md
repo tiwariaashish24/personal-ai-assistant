@@ -16,8 +16,8 @@ default.
   badges (mic, command, permission), live transcript, task counters, a tabbed
   drawer (Console, Settings, Apps & Tasks, Diagnostics), background tasks,
   microphone controls, and system tray support.
-- Wake-word voice sessions in English, Hindi, and Hinglish with automatic
-  language detection and a fast local intent layer for deterministic commands.
+- Double-clap wake sessions with a gold awake indicator, English/Hindi/Hinglish
+  speech recognition, and a fast local intent layer for deterministic commands.
 - Offline Whisper transcription using `whisper-cli` and a multilingual model.
 - Windows SAPI speech responses with interruption and streaming playback.
 - Natural-language commands through Ollama by default, or OpenAI/OpenAI-compatible
@@ -366,8 +366,7 @@ npm test
 
 For a live voice test, start the desktop app after Whisper and Ollama are
 installed and running, grant microphone access, select automatic language
-detection (or English, Hindi, or Hinglish), and say **“Hey Jarvis”** or
-**“हे जार्विस”**.
+detection (or English, Hindi, or Hinglish), and clap twice to wake JARVIS.
 
 ## Contributors
 

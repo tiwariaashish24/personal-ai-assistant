@@ -4,15 +4,17 @@ const fs = require("node:fs/promises");
 const vm = require("node:vm");
 const path = require("node:path");
 
-test("AudioWorklet forwards copied microphone frames and keeps output silent", async () => {
+test("AudioWorklet batches ordered samples, flushes its tail, and keeps output silent", async () => {
   const source = await fs.readFile(path.join(__dirname, "voice-capture-worklet.js"), "utf8");
   const messages = [];
   let processorName;
   let Processor;
   const context = {
+    sampleRate: 1000,
     AudioWorkletProcessor: class {
       constructor() {
         this.port = {
+          onmessage: null,
           postMessage(data, transfer) {
             messages.push({ data, transfer });
           },
@@ -28,15 +30,24 @@ test("AudioWorklet forwards copied microphone frames and keeps output silent", a
   vm.runInNewContext(source, context);
 
   const processor = new Processor();
-  const input = new Float32Array([0.25, -0.5, 0.75]);
-  const output = [[new Float32Array(3).fill(1)]];
+  const input = Float32Array.from({ length: 53 }, (_, index) => index / 100);
+  const output = [[new Float32Array(input.length).fill(1)]];
   assert.equal(processor.process([[input]], output), true);
   assert.equal(processorName, "jarvis-capture");
-  assert.deepEqual(Array.from(messages[0].data), Array.from(input));
-  assert.notEqual(messages[0].data, input);
-  assert.deepEqual(Array.from(messages[0].transfer), [messages[0].data.buffer]);
-  assert.deepEqual(Array.from(output[0][0]), [0, 0, 0]);
+  assert.equal(messages.length, 2);
+  assert.deepEqual(Array.from(messages[0].data.samples), Array.from(input.slice(0, 20)));
+  assert.deepEqual(Array.from(messages[1].data.samples), Array.from(input.slice(20, 40)));
+  assert.equal(messages[0].data.sequence, 0);
+  assert.equal(messages[1].data.sequence, 1);
+  assert.equal(messages[0].data.sampleOffset, 0);
+  assert.equal(messages[1].data.sampleOffset, 20);
+  assert.deepEqual(Array.from(messages[0].transfer), [messages[0].data.samples.buffer]);
+  assert.deepEqual(Array.from(output[0][0]), new Array(input.length).fill(0));
 
   processor.process([[]], [[]]);
-  assert.equal(messages.length, 1);
+  assert.equal(messages.length, 2);
+  processor.port.onmessage({ data: { type: "flush" } });
+  assert.equal(messages.length, 3);
+  assert.deepEqual(Array.from(messages[2].data.samples), Array.from(input.slice(40)));
+  assert.equal(messages[2].data.sampleOffset, 40);
 });

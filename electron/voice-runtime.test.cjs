@@ -45,9 +45,37 @@ test("offline voice defaults to the multilingual base model and bounded CPU thre
     assert.equal(runtime.modelPath, path.join(voiceDirectory, "ggml-base.bin"));
     assert.equal(runtime.selectedModel, "base");
     assert.equal(runtime.whisperThreads, 4);
+    assert.equal(runtime.hinglishLanguage, "auto");
   } finally {
     await fs.rm(voiceDirectory, { recursive: true, force: true });
   }
+});
+
+test("offline transcription forwards an optional, bounded vocabulary prompt", async () => {
+  const runtime = new VoiceRuntime({ voiceDirectory: "unused" });
+  runtime.keepModelLoaded = false;
+  runtime.availability = async () => ({ available: true, message: "ready" });
+  runtime.runWhisper = async (_audioPath, language, prompt) => {
+    assert.equal(language, "auto");
+    assert.equal(prompt, "Recognize these user-provided names and terms only when spoken: Ashish, VS Code");
+    return "recognized speech";
+  };
+  const wav = encodeWav(new Float32Array(1600).fill(0.1), 16000);
+  assert.equal(await runtime.transcribe(wav, "auto", "Ashish,\nVS Code"), "recognized speech");
+  await assert.rejects(runtime.transcribe(wav, "auto", "x".repeat(257)), /256 characters or fewer/);
+});
+
+test("offline transcription exposes persistent-worker failures when falling back to the CLI", async () => {
+  const runtime = new VoiceRuntime({ voiceDirectory: "unused", keepModelLoaded: true });
+  runtime.availability = async () => ({ available: true, message: "ready" });
+  runtime.transcribeWithServer = async () => {
+    throw new Error("worker unavailable");
+  };
+  runtime.runWhisper = async () => "recognized speech";
+  const wav = encodeWav(new Float32Array(1600).fill(0.1), 16000);
+  assert.equal(await runtime.transcribe(wav, "auto"), "recognized speech");
+  assert.equal(runtime.whisperFallbackReason, "worker unavailable");
+  assert.equal(runtime.whisperLast.fallbackReason, "worker unavailable");
 });
 
 test("offline voice selects either installed multilingual Whisper model", async () => {
@@ -118,7 +146,7 @@ test("SAPI completion restores the listening state", async () => {
   assert.deepEqual(states, ["Speaking", "Listening"]);
 });
 
-test("offline transcription uses the configured CPU thread limit", async () => {
+test("offline transcription uses configured threads without wake-word prompt bias", async () => {
   let whisperArguments;
   const runtime = new VoiceRuntime({
     voiceDirectory: "unused",
@@ -138,11 +166,12 @@ test("offline transcription uses the configured CPU thread limit", async () => {
   runtime.binaryPath = "whisper-cli.exe";
   runtime.modelPath = "ggml-base.bin";
   runtime.whisperThreads = 3;
-  const transcript = await runtime.runWhisper("recording.wav", "auto");
+  const transcript = await runtime.runWhisper("recording.wav", "en");
   assert.equal(transcript, "recognized speech");
   assert.deepEqual(whisperArguments.slice(0, 7), [
-    "-m", "ggml-base.bin", "-f", "recording.wav", "-l", "auto", "-t",
+    "-m", "ggml-base.bin", "-f", "recording.wav", "-l", "en", "-t",
   ]);
+  assert.equal(whisperArguments.includes("--prompt"), false);
   assert.equal(whisperArguments[7], "3");
   assert.deepEqual(whisperArguments.slice(8, 17), [
     "-nth", "0.6", "-et", "2.4", "-bs", "1", "-bo", "1", "-sns",

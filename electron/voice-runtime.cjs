@@ -1,23 +1,11 @@
 const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
-const { appendFileSync } = require("node:fs");
 const fs = require("node:fs/promises");
 const http = require("node:http");
 const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const readline = require("node:readline");
-
-// #region agent log
-function agentDebugLog(payload) {
-  try {
-    appendFileSync(
-      path.join(__dirname, "..", "debug-d05751.log"),
-      `${JSON.stringify({ sessionId: "d05751", timestamp: Date.now(), ...payload })}\n`,
-    );
-  } catch {}
-}
-// #endregion
 
 const maxAudioBytes = 1024 * 1024;
 const maxOutputBytes = 64 * 1024;
@@ -79,6 +67,7 @@ class VoiceRuntime {
     this.sapiVoice = "";
     this.whisperActive = 0;
     this.whisperLast = { status: "idle" };
+    this.whisperFallbackReason = "";
     this.speechLast = { status: "idle" };
   }
 
@@ -123,7 +112,7 @@ class VoiceRuntime {
       throw new Error("JARVIS_WHISPER_THREADS must be an integer between 1 and 16.");
     }
     this.whisperThreads = Number(configuredThreads);
-    this.hinglishLanguage = this.environment.JARVIS_WHISPER_HINGLISH_LANGUAGE || "hi";
+    this.hinglishLanguage = this.environment.JARVIS_WHISPER_HINGLISH_LANGUAGE || "auto";
     if (!["auto", "en", "hi"].includes(this.hinglishLanguage)) {
       throw new Error("JARVIS_WHISPER_HINGLISH_LANGUAGE must be auto, en, or hi.");
     }
@@ -201,9 +190,11 @@ class VoiceRuntime {
       warmServerRunning: Boolean(this.whisperServer && this.whisperServer.child && this.whisperServer.child.exitCode === null),
       ttsEnabled: this.ttsEnabled,
       models: await this.modelAvailability(),
+      acceleration: await this.whisperAcceleration(),
       whisper: {
         active: this.whisperActive > 0,
         activeCount: this.whisperActive,
+        fallbackReason: this.whisperFallbackReason,
         last: { ...this.whisperLast },
       },
       speech: {
@@ -214,7 +205,25 @@ class VoiceRuntime {
     };
   }
 
-  async transcribe(wav, language = "auto") {
+  async whisperAcceleration() {
+    try {
+      const files = await fs.readdir(path.dirname(this.binaryPath));
+      const cudaBackendLibraryFound = files.some((file) => /^ggml-cuda.*\.dll$/i.test(file));
+      return {
+        cudaBackendLibraryFound,
+        message: cudaBackendLibraryFound
+          ? "CUDA backend library found; active device selection is not confirmed."
+          : "No ggml CUDA backend DLL found beside Whisper; CUDA acceleration is not confirmed.",
+      };
+    } catch (error) {
+      if (error.code === "ENOENT") {
+        return { cudaBackendLibraryFound: false, message: "Whisper directory is unavailable." };
+      }
+      throw error;
+    }
+  }
+
+  async transcribe(wav, language = "auto", vocabulary = "") {
     if (!["auto", "en", "hi"].includes(language)) {
       throw new Error("Offline speech language must be auto, en, or hi.");
     }
@@ -226,20 +235,31 @@ class VoiceRuntime {
     if (!runtime.available) {
       throw new Error(runtime.message);
     }
+    const terms = String(vocabulary || "").replace(/[\r\n]+/gu, " ").trim();
+    if (terms.length > 256) {
+      throw new Error("Personal transcription vocabulary must be 256 characters or fewer.");
+    }
+    const prompt = terms
+      ? `Recognize these user-provided names and terms only when spoken: ${terms}`
+      : "";
     const scratchDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "jarvis-voice-"));
     const audioPath = path.join(scratchDirectory, `${crypto.randomUUID()}.wav`);
     try {
       await fs.writeFile(audioPath, audio, { flag: "wx", mode: 0o600 });
       if (this.keepModelLoaded) {
         try {
-          return await this.transcribeWithServer(audioPath, language);
+          const transcript = await this.transcribeWithServer(audioPath, language, prompt);
+          this.whisperFallbackReason = "";
+          return transcript;
         } catch (error) {
-          // #region agent log
-          try { require("node:fs").appendFileSync("e:\\USER\\OneDrive\\Desktop\\assistend\\.cursor\\debug-a054d2.log", `${JSON.stringify({ sessionId: "a054d2", runId: "pre-fix", hypothesisId: "B", location: "voice-runtime.cjs:transcribe", message: "warm whisper failed, using one-shot", data: { error: error.message }, timestamp: Date.now() })}\n`); } catch {}
-          // #endregion
+          this.whisperFallbackReason = error.message;
         }
       }
-      return await this.runWhisper(audioPath, language);
+      const transcript = await this.runWhisper(audioPath, language, prompt);
+      if (this.whisperFallbackReason) {
+        this.whisperLast = { ...this.whisperLast, fallbackReason: this.whisperFallbackReason };
+      }
+      return transcript;
     } finally {
       await fs.rm(scratchDirectory, { recursive: true, force: true });
     }
@@ -253,7 +273,7 @@ class VoiceRuntime {
     if (!this.keepModelLoaded) {
       return Promise.resolve();
     }
-    return this.ensureWhisperServer().catch(() => {});
+    return this.ensureWhisperServer();
   }
 
   async ensureWhisperServer() {
@@ -303,7 +323,7 @@ class VoiceRuntime {
         this.whisperServer = null;
       }
       if (code && code !== 0) {
-        agentDebugLog({ location: "voice-runtime.cjs:startWhisperServer", message: "whisper server exited", data: { code, stderr: serverStderr } });
+        console.error(`[JARVIS Whisper] Server exited with code ${code}${serverStderr ? `: ${serverStderr.trim()}` : ""}`);
       }
     });
     try {
@@ -327,13 +347,11 @@ class VoiceRuntime {
     server.child.kill();
   }
 
-  async transcribeWithServer(audioPath, language) {
-    const startedAt = Date.now();
+  async transcribeWithServer(audioPath, language, prompt = "") {
     const server = await this.ensureWhisperServer();
     const audio = await fs.readFile(audioPath);
+    const startedAt = Date.now();
     const spokenLanguage = language || "auto";
-    // Keep prompt minimal (empty for auto/hi) so Whisper does not hallucinate prompt words on quiet noise
-    const prompt = spokenLanguage === "en" ? "Hey Jarvis." : "";
     this.whisperActive += 1;
     this.whisperLast = {
       status: "running",
@@ -372,7 +390,6 @@ class VoiceRuntime {
         transcriptChars: transcript.length,
         error: "",
       };
-      agentDebugLog({ location: "voice-runtime.cjs:transcribeWithServer", message: "warm whisper finished", data: { elapsedMs: Date.now() - startedAt, transcriptChars: transcript.length } });
       return transcript;
     } catch (error) {
       this.whisperLast = {
@@ -388,11 +405,10 @@ class VoiceRuntime {
     }
   }
 
-  runWhisper(audioPath, language) {
+  runWhisper(audioPath, language, prompt = "") {
     return new Promise((resolve, reject) => {
       const startedAt = Date.now();
       const threads = Math.max(2, Math.min(8, this.whisperThreads || 6));
-      const prompt = language === "en" ? "Hey Jarvis." : "";
       const args = [
         "-m", this.modelPath,
         "-f", audioPath,
@@ -418,6 +434,7 @@ class VoiceRuntime {
       this.whisperActive += 1;
       this.whisperLast = {
         status: "running",
+        engine: "whisper-cli",
         startedAt: new Date(startedAt).toISOString(),
         model: this.selectedModel,
         language,
@@ -617,9 +634,6 @@ class VoiceRuntime {
         settled = true;
         this.speechServerDead = true;
         try { child.kill(); } catch {}
-        // #region agent log
-        agentDebugLog({ location: "voice-runtime.cjs:startSpeechServer", message: "sapi server failed to start", data: { error: error.message, stderr: stderr.slice(0, 300) }, hypothesisId: "E" });
-        // #endregion
         reject(error);
       };
       child.stderr.setEncoding("utf8");
@@ -724,9 +738,6 @@ class VoiceRuntime {
             durationMs: Date.now() - startedAt,
             error: error ? error.message : "",
           };
-          // #region agent log
-          agentDebugLog({ location: "voice-runtime.cjs:speakOne", message: "sapi speak finished", data: { status: this.speechLast.status, characters: spokenText.length, durationMs: this.speechLast.durationMs, error: this.speechLast.error, speechServerDead: this.speechServerDead }, hypothesisId: "E" });
-          // #endregion
           if (error) {
             reject(error);
           } else {
