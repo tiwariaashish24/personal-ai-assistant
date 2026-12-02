@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld("jarvis", {
   getMediaState: () => ipcRenderer.invoke("jarvis:media-state"),
   setVoiceState: (state, detail) => ipcRenderer.send("jarvis:voice-state", { state, detail }),
   getWorkspace: () => ipcRenderer.invoke("jarvis:workspace"),
+  setWindowMode: (mode) => ipcRenderer.invoke("jarvis:window-mode", mode),
   chooseWorkspace: () => ipcRenderer.invoke("jarvis:choose-workspace"),
   onVoiceAction: (listener) => {
     const handler = (_event, action) => listener(action);

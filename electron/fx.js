@@ -9,10 +9,13 @@
   }
 
   var PALETTES = {
-    idle: ["#0c4a6e", "#0284c7", "#38bdf8", "#bae6fd"],
-    awake: ["#0369a1", "#0ea5e9", "#38e1ff", "#e0f2fe"],
-    clapAwake: ["#92400e", "#d97706", "#fbbf24", "#fef3c7"],
-    alert: ["#0369a1", "#0ea5e9", "#7dd3fc", "#f0f9ff"]
+    standby: ["#0b102b", "#312e81", "#6366f1", "#e0e7ff"],
+    waking: ["#9a3412", "#ea580c", "#fbbf24", "#fff7ed"],
+    listening: ["#064e3b", "#0f766e", "#2dd4bf", "#ccfbf1"],
+    hearing: ["#075985", "#0284c7", "#38bdf8", "#eff6ff"],
+    executing: ["#14532d", "#16a34a", "#4ade80", "#f0fdf4"],
+    goodbye: ["#881337", "#db2777", "#fb7185", "#fff1f2"],
+    alert: ["#7f1d1d", "#dc2626", "#f87171", "#fee2e2"]
   };
 
   var core = null;
@@ -58,56 +61,62 @@
   function applyVoiceState() {
     var state = document.body.dataset.voiceState || "";
     var execState = document.body.dataset.execState || "";
+    var phase = document.body.dataset.visualizerPhase || "";
     var listening = document.body.classList.contains("is-listening");
     var awake = document.body.classList.contains("is-awake");
     var userSpeaking = document.body.classList.contains("is-user-speaking");
     var hasActiveTasks = document.body.classList.contains("has-active-tasks");
     var hasPendingPerms = document.body.classList.contains("has-pending-permission");
 
-    var palette = PALETTES.idle;
-    var intensity = 1.05;
-    var bloom = 0.35;
-    var rotationSpeed = 0.03;
+    var palette = PALETTES.standby;
+    var intensity = 0.9;
+    var bloom = 0.28;
+    var rotationSpeed = 0.025;
     var scale = 1.18;
     var target = "sphere";
 
-    if (listening || awake) {
-      palette = PALETTES.awake;
-      intensity = 1.15;
-      bloom = 0.42;
-    }
-    if (userSpeaking || state === "command-detected") {
-      palette = PALETTES.awake;
+    if (phase === "goodbye") {
+      palette = PALETTES.goodbye;
       intensity = 1.38;
-      bloom = 0.52;
-      rotationSpeed = 0.045;
-    }
-    if (hasActiveTasks || state === "thinking" || state === "executing" || state === "working-in-background" || execState === "running" || execState === "pending") {
-      palette = PALETTES.alert;
-      intensity = userSpeaking ? 1.48 : 1.3;
-      bloom = 0.5;
-      rotationSpeed = 0.05;
-    }
-    if (hasPendingPerms) {
+      bloom = 0.62;
+      rotationSpeed = 0.06;
+    } else if (hasPendingPerms) {
       palette = PALETTES.alert;
       intensity = 1.45;
       bloom = 0.55;
-    } else if (execState === "completed") {
-      palette = PALETTES.awake;
-      intensity = 1.32;
-      bloom = 0.48;
     } else if (state === "error" || state === "offline" || execState === "failed") {
-      intensity = 0.78;
-      bloom = 0.24;
+      palette = PALETTES.alert;
+      intensity = 0.88;
+      bloom = 0.3;
+    } else if (hasActiveTasks || state === "thinking" || state === "executing" ||
+      state === "speaking" || state === "working-in-background" ||
+      execState === "running" || execState === "pending") {
+      palette = PALETTES.executing;
+      intensity = 1.42;
+      bloom = 0.58;
+      rotationSpeed = 0.055;
+    } else if (userSpeaking || state === "command-detected") {
+      palette = PALETTES.hearing;
+      intensity = 1.32;
+      bloom = 0.52;
+      rotationSpeed = 0.05;
+    } else if (phase === "waking") {
+      palette = PALETTES.waking;
+      intensity = 1.38;
+      bloom = 0.6;
+      rotationSpeed = 0.06;
     } else if (state === "stopped") {
-      intensity = 0.9;
-      bloom = 0.28;
-    }
-    if (awake && !hasPendingPerms && !hasActiveTasks &&
-      state !== "error" && state !== "offline" && state !== "stopped") {
-      palette = PALETTES.clapAwake;
-      intensity = 1.28;
-      bloom = 0.56;
+      palette = PALETTES.alert;
+      intensity = 0.95;
+      bloom = 0.32;
+    } else if (awake) {
+      palette = PALETTES.listening;
+      intensity = 1.16;
+      bloom = 0.44;
+    } else if (listening) {
+      palette = PALETTES.standby;
+      intensity = 1;
+      bloom = 0.32;
     }
 
     safeUpdate(core, {
@@ -125,7 +134,7 @@
     try {
       core = glowdots.sphere("#fx-orb", {
         count: 20000,
-        size: 1.85,
+        size: 2.2,
         scale: 1.18,
         intensity: 1.1,
         softness: 0.45,
@@ -162,7 +171,7 @@
     var observer = new MutationObserver(applyVoiceState);
     observer.observe(document.body, {
       attributes: true,
-      attributeFilter: ["data-voice-state", "data-exec-state", "class"]
+      attributeFilter: ["data-voice-state", "data-exec-state", "data-visualizer-phase", "class"]
     });
     applyVoiceState();
 

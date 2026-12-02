@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 )
@@ -89,6 +90,27 @@ func TestScriptErrorSurfaces(t *testing.T) {
 	err := client.WhatsAppSend(context.Background(), "Mom", "hello")
 	if err == nil || err.Error() != "Could not locate the WhatsApp message box" {
 		t.Fatalf("expected script error, got %v", err)
+	}
+}
+
+func TestSanitizeJSONControlCharacters(t *testing.T) {
+	raw := []byte("{\"ok\":true,\"sessions\":[{\"title\":\"Now\a playing\",\"artist\":\"A\\tB\"}]}")
+	cleaned := sanitizeJSONControlCharacters(raw)
+	var response struct {
+		OK       bool `json:"ok"`
+		Sessions []struct {
+			Title  string `json:"title"`
+			Artist string `json:"artist"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(cleaned, &response); err != nil {
+		t.Fatalf("unmarshal sanitized media response: %v", err)
+	}
+	if !response.OK || len(response.Sessions) != 1 {
+		t.Fatalf("unexpected media response: %+v", response)
+	}
+	if response.Sessions[0].Title != "Now playing" || response.Sessions[0].Artist != "A\tB" {
+		t.Fatalf("unexpected media metadata: %+v", response.Sessions[0])
 	}
 }
 

@@ -32,6 +32,7 @@ const micBadge = document.querySelector("#mic-badge");
 const commandBadge = document.querySelector("#command-badge");
 const permissionBadge = document.querySelector("#permission-badge");
 const liveTranscriptEl = document.querySelector("#live-transcript");
+const recognizedTranscriptEl = document.querySelector("#recognized-transcript");
 const stopAllButton = document.querySelector("#stop-all-button");
 const countActiveEl = document.querySelector("#count-active");
 const countPendingEl = document.querySelector("#count-pending");
@@ -48,6 +49,7 @@ let mediaStream;
 let audioContext;
 let audioNode;
 let audioSource;
+let audioAnalyser;
 let segmenter;
 let processing = false;
 let activeExecutions = 0;
@@ -112,9 +114,9 @@ let lastDictationPartialAt = 0;
 let lastPipelineRenderAt = 0;
 let rawTranscriptTimeout;
 let doubleClapDetector;
-let clapWakeUntil = 0;
-let clapWakeTimer;
-const CLAP_WAKE_DURATION_MS = 45_000;
+let clapWakeActive = false;
+let standbyRequiresClap = false;
+let visualizerPhaseTimer;
 const DICTATION_CHUNK_MS = 24_000;
 const DICTATION_OVERLAP_MS = 1_500;
 const DICTATION_PREVIEW_WINDOW_MS = 8_000;
@@ -205,8 +207,8 @@ function setVoiceState(state, detail = "") {
   document.body.classList.toggle("is-listening", listening);
   if (listening && state === "Listening" && liveTranscriptEl) {
     liveTranscriptEl.textContent = detail ||
-      (voiceSettings?.requireClapWake === false
-        ? "Listening for commands and questions."
+      (isWakeSessionActive()
+        ? "Awake — speak commands without repeating a wake phrase. Say Bye to return to standby."
         : "Listening for two claps to wake.");
   }
   if (micBadge) {
@@ -216,12 +218,16 @@ function setVoiceState(state, detail = "") {
   microphoneIndicator.textContent = muted
     ? "Microphone is muted"
     : listening
-      ? "Microphone is on; one-way local voice active"
+      ? isWakeSessionActive()
+        ? "Microphone is on; voice commands active"
+        : "Microphone monitoring for double-clap wake"
       : "Microphone is off";
   microphonePrivacy.textContent = muted
     ? "Microphone is muted."
     : listening
-      ? "Continuous offline speech recognition is active; one-way silent execution."
+      ? isWakeSessionActive()
+        ? "Continuous offline speech recognition is active; supported commands run locally."
+        : "Standby: microphone monitors for a double-clap wake; speech commands are not transcribed."
       : "Listening is paused; the microphone is off.";
   updateMicrophoneButtons();
   window.jarvis.setVoiceState(state, detail);
@@ -362,10 +368,19 @@ async function restoreMediaAfterVoice() {
   }
 }
 
+function doubleClapWakeRequired() {
+  return voiceSettings?.requireClapWake !== false ||
+    standbyRequiresClap ||
+    activeMediaState.playing ||
+    !mediaStatusKnown;
+}
+
+function isWakeSessionActive() {
+  return !doubleClapWakeRequired() || clapWakeActive;
+}
+
 function restoreMediaUnlessAwaitingCommand() {
-  if (clapWakeUntil <= Date.now()) {
-    void restoreMediaAfterVoice();
-  }
+  void restoreMediaAfterVoice();
 }
 
 async function speak(text, options = {}) {
@@ -412,16 +427,18 @@ async function interruptCurrentSpeech() {
 }
 
 function updateMicrophoneButtons() {
-  microphoneLabel.textContent = voiceSettings?.listeningEnabled
-    ? voiceState === "Error" && !listening ? "Retry microphone" : "Pause listening"
-    : "Resume listening";
+  microphoneLabel.textContent = !voiceSettings
+    ? "Starting voice controls…"
+    : muted || !voiceSettings.listeningEnabled
+      ? "Enable voice listening"
+      : voiceState === "Error" && !listening ? "Retry microphone" : "Pause listening";
   muteButton.textContent = muted ? "Unmute microphone" : "Mute microphone";
   dictationButton.textContent = dictationFinalizing
     ? "Finalizing dictation…"
     : manualDictation ? "Stop and transcribe" : "Start dictation";
   dictationButton.disabled = dictationFinalizing;
   dictationButton.setAttribute("aria-pressed", String(manualDictation));
-  microphoneButton.disabled = false;
+  microphoneButton.disabled = !voiceSettings;
 }
 
 function copyDictationRange(chunks, sampleCount, start, end) {
@@ -554,6 +571,9 @@ async function finishManualDictation(limitReached = false) {
     if (transcript) {
       commandInput.value = transcript;
       showRawTranscript(transcript);
+      if (recognizedTranscriptEl) {
+        recognizedTranscriptEl.textContent = transcript;
+      }
       document.querySelector('[data-open-drawer="console"]').click();
       window.setTimeout(() => {
         commandInput.focus();
@@ -569,6 +589,9 @@ async function finishManualDictation(limitReached = false) {
       renderLatencyMetrics();
     } else if (liveTranscriptEl) {
       liveTranscriptEl.textContent = "No speech was recognized in the dictation.";
+      if (recognizedTranscriptEl) {
+        recognizedTranscriptEl.textContent = "No words detected in the dictation.";
+      }
     }
     updatePipelineDiagnostic(
       "transcription",
@@ -696,44 +719,55 @@ function updateWhisperDiagnostics(runtime = voiceSettings?.runtime || {}) {
 }
 
 function wakeWithDoubleClap() {
-  const wasAwake = clapWakeUntil > Date.now();
-  clapWakeUntil = Date.now() + CLAP_WAKE_DURATION_MS;
+  const wasAwake = isWakeSessionActive();
+  standbyRequiresClap = false;
+  clapWakeActive = true;
   document.body.classList.add("is-awake");
-  window.clearTimeout(clapWakeTimer);
-  clapWakeTimer = window.setTimeout(() => {
-    clapWakeUntil = 0;
-    document.body.classList.remove("is-awake");
-    if (activeExecutions === 0) {
-      void restoreMediaAfterVoice();
-    }
-    if (listening && voiceState !== "Error" && activeExecutions === 0) {
-      setVoiceState("Listening", "Standby — double-clap to wake JARVIS.");
-    }
-  }, CLAP_WAKE_DURATION_MS);
   if (!wasAwake) {
-    setVoiceState("Listening", "Awake — speak a command.");
+    setVisualizerPhase("waking", 1200, "listening");
+    lastAcceptedTranscript = "";
+    lastAcceptedTranscriptAt = 0;
+    setVoiceState(
+      "Listening",
+      "Awake — speak commands without repeating a wake phrase. Say Bye to return to standby.",
+    );
+    updatePipelineDiagnostic("wakeWord", "awake; continuous commands enabled until Bye");
   }
-  void refreshMediaSession().then(() => {
-    if (clapWakeUntil > Date.now() && activeMediaState.playing) {
-      return duckMediaForVoice();
-    }
-    return undefined;
-  });
+  void refreshMediaSession();
 }
 
 function clearDoubleClapWake() {
-  window.clearTimeout(clapWakeTimer);
-  clapWakeTimer = undefined;
-  clapWakeUntil = 0;
+  clapWakeActive = false;
+  standbyRequiresClap = false;
+  doubleClapDetector?.reset();
   document.body.classList.remove("is-awake");
   void restoreMediaAfterVoice();
 }
 
-function consumeDoubleClapWake() {
-  window.clearTimeout(clapWakeTimer);
-  clapWakeTimer = undefined;
-  clapWakeUntil = 0;
+function enterDoubleClapStandby() {
+  setVisualizerPhase("goodbye", 2200, "standby");
+  clapWakeActive = false;
+  standbyRequiresClap = true;
+  doubleClapDetector?.reset();
+  lastAcceptedTranscript = "";
+  lastAcceptedTranscriptAt = 0;
   document.body.classList.remove("is-awake");
+  updatePipelineDiagnostic("wakeWord", "standby; waiting for a double clap");
+  setVoiceState("Listening", "Standby — double-clap to wake JARVIS.");
+  void restoreMediaAfterVoice();
+}
+
+function setVisualizerPhase(phase, durationMs, nextPhase) {
+  window.clearTimeout(visualizerPhaseTimer);
+  document.body.dataset.visualizerPhase = phase;
+  if (!durationMs) {
+    return;
+  }
+  visualizerPhaseTimer = window.setTimeout(() => {
+    if (document.body.dataset.visualizerPhase === phase) {
+      document.body.dataset.visualizerPhase = nextPhase;
+    }
+  }, durationMs);
 }
 
 async function persistVoiceSetting(key, value) {
@@ -798,6 +832,17 @@ async function stopCapture(nextState = "Sleep", detail = "") {
   if (audioSource) {
     audioSource.disconnect();
     audioSource = undefined;
+  }
+  if (audioAnalyser) {
+    try {
+      audioAnalyser.disconnect();
+    } catch {
+      // Analyser may already be disconnected with the closed context.
+    }
+    audioAnalyser = undefined;
+  }
+  if (window.JarvisAudioTap) {
+    window.JarvisAudioTap = null;
   }
   if (mediaStream) {
     for (const track of mediaStream.getTracks()) {
@@ -946,7 +991,7 @@ async function startCapture() {
       updatePipelineDiagnostic("transcription", "idle");
       updatePipelineDiagnostic(
         "wakeWord",
-        voiceSettings?.requireClapWake === false ? "no double-clap required" : "waiting for a double clap",
+        isWakeSessionActive() ? "awake; continuous commands enabled until Bye" : "waiting for a double clap",
       );
       failureStage = "audioContext";
       try {
@@ -1140,21 +1185,20 @@ async function startCapture() {
           updatePipelineDiagnostic("vad", "waiting for manual dictation transcription to finish");
           return;
         }
-        const clapWakeRequired = voiceSettings?.requireClapWake !== false ||
-          activeMediaState.playing || !mediaStatusKnown;
-        if (clapWakeRequired && doubleClapDetector?.push(input)) {
+        const clapWakeRequired = doubleClapWakeRequired();
+        if (clapWakeRequired && !clapWakeActive && doubleClapDetector?.push(input)) {
           segmenter.reset();
           document.body.classList.remove("is-user-speaking");
           updatePipelineDiagnostic("wakeWord", "double clap detected; JARVIS is awake");
           wakeWithDoubleClap();
           return;
         }
-        if (clapWakeRequired && doubleClapDetector?.clapDetected) {
+        if (clapWakeRequired && !clapWakeActive && doubleClapDetector?.clapDetected) {
           segmenter.reset();
           document.body.classList.remove("is-user-speaking");
           return;
         }
-        if (clapWakeRequired && clapWakeUntil <= Date.now()) {
+        if (clapWakeRequired && !clapWakeActive) {
           segmenter.reset();
           document.body.classList.remove("is-user-speaking");
           updatePipelineDiagnostic(
@@ -1203,6 +1247,12 @@ async function startCapture() {
       audioSource.connect(audioNode);
       audioNode.connect(mutedOutput);
       mutedOutput.connect(audioContext.destination);
+      audioAnalyser = audioContext.createAnalyser();
+      audioAnalyser.fftSize = 2048;
+      audioAnalyser.smoothingTimeConstant = 0.8;
+      audioSource.connect(audioAnalyser);
+      audioAnalyser.connect(mutedOutput);
+      window.JarvisAudioTap = audioAnalyser;
       if (generation !== captureGeneration) {
         await stopCapture("Sleep", "Listening is paused.");
         return;
@@ -1212,8 +1262,8 @@ async function startCapture() {
       refreshConversationSession();
       setVoiceState(
         "Listening",
-        voiceSettings?.requireClapWake === false
-          ? "Listening for commands and questions."
+        isWakeSessionActive()
+          ? "Awake — speak commands without repeating a wake phrase. Say Bye to return to standby."
           : "Listening for two claps to wake.",
       );
       failureStage = "audioWorklet";
@@ -1233,8 +1283,8 @@ async function startCapture() {
       updatePipelineDiagnostic("audioWorklet", `receiving microphone frames (${audioFramesReceived} received)`);
       setVoiceState(
         "Listening",
-        voiceSettings?.requireClapWake === false
-          ? "Continuous listening active."
+        isWakeSessionActive()
+          ? "Awake — speak commands without repeating a wake phrase. Say Bye to return to standby."
           : "Listening for two claps to wake.",
       );
     } catch (error) {
@@ -1349,8 +1399,8 @@ function queueTranscription(samples, sampleRate) {
       }
       renderLatencyMetrics();
       showRawTranscript(transcript);
-      if (liveTranscriptEl && transcript) {
-        liveTranscriptEl.textContent = transcript;
+      if (recognizedTranscriptEl) {
+        recognizedTranscriptEl.textContent = transcript || "No words detected in the last recording.";
       }
       updatePipelineDiagnostic(
         "transcription",
@@ -1427,22 +1477,24 @@ async function handleTranscript(transcript) {
   if (!command) {
     return false;
   }
-  if (clapWakeUntil > Date.now()) {
+  if (clapWakeActive) {
     await mediaStatusPromise;
   }
   const mediaWakeRequired = activeMediaState.playing || !mediaStatusKnown;
-  const clapWakeRequired = voiceSettings?.requireClapWake !== false || mediaWakeRequired;
-  const wakeActivated = clapWakeRequired
-    ? clapWakeUntil > Date.now()
-    : wake.activated;
+  const clapWakeRequired = doubleClapWakeRequired();
+  const wakeActivated = clapWakeActive || (!clapWakeRequired && wake.activated);
   if (mediaWakeRequired && !wakeActivated) {
     updatePipelineDiagnostic("wakeWord", "media is playing; double-clap required before a voice command");
     return false;
   }
-  if (isPausePhrase(command || safeTranscript)) {
-    if (clapWakeRequired && wakeActivated) {
-      consumeDoubleClapWake();
+  if (voiceCore.isStandbyPhrase(command || safeTranscript)) {
+    if (clapWakeRequired && !wakeActivated) {
+      return false;
     }
+    enterDoubleClapStandby();
+    return true;
+  }
+  if (isPausePhrase(command || safeTranscript)) {
     void interruptCurrentSpeech();
     await window.jarvis.setVoiceControl("pause");
     void restoreMediaAfterVoice();
@@ -1450,9 +1502,6 @@ async function handleTranscript(transcript) {
     return true;
   }
   if (isImmediateStopPhrase(command)) {
-    if (clapWakeRequired && wakeActivated) {
-      consumeDoubleClapWake();
-    }
     void interruptCurrentSpeech();
     await triggerEmergencyStop(preservedTranscript);
     void restoreMediaAfterVoice();
@@ -1474,11 +1523,12 @@ async function handleTranscript(transcript) {
     }
     return false;
   }
-  updatePipelineDiagnostic("wakeWord", wakeActivated ? "wake active; command detected" : "command detected");
-  if (clapWakeRequired) {
-    consumeDoubleClapWake();
-    updatePipelineDiagnostic("wakeWord", "wake consumed; double-clap again for the next command");
-  }
+  updatePipelineDiagnostic(
+    "wakeWord",
+    clapWakeRequired
+      ? "awake; command detected; session remains active until Bye"
+      : wakeActivated ? "wake phrase detected; command detected" : "command detected",
+  );
   if (commandBadge) {
     commandBadge.textContent = `Command: ${command.slice(0, 48)}`;
     commandBadge.classList.add("is-detected");
@@ -1748,7 +1798,7 @@ async function executeCommand(command, spoken = true, originalTranscript = comma
   try {
     updatePipelineDiagnostic("backend", `${spoken ? "spoken" : "typed"} command sent to Go backend`);
     updatePipelineDiagnostic("ai", "dispatched to Go backend");
-    const result = await window.jarvis.executeCommand(trimmed, true);
+    const result = await window.jarvis.executeCommand(trimmed, true, { spoken });
     awaitingBackend = false;
     updatePipelineDiagnostic("backend", "Go backend responded successfully");
     updatePipelineDiagnostic(
@@ -1798,24 +1848,28 @@ async function executeCommand(command, spoken = true, originalTranscript = comma
   }
 }
 
-microphoneButton.addEventListener("click", () => {
-  const shouldResume = !voiceSettings?.listeningEnabled ||
-    (voiceState === "Error" && !listening && !captureStartPromise && !muted);
-  if (shouldResume) {
-    captureRetryCount = 0;
-    voiceSettings.listeningEnabled = true;
-    updateMicrophoneButtons();
-    if (!muted) {
-      void startCapture();
-    }
-    void persistVoiceSetting("listeningEnabled", true).catch(async (error) => {
-      voiceSettings.listeningEnabled = false;
-      await stopCapture("Error", error.message);
-      reportVoiceError("microphone", error);
-    });
+microphoneButton.addEventListener("click", async () => {
+  if (!voiceSettings) {
     return;
   }
-  void window.jarvis.setVoiceControl("pause")
+  const shouldRetry = voiceState === "Error" && !listening && !captureStartPromise && !muted;
+  const shouldUnmute = muted;
+  const shouldResume = !voiceSettings.listeningEnabled || shouldRetry;
+  if (shouldUnmute || shouldResume) {
+    captureRetryCount = 0;
+    try {
+      if (shouldUnmute) {
+        await window.jarvis.setVoiceControl("unmute");
+      }
+      if (shouldResume) {
+        await window.jarvis.setVoiceControl("resume");
+      }
+    } catch (error) {
+      setVoiceState("Error", error.message);
+    }
+    return;
+  }
+  await window.jarvis.setVoiceControl("pause")
     .catch((error) => setVoiceState("Error", error.message));
 });
 
@@ -1973,7 +2027,20 @@ for (const [selector, key] of [
     void persistVoiceSetting(key, enabled).then(() => {
       if (key === "requireClapWake") {
         clearDoubleClapWake();
-        updatePipelineDiagnostic("wakeWord", enabled ? "waiting for a double clap" : "no double-clap required");
+        if (listening) {
+          const awake = isWakeSessionActive();
+          document.body.classList.toggle("is-awake", awake);
+          setVoiceState(
+            "Listening",
+            awake
+              ? "Awake — speak commands without repeating a wake phrase. Say Bye to return to standby."
+              : "Standby — double-clap to wake JARVIS.",
+          );
+        }
+        updatePipelineDiagnostic(
+          "wakeWord",
+          enabled ? "waiting for a double clap" : "continuous listening enabled; say Bye for clap-gated standby",
+        );
       }
     }).catch(() => {
       renderVoiceSettings();
@@ -2015,6 +2082,19 @@ backgroundTasks.addEventListener("click", (event) => {
   const button = event.target.closest("[data-cancel-task]");
   if (button) {
     void enqueueCommand(`cancel task ${button.dataset.cancelTask}`, false);
+  }
+});
+
+const modeToggle = document.querySelector("#mode-toggle");
+let compactMode = false;
+modeToggle?.addEventListener("click", async () => {
+  compactMode = !compactMode;
+  modeToggle.textContent = compactMode ? "Fullscreen mode" : "Compact mode";
+  document.body.classList.toggle("ui-compact", compactMode);
+  try {
+    await window.jarvis.setWindowMode?.(compactMode ? "compact" : "fullscreen");
+  } catch (error) {
+    setStatus(`Could not change window mode: ${error.message}`);
   }
 });
 
