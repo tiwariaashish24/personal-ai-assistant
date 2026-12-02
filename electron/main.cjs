@@ -25,12 +25,18 @@ let voiceDetail = "";
 let restartTimer;
 let restartDelay = 1000;
 let isQuitting = false;
+app.setName("JARVIS");
+const sessionDataDirectory = path.join(
+  process.env.LOCALAPPDATA || app.getPath("temp"),
+  "JARVIS",
+  "SessionData",
+);
+fsSync.mkdirSync(sessionDataDirectory, { recursive: true });
+app.setPath("sessionData", sessionDataDirectory);
 const singleInstanceLock = app.requestSingleInstanceLock();
 
 if (!singleInstanceLock) {
   app.quit();
-} else {
-  app.setName("JARVIS");
 }
 
 function setVoiceState(state, detail = "") {
@@ -227,6 +233,8 @@ async function transcribeAudio(event, audio, language) {
       language,
       voicePreferences.transcriptionVocabulary,
     );
+    const terminalTranscript = voiceCore.sanitizeTranscript(transcript);
+    console.info(`[JARVIS transcript] ${terminalTranscript || "(no speech detected)"}`);
     const last = voiceRuntime.whisperLast || {};
     return {
       text: transcript || "",
@@ -285,6 +293,9 @@ function rejectPendingRequests(message) {
 }
 
 function resolvePrebuiltBackend() {
+  if (!app.isPackaged) {
+    return "";
+  }
   const exeName = process.platform === "win32" ? "jarvis.exe" : "jarvis";
   const exePath = path.join(backendDirectory, exeName);
   return fsSync.existsSync(exePath) ? exePath : "";
@@ -458,6 +469,9 @@ async function executeCommand(command, stream = false, options = {}) {
   if (typeof stream !== "boolean") {
     throw new Error("The streaming option must be a boolean.");
   }
+  if (options?.spoken === true) {
+    console.info(`[JARVIS command] ${voiceCore.sanitizeTranscript(command)}`);
+  }
   let result;
   result = await sendAssistantRequest(
     { command, stream, skipDedup: Boolean(options?.skipDedup) },
@@ -630,6 +644,28 @@ function registerIPC() {
       throw new Error("Untrusted integrations request.");
     }
     return sendAssistantRequest({ command: "integrations" });
+  });
+  ipcMain.handle("jarvis:window-mode", (event, mode) => {
+    if (!isTrustedWindow(event)) {
+      throw new Error("Untrusted window request.");
+    }
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      return { mode };
+    }
+    if (mode === "fullscreen") {
+      mainWindow.setFullScreen(true);
+    } else if (mode === "compact") {
+      mainWindow.setFullScreen(false);
+      mainWindow.setSize(540, 720);
+      mainWindow.center();
+    } else if (mode === "windowed") {
+      mainWindow.setFullScreen(false);
+      mainWindow.setSize(1000, 760);
+      mainWindow.center();
+    } else {
+      throw new Error("Unsupported window mode.");
+    }
+    return { mode };
   });
   ipcMain.handle("jarvis:choose-workspace", async (event) => {
     if (!isTrustedWindow(event)) {

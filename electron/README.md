@@ -10,6 +10,16 @@ npm install
 npm start
 ```
 
+Electron's Chromium session data, including its disk cache, is stored in
+`%LOCALAPPDATA%\JARVIS\SessionData` on Windows to keep it separate from the
+roaming application data directory.
+Offline speech transcripts and accepted spoken commands are printed to the
+terminal that launched Electron; keep that terminal open to see them. Transcript
+output is not written to a log file.
+If JARVIS is already running from the system tray or Windows login, exit that
+instance before `npm start`; the single-instance lock otherwise keeps the
+background instance and its terminal output stays with its original launcher.
+
 The app starts the Go assistant as a private JSON-lines child process. It does
 not expose a network listener. File commands use the `JARVIS` folder in your
 Documents directory by default; use **Workspace** to choose another folder.
@@ -89,11 +99,11 @@ final text in the editable command field. Dictation never executes partial or
 final text automatically; review it and press **Send**. A recording is limited
 to 15 minutes to bound in-memory audio use. Speech onset pre-roll and
 silence-ending post-roll can be adjusted in settings (100–1000 ms and
-150–1500 ms respectively. While system media is playing, voice commands require
-the double-clap wake even if that setting is otherwise disabled; media is
-ducked after wake to improve the voice-to-music ratio. A wake does not make
-arbitrary transcription text actionable: only a recognized command or
-question-shaped request can be dispatched.
+150–1500 ms, respectively). While JARVIS is in standby, system media playback
+also requires a double-clap wake; media is ducked during speech and command
+handling to improve the voice-to-music ratio. A wake does not make arbitrary
+transcription text actionable: only a recognized command or question-shaped
+request can be dispatched.
 
 JARVIS speaks complete sentences as they arrive instead of waiting for the
 whole answer. The sentence queue is bounded; overflow or SAPI errors are shown
@@ -121,14 +131,15 @@ memory is constrained.
 
 Select English, Hindi, or Hinglish, choose an input device, grant microphone
 access, and leave listening enabled. The input meter shows the current local
-audio level. Clap twice to wake JARVIS; the orb turns gold, then speak one command
-or question. Clap again before each additional voice command. An unused wake
-expires after 45 seconds. The **Require two claps before each voice command**
-setting is enabled by default and can be turned off to restore always-on command
-acceptance.
-JARVIS resumes listening after its
-spoken response unless listening is paused or the microphone is muted. Say
-**“stop listening”** or
+audio level. Clap twice to wake JARVIS; the orb turns gold. The awake session
+persists without an inactivity timeout, so speak supported commands or questions
+without repeating “Jarvis” or clapping again. Say **“Bye”** or **“Goodbye”** to
+return to standby; the microphone then listens only for another double clap.
+The **Require two claps to wake a voice session** setting is enabled by default.
+If disabled, command listening is always active until you say “Bye”; after
+“Bye”, a double clap is still required to leave standby.
+JARVIS resumes command listening after its spoken response unless listening is
+paused or the microphone is muted. Say **“stop listening”** or
 **“सुनना बंद करो”** to pause. The
 dashboard can be hidden while the tray and microphone remain active. JARVIS
 uses local voice activity detection and local Whisper transcription; it does

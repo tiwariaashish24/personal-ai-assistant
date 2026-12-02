@@ -10,6 +10,7 @@ const {
   extractWakeCommand,
   isCompleteCommandTranscript,
   isDuplicateTranscript,
+  isStandbyPhrase,
   mergeTranscriptChunks,
   isSpeechLikeAudio,
   isValidTranscript,
@@ -377,6 +378,27 @@ test("multilingual transcripts are preserved and filtered for invalid or repeate
   assert.equal(isValidTranscript("jarvis jarvis jarvis"), false);
   assert.equal(isDuplicateTranscript("Open calendar", "open calendar.", 500), true);
   assert.equal(isDuplicateTranscript("Open calendar", "open calendar", 3000), false);
+});
+
+test("Bye enters standby while awake and remains distinct from ambient chatter", () => {
+  assert.equal(isValidTranscript("Bye"), true);
+  assert.equal(isValidTranscript("Goodbye, Jarvis"), true);
+  assert.equal(isStandbyPhrase("Bye"), true);
+  assert.equal(isStandbyPhrase("Goodbye Jarvis"), true);
+  assert.equal(isStandbyPhrase("by the way"), false);
+  assert.equal(isStandbyPhrase("buy"), false);
+});
+
+test("an awake clap session accepts supported commands without a repeated wake phrase", () => {
+  const { shouldAcceptHandsFreeCommand } = require("./voice-core.js");
+  assert.equal(shouldAcceptHandsFreeCommand("open notepad", true, {
+    requireWakeTrigger: true,
+    communicationMode: "one-way",
+  }), true);
+  assert.equal(shouldAcceptHandsFreeCommand("random background chatter", true, {
+    requireWakeTrigger: true,
+    communicationMode: "one-way",
+  }), false);
 });
 
 test("audio diagnostics reject silence and steady tones while retaining speech-like audio", () => {

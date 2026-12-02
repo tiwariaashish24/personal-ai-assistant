@@ -60,6 +60,34 @@ func ensureMediaScriptPath() (string, error) {
 	return mediaScriptPath, mediaScriptErr
 }
 
+func sanitizeJSONControlCharacters(data []byte) []byte {
+	sanitized := make([]byte, 0, len(data))
+	inString := false
+	escaped := false
+	for _, value := range data {
+		if inString && value < 0x20 {
+			continue
+		}
+		sanitized = append(sanitized, value)
+		if !inString {
+			if value == '"' {
+				inString = true
+			}
+			continue
+		}
+		if escaped {
+			escaped = false
+			continue
+		}
+		if value == '\\' {
+			escaped = true
+		} else if value == '"' {
+			inString = false
+		}
+	}
+	return sanitized
+}
+
 func runMediaScript(ctx context.Context, action string, params map[string]any) (map[string]any, error) {
 	if runtime.GOOS != "windows" {
 		return nil, errors.New("Windows media automation is only available on Windows")
@@ -94,7 +122,8 @@ func runMediaScript(ctx context.Context, action string, params map[string]any) (
 		return nil, fmt.Errorf("media %s failed: %s", action, detail)
 	}
 	var result map[string]any
-	if err := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &result); err != nil {
+	response := sanitizeJSONControlCharacters(bytes.TrimSpace(stdout.Bytes()))
+	if err := json.Unmarshal(response, &result); err != nil {
 		return nil, fmt.Errorf("decode media %s response: %w", action, err)
 	}
 	if ok, _ := result["ok"].(bool); !ok {

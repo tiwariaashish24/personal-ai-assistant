@@ -51,6 +51,10 @@
     return sanitizeTranscript(value);
   }
 
+  function isStandbyPhrase(value) {
+    return /^(?:bye|goodbye)(?:\s+jarvis)?$/u.test(normalizeSpeechText(value));
+  }
+
   function isValidTranscript(value) {
     const text = sanitizeTranscript(value);
     // Reject non-Latin/non-Devanagari stray script hallucinations from Whisper auto-detect on noise
@@ -64,7 +68,7 @@
     if (!text || text.length > 1000 || words.length === 0 || words.length > 100) {
       return false;
     }
-    if (/^(?:thanks?\s+(?:for\s+watching|you\s+for\s+watching)|thank\s+you(?:\s+for\s+watching)?|please\s+subscribe|subtitles?\s+by|amara\.org|copyright|silence|music|applause|laughter|you|thanks|bye|goodbye|hmm+|uh+|um+|ah+|oh+)\.?$/iu.test(text)) {
+    if (/^(?:thanks?\s+(?:for\s+watching|you\s+for\s+watching)|thank\s+you(?:\s+for\s+watching)?|please\s+subscribe|subtitles?\s+by|amara\.org|copyright|silence|music|applause|laughter|you|thanks|hmm+|uh+|um+|ah+|oh+)\.?$/iu.test(text)) {
       return false;
     }
     if (words.length === 1 && words[0].length <= 2 && !/^\d+$/u.test(words[0]) && !/^(?:hi|no|ok|go)$/iu.test(words[0])) {
@@ -1084,6 +1088,7 @@
     isConversationalPrompt,
     isDuplicateTranscript,
     isSpeechLikeAudio,
+    isStandbyPhrase,
     isValidTranscript,
     isWithinQuietHours,
     mergeTranscriptChunks,

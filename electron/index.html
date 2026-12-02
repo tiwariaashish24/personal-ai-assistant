@@ -8,71 +8,17 @@
       content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https: http://127.0.0.1:7485; img-src 'self' data: blob:" />
     <title>JARVIS Voice Assistant</title>
     <link rel="stylesheet" href="styles.css" />
+    <script src="voice-core.js" defer></script>
+    <script src="renderer.js" defer></script>
     <script src="vendor/glowdots/index.global.js" defer></script>
     <script src="vendor/glowdots/shapes.global.js" defer></script>
     <script src="fx.js" defer></script>
-    <script src="voice-core.js" defer></script>
-    <script src="renderer.js" defer></script>
   </head>
   <body>
     <main class="app-shell hud-shell">
-      <header class="topbar">
-        <div class="brand" aria-label="JARVIS">
-          <span class="brand-mark" aria-hidden="true">J</span>
-          <span>JARVIS <small>VOICE INTELLIGENCE</small></span>
-        </div>
-        <div class="topbar-actions">
-          <label class="language-picker">
-            <span class="sr-only">Speech language</span>
-            <select id="language">
-              <option value="auto" selected>Auto (EN / HI / Hinglish)</option>
-              <option value="en-US">English</option>
-              <option value="hi-IN">हिन्दी</option>
-              <option value="en-IN">Hinglish</option>
-            </select>
-          </label>
-          <button id="workspace-button" class="workspace-button"
-            type="button">Workspace</button>
-          <button id="integrations-button" class="workspace-button"
-            type="button">Connections</button>
-        </div>
-      </header>
-
-      <section class="assistant-panel hud-center" aria-labelledby="assistant-title">
+      <section class="assistant-panel hud-center" aria-label="JARVIS visualizer">
         <div class="orb-wrap" aria-hidden="true">
           <div id="fx-orb"></div>
-        </div>
-        <p id="status" class="status" role="status"
-          aria-live="polite">Offline</p>
-        <p id="voice-detail" class="voice-detail">Starting voice runtime…</p>
-        <h1 id="assistant-title">One-Way Desktop Agent</h1>
-        <p class="subtitle">Clap twice to wake, then speak in English, Hindi, or Hinglish.</p>
-
-        <div class="live-telemetry" aria-live="polite">
-          <div class="telemetry-row">
-            <span id="mic-badge" class="telemetry-badge is-mic">Mic: Starting</span>
-            <span id="command-badge" class="telemetry-badge is-cmd">Command: Idle</span>
-            <span id="permission-badge" class="telemetry-badge is-perm" hidden>Permission Required</span>
-          </div>
-          <p id="live-transcript" class="live-transcript">Listening for voice commands…</p>
-          <div class="task-counters" aria-label="Task execution counters">
-            <span class="counter-pill is-active">Active: <strong id="count-active">0</strong></span>
-            <span class="counter-pill is-pending">Pending: <strong id="count-pending">0</strong></span>
-            <span class="counter-pill is-done">Completed: <strong id="count-completed">0</strong></span>
-            <span class="counter-pill is-failed">Failed: <strong id="count-failed">0</strong></span>
-          </div>
-        </div>
-
-        <div class="voice-controls">
-          <button id="microphone-button" class="microphone-button"
-            type="button">
-            <span class="mic-icon" aria-hidden="true"></span>
-            <span id="microphone-label">Pause listening</span>
-          </button>
-          <button id="mute-button" class="mute-button" type="button">Mute
-            microphone</button>
-          <button id="dictation-button" class="mute-button" type="button">Start dictation</button>
-          <button id="stop-all-button" class="mute-button stop-all-button" type="button">Stop all</button>
         </div>
       </section>
 
@@ -157,7 +103,7 @@
               <input id="voice-post-roll" type="number" min="150" max="1500" step="50" />
               <label class="settings-toggle" for="require-clap-wake">
                 <input id="require-clap-wake" type="checkbox" />
-                Require two claps before each voice command
+                Require two claps to wake a voice session; stay awake until “Bye”
               </label>
               <label class="settings-toggle" for="duck-audio-enabled">
                 <input id="duck-audio-enabled" type="checkbox" checked />
@@ -238,12 +184,73 @@
       </section>
 
       <footer class="hud-footer">
-        <div class="hud-footer-meta">
-          <span class="hud-meta-item">Workspace: <span id="workspace-path">Loading…</span></span>
-          <span class="hud-meta-sep">·</span>
-          <span class="hud-meta-item"><span id="microphone-indicator">Mic: Standby</span> (<output id="input-level-label">-inf dBFS</output>)</span>
+        <div class="footer-dock">
+          <div class="footer-dock-header">
+            <div class="footer-identity">
+              <span class="brand-mark" aria-hidden="true">J</span>
+              <div>
+                <h1 id="assistant-title">JARVIS</h1>
+                <p id="status" class="status" role="status"
+                  aria-live="polite">Offline</p>
+              </div>
+            </div>
+            <p id="voice-detail" class="voice-detail">Starting voice runtime…</p>
+            <div class="footer-quick-actions">
+              <label class="language-picker">
+                <span class="sr-only">Speech language</span>
+                <select id="language">
+                  <option value="auto" selected>Auto (EN / HI / Hinglish)</option>
+                  <option value="en-US">English</option>
+                  <option value="hi-IN">हिन्दी</option>
+                  <option value="en-IN">Hinglish</option>
+                </select>
+              </label>
+              <button id="workspace-button" class="workspace-button"
+                type="button">Workspace</button>
+              <button id="integrations-button" class="workspace-button"
+                type="button">Connections</button>
+            </div>
+          </div>
+
+          <div class="footer-dock-content">
+            <div class="footer-live-status" aria-live="polite">
+              <div class="telemetry-row">
+                <span id="mic-badge" class="telemetry-badge is-mic">Mic: Starting</span>
+                <span id="command-badge" class="telemetry-badge is-cmd">Command: Idle</span>
+                <span id="permission-badge" class="telemetry-badge is-perm" hidden>Permission Required</span>
+              </div>
+              <p id="live-transcript" class="live-transcript">Listening for voice commands…</p>
+              <div class="recognized-transcript" aria-live="polite">
+                <span class="recognized-transcript-label">LAST HEARD</span>
+                <output id="recognized-transcript">Waiting for speech…</output>
+              </div>
+              <div class="task-counters" aria-label="Task execution counters">
+                <span class="counter-pill is-active">Active: <strong id="count-active">0</strong></span>
+                <span class="counter-pill is-pending">Pending: <strong id="count-pending">0</strong></span>
+                <span class="counter-pill is-done">Completed: <strong id="count-completed">0</strong></span>
+                <span class="counter-pill is-failed">Failed: <strong id="count-failed">0</strong></span>
+              </div>
+            </div>
+            <div class="voice-controls">
+              <button id="microphone-button" class="microphone-button"
+                type="button">
+                <span class="mic-icon" aria-hidden="true"></span>
+                <span id="microphone-label">Pause listening</span>
+              </button>
+              <button id="mute-button" class="mute-button" type="button">Mute mic</button>
+              <button id="dictation-button" class="mute-button" type="button">Dictation</button>
+              <button id="stop-all-button" class="mute-button stop-all-button" type="button">Stop all</button>
+            </div>
+          </div>
+
+          <div class="hud-footer-meta">
+            <span class="hud-meta-item">Workspace: <span id="workspace-path">Loading…</span></span>
+            <span class="hud-meta-sep">·</span>
+            <span class="hud-meta-item"><span id="microphone-indicator">Mic: Standby</span> (<output id="input-level-label">-inf dBFS</output>)</span>
+          </div>
         </div>
         <nav class="hud-footer-links" aria-label="Secondary views">
+          <button id="mode-toggle" class="hud-footer-link" type="button">Compact mode</button>
           <button type="button" class="hud-footer-link" data-open-drawer="console">Console</button>
           <button type="button" class="hud-footer-link" data-open-drawer="settings">Settings</button>
           <button type="button" class="hud-footer-link" data-open-drawer="apps">Apps</button>
