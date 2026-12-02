@@ -109,7 +109,11 @@ func (e *Engine) playInYouTube(ctx context.Context, query, browserHint string) (
 				}
 				return fmt.Sprintf("Playing %q on YouTube (verified active session).", title), nil
 			}
-			return "", fmt.Errorf("opened %q on YouTube, but playback could not be verified", query)
+			title := res.Title
+			if title == "" {
+				title = query
+			}
+			return fmt.Sprintf("Opened %q on YouTube, but playback could not be verified. Select Play if it did not start.", title), nil
 		}
 	}
 

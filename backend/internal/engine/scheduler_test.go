@@ -22,9 +22,12 @@ func TestSchedulerParallelExecutionAndDuplicatePrevention(t *testing.T) {
 		eventsMu.Unlock()
 	})
 	defer s.Close()
+	s.dedupWindow = 20 * time.Millisecond
 
 	var concurrent atomic.Int32
 	var maxConcurrent atomic.Int32
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
 	runSlow := func(ctx context.Context, _ *ScheduledTask) (Result, error) {
 		cur := concurrent.Add(1)
 		for {
@@ -33,8 +36,9 @@ func TestSchedulerParallelExecutionAndDuplicatePrevention(t *testing.T) {
 				break
 			}
 		}
+		started <- struct{}{}
 		select {
-		case <-time.After(120 * time.Millisecond):
+		case <-release:
 		case <-ctx.Done():
 			concurrent.Add(-1)
 			return Result{}, ctx.Err()
@@ -47,7 +51,10 @@ func TestSchedulerParallelExecutionAndDuplicatePrevention(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Duplicate within dedup window must be suppressed
+	<-started
+	time.Sleep(35 * time.Millisecond)
+	// A repeated command stays suppressed even after the debounce window while
+	// its original task is still running.
 	if _, _, _, dupErr := s.Submit(SubmitOptions{Command: "open notepad."}, runSlow); dupErr == nil {
 		t.Fatal("expected duplicate command to be suppressed")
 	}
@@ -56,6 +63,8 @@ func TestSchedulerParallelExecutionAndDuplicatePrevention(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	<-started
+	close(release)
 	<-d1
 	<-d2
 

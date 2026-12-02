@@ -419,6 +419,17 @@
     return listening && voiceState !== "Speaking" && !processing && !failed;
   }
 
+  function getCaptureRecoveryPlan({ trackEnded = false, workletTimeout = false, deviceUnavailable = false } = {}) {
+    if (!trackEnded && !workletTimeout && !deviceUnavailable) {
+      return { shouldRetry: false, useDefaultDevice: false, delayMs: 0 };
+    }
+    return {
+      shouldRetry: true,
+      useDefaultDevice: Boolean(deviceUnavailable || trackEnded),
+      delayMs: workletTimeout ? 750 : 500,
+    };
+  }
+
   class StreamingSpeechQueue {
     constructor({
       speak,
@@ -1088,6 +1099,7 @@
     resumeAudioContext,
     shouldAcceptHandsFreeCommand,
     shouldRestoreListeningStatus,
+    getCaptureRecoveryPlan,
     shouldSpeakProactive,
     updateVoicePreference,
   };

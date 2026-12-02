@@ -42,6 +42,11 @@ public static class JarvisMouse {
 }
 
 public static class JarvisWin32 {
+  [StructLayout(LayoutKind.Sequential)]
+  public struct POINT {
+    public int X;
+    public int Y;
+  }
   public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
   [StructLayout(LayoutKind.Sequential)]
@@ -100,6 +105,7 @@ public static class JarvisWin32 {
   [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT point);
   [DllImport("user32.dll")] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern uint GetCurrentThreadId();
@@ -114,7 +120,12 @@ public static class JarvisWin32 {
   public const uint MOUSEEVENTF_LEFTUP = 0x0004;
   public const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
   public const uint MOUSEEVENTF_RIGHTUP = 0x0010;
+  public const uint MOUSEEVENTF_MIDDLEDOWN = 0x0020;
+  public const uint MOUSEEVENTF_MIDDLEUP = 0x0040;
   public const uint MOUSEEVENTF_WHEEL = 0x0800;
+  public const uint MOUSEEVENTF_HWHEEL = 0x01000;
+  public const uint MOUSEEVENTF_MOVE = 0x0001;
+  public const uint MOUSEEVENTF_ABSOLUTE = 0x8000;
   public const uint WM_CLOSE = 0x0010;
 
   static JarvisWin32() {
@@ -161,10 +172,62 @@ public static class JarvisWin32 {
     }
   }
 
+  public static POINT GetMousePosition() {
+    POINT point = new POINT();
+    GetCursorPos(out point);
+    return point;
+  }
+
+  public static void MouseMove(int x, int y) {
+    SetCursorPos(x, y);
+  }
+
+  public static void MouseClickButton(int x, int y, string button, bool doubleClick) {
+    SetCursorPos(x, y);
+    System.Threading.Thread.Sleep(45);
+    uint down = MOUSEEVENTF_LEFTDOWN;
+    uint up = MOUSEEVENTF_LEFTUP;
+    if (button == "right") { down = MOUSEEVENTF_RIGHTDOWN; up = MOUSEEVENTF_RIGHTUP; }
+    if (button == "middle") { down = MOUSEEVENTF_MIDDLEDOWN; up = MOUSEEVENTF_MIDDLEUP; }
+    INPUT[] inputs = new INPUT[2];
+    inputs[0] = new INPUT { type = INPUT_MOUSE };
+    inputs[0].U.mi = new MOUSEINPUT { dwFlags = down };
+    inputs[1] = new INPUT { type = INPUT_MOUSE };
+    inputs[1].U.mi = new MOUSEINPUT { dwFlags = up };
+    int sz = Marshal.SizeOf(typeof(INPUT));
+    SendInput(2, inputs, sz);
+    if (doubleClick) {
+      System.Threading.Thread.Sleep(55);
+      SendInput(2, inputs, sz);
+    }
+  }
+
+  public static void MouseDrag(int fromX, int fromY, int toX, int toY) {
+    SetCursorPos(fromX, fromY);
+    System.Threading.Thread.Sleep(45);
+    int sz = Marshal.SizeOf(typeof(INPUT));
+    INPUT down = new INPUT { type = INPUT_MOUSE };
+    down.U.mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_LEFTDOWN };
+    SendInput(1, new INPUT[] { down }, sz);
+    System.Threading.Thread.Sleep(45);
+    SetCursorPos(toX, toY);
+    System.Threading.Thread.Sleep(45);
+    INPUT up = new INPUT { type = INPUT_MOUSE };
+    up.U.mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_LEFTUP };
+    SendInput(1, new INPUT[] { up }, sz);
+  }
+
   public static void MouseWheel(int delta) {
     INPUT[] inputs = new INPUT[1];
     inputs[0] = new INPUT { type = INPUT_MOUSE };
     inputs[0].U.mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_WHEEL, mouseData = unchecked((uint)delta) };
+    SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)));
+  }
+
+  public static void MouseHorizontalWheel(int delta) {
+    INPUT[] inputs = new INPUT[1];
+    inputs[0] = new INPUT { type = INPUT_MOUSE };
+    inputs[0].U.mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_HWHEEL, mouseData = unchecked((uint)delta) };
     SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)));
   }
 
@@ -255,7 +318,7 @@ public static class JarvisWin32 {
 
 $win32CacheDir = Join-Path $env:TEMP 'jarvis-desktop'
 if (-not (Test-Path $win32CacheDir)) { New-Item -ItemType Directory -Path $win32CacheDir -Force | Out-Null }
-$win32Dll = Join-Path $win32CacheDir 'JarvisWin32_v3.dll'
+$win32Dll = Join-Path $win32CacheDir 'JarvisWin32_v4.dll'
 if (Test-Path $win32Dll) {
   try {
     Add-Type -Path $win32Dll
@@ -1238,6 +1301,7 @@ function Get-UIElementsSummary($target, [int]$max = 120) {
       $rect = $el.Current.BoundingRectangle
       if ($rect.IsEmpty -or $rect.Width -le 0 -or $rect.Height -le 0) { continue }
       [void]$items.Add(@{
+        index        = $items.Count + 1
         name         = $name
         automationId = $autoId
         controlType  = $ct
@@ -1420,6 +1484,205 @@ function Invoke-GenericScroll {
   $delta = if ($direction -eq 'up') { 120 * $amount } else { -120 * $amount }
   [JarvisWin32]::MouseWheel($delta)
   return @{ scrolled = $direction; amount = $amount }
+}
+
+function Invoke-MouseMove {
+  $x = [int](Get-Param 'x' 0)
+  $y = [int](Get-Param 'y' 0)
+  $relative = [bool](Get-Param 'relative' $false)
+  if ($relative) {
+    $point = [JarvisWin32]::GetMousePosition()
+    $x = $point.X + $x
+    $y = $point.Y + $y
+  }
+  [JarvisWin32]::MouseMove($x, $y)
+  $point = [JarvisWin32]::GetMousePosition()
+  return @{ x = $point.X; y = $point.Y }
+}
+
+function Invoke-MouseClick {
+  $x = [int](Get-Param 'x' 0)
+  $y = [int](Get-Param 'y' 0)
+  $button = ([string](Get-Param 'button' 'left')).ToLowerInvariant()
+  if ($button -notin @('left', 'right', 'middle')) { throw "Unsupported mouse button '$button'" }
+  $doubleClick = [bool](Get-Param 'doubleClick' $false)
+  [JarvisWin32]::MouseClickButton($x, $y, $button, $doubleClick)
+  $point = [JarvisWin32]::GetMousePosition()
+  return @{ x = $point.X; y = $point.Y; button = $button }
+}
+
+function Invoke-MouseDrag {
+  $fromX = [int](Get-Param 'fromX' 0)
+  $fromY = [int](Get-Param 'fromY' 0)
+  $toX = [int](Get-Param 'toX' 0)
+  $toY = [int](Get-Param 'toY' 0)
+  [JarvisWin32]::MouseDrag($fromX, $fromY, $toX, $toY)
+  $point = [JarvisWin32]::GetMousePosition()
+  return @{ x = $point.X; y = $point.Y }
+}
+
+function Invoke-MouseScroll {
+  $direction = ([string](Get-Param 'direction' 'down')).ToLowerInvariant()
+  $amount = [int](Get-Param 'amount' 5)
+  if ($amount -lt 1) { $amount = 5 }
+  switch ($direction) {
+    'up' { [JarvisWin32]::MouseWheel(120 * $amount) }
+    'down' { [JarvisWin32]::MouseWheel(-120 * $amount) }
+    'left' { [JarvisWin32]::MouseHorizontalWheel(-120 * $amount) }
+    'right' { [JarvisWin32]::MouseHorizontalWheel(120 * $amount) }
+    default { throw "Unsupported mouse scroll direction '$direction'" }
+  }
+  return @{ scrolled = $direction; amount = $amount }
+}
+
+function Invoke-MouseGrid {
+  $columns = [int](Get-Param 'columns' 3)
+  $rows = [int](Get-Param 'rows' 3)
+  if ($columns -lt 2) { $columns = 2 }
+  if ($rows -lt 2) { $rows = 2 }
+  if ($columns -gt 10) { $columns = 10 }
+  if ($rows -gt 10) { $rows = 10 }
+  $bounds = [System.Windows.Forms.Screen]::AllScreens | ForEach-Object { $_.Bounds }
+  $minX = ($bounds | Measure-Object -Property X -Minimum).Minimum
+  $minY = ($bounds | Measure-Object -Property Y -Minimum).Minimum
+  $maxRight = ($bounds | ForEach-Object { $_.X + $_.Width } | Measure-Object -Maximum).Maximum
+  $maxBottom = ($bounds | ForEach-Object { $_.Y + $_.Height } | Measure-Object -Maximum).Maximum
+  $width = $maxRight - $minX
+  $height = $maxBottom - $minY
+  $cellWidth = [int][Math]::Floor($width / $columns)
+  $cellHeight = [int][Math]::Floor($height / $rows)
+  $cells = New-Object System.Collections.ArrayList
+  $number = 1
+  for ($row = 0; $row -lt $rows; $row++) {
+    for ($column = 0; $column -lt $columns; $column++) {
+      $x = $minX + ($column * $cellWidth)
+      $y = $minY + ($row * $cellHeight)
+      [void]$cells.Add(@{
+        number = $number
+        x = $x
+        y = $y
+        width = $cellWidth
+        height = $cellHeight
+      })
+      $number++
+    }
+  }
+  return @{ cells = @($cells); bounds = @{ x = $minX; y = $minY; width = $width; height = $height } }
+}
+
+function Invoke-NumberOverlay {
+  $target = [string](Get-Param 'window')
+  $durationSeconds = [int](Get-Param 'durationSeconds' 20)
+  if ($durationSeconds -lt 5) { $durationSeconds = 5 }
+  if ($durationSeconds -gt 60) { $durationSeconds = 60 }
+
+  $winInfo = Find-TargetWindowHandle $target
+  if (-not $winInfo) { throw "No active or matching window found for number overlay" }
+  $aeWin = Get-AutomationWindowForHandle $winInfo
+  if (-not $aeWin) { throw "UI Automation unavailable for number overlay" }
+
+  $items = New-Object System.Collections.ArrayList
+  foreach ($el in ($aeWin.FindAll($TS::Descendants, [System.Windows.Automation.Condition]::TrueCondition))) {
+    try {
+      $ct = $el.Current.ControlType
+      if ($ct -notin @($CT::Button, $CT::Edit, $CT::MenuItem, $CT::ListItem, $CT::TabItem, $CT::ComboBox, $CT::CheckBox, $CT::RadioButton, $CT::Hyperlink)) { continue }
+      $rect = $el.Current.BoundingRectangle
+      if ($rect.IsEmpty -or $rect.Width -le 8 -or $rect.Height -le 8) { continue }
+      [void]$items.Add(@{
+        x = [int]$rect.X
+        y = [int]$rect.Y
+        width = [int]$rect.Width
+        height = [int]$rect.Height
+      })
+    } catch {}
+  }
+  if ($items.Count -eq 0) { throw "No accessible UI elements found for number overlay" }
+
+  $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+  $form = New-Object System.Windows.Forms.Form
+  $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
+  $form.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+  $form.Bounds = $bounds
+  $form.TopMost = $true
+  $form.ShowInTaskbar = $false
+  $form.AllowTransparency = $true
+  $form.BackColor = [System.Drawing.Color]::Magenta
+  $form.TransparencyKey = [System.Drawing.Color]::Magenta
+  $form.Opacity = 0.92
+
+  for ($i = 0; $i -lt $items.Count; $i++) {
+    $item = $items[$i]
+    $label = New-Object System.Windows.Forms.Label
+    $label.AutoSize = $false
+    $label.Width = 34
+    $label.Height = 34
+    $label.Left = [Math]::Max($bounds.X, $item.x)
+    $label.Top = [Math]::Max($bounds.Y, $item.y)
+    $label.Text = [string]($i + 1)
+    $label.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
+    $label.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
+    $label.ForeColor = [System.Drawing.Color]::Black
+    $label.BackColor = [System.Drawing.Color]::FromArgb(255, 226, 74)
+    $form.Controls.Add($label)
+  }
+  $form.Add_Shown({ $form.Activate() })
+  $timer = New-Object System.Windows.Forms.Timer
+  $timer.Interval = $durationSeconds * 1000
+  $timer.Add_Tick({ $timer.Stop(); $form.Close() })
+  $timer.Start()
+  [void]$form.ShowDialog()
+  $form.Dispose()
+  $timer.Dispose()
+  return @{ count = $items.Count }
+}
+
+function Invoke-MouseGridOverlay {
+  $columns = [int](Get-Param 'columns' 3)
+  $rows = [int](Get-Param 'rows' 3)
+  $durationSeconds = [int](Get-Param 'durationSeconds' 20)
+  if ($columns -lt 2) { $columns = 2 }
+  if ($rows -lt 2) { $rows = 2 }
+  if ($durationSeconds -lt 5) { $durationSeconds = 5 }
+  if ($durationSeconds -gt 60) { $durationSeconds = 60 }
+
+  $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+  $cellWidth = [int][Math]::Floor($bounds.Width / $columns)
+  $cellHeight = [int][Math]::Floor($bounds.Height / $rows)
+  $form = New-Object System.Windows.Forms.Form
+  $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
+  $form.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+  $form.Bounds = $bounds
+  $form.TopMost = $true
+  $form.ShowInTaskbar = $false
+  $form.AllowTransparency = $true
+  $form.BackColor = [System.Drawing.Color]::Magenta
+  $form.TransparencyKey = [System.Drawing.Color]::Magenta
+
+  $number = 1
+  for ($row = 0; $row -lt $rows; $row++) {
+    for ($column = 0; $column -lt $columns; $column++) {
+      $label = New-Object System.Windows.Forms.Label
+      $label.Width = [Math]::Max(44, [int]($cellWidth * 0.22))
+      $label.Height = 44
+      $label.Left = $column * $cellWidth + [int]($cellWidth / 2) - [int]($label.Width / 2)
+      $label.Top = $row * $cellHeight + [int]($cellHeight / 2) - 22
+      $label.Text = [string]$number
+      $label.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
+      $label.Font = New-Object System.Drawing.Font('Segoe UI', 16, [System.Drawing.FontStyle]::Bold)
+      $label.ForeColor = [System.Drawing.Color]::White
+      $label.BackColor = [System.Drawing.Color]::FromArgb(220, 32, 99, 210)
+      $form.Controls.Add($label)
+      $number++
+    }
+  }
+  $timer = New-Object System.Windows.Forms.Timer
+  $timer.Interval = $durationSeconds * 1000
+  $timer.Add_Tick({ $timer.Stop(); $form.Close() })
+  $timer.Start()
+  [void]$form.ShowDialog()
+  $form.Dispose()
+  $timer.Dispose()
+  return @{ count = $number - 1 }
 }
 
 # ---------- dispatch ----------
@@ -1630,6 +1893,40 @@ try {
       'scroll' {
         $res = Invoke-GenericScroll
         $script:Response.scrolled = $res.scrolled
+      }
+      'mouse_move' {
+        $res = Invoke-MouseMove
+        $script:Response.x = $res.x
+        $script:Response.y = $res.y
+      }
+      'mouse_click' {
+        $res = Invoke-MouseClick
+        $script:Response.x = $res.x
+        $script:Response.y = $res.y
+        $script:Response.clicked = $res.button
+      }
+      'mouse_drag' {
+        $res = Invoke-MouseDrag
+        $script:Response.x = $res.x
+        $script:Response.y = $res.y
+      }
+      'mouse_scroll' {
+        $res = Invoke-MouseScroll
+        $script:Response.scrolled = $res.scrolled
+        $script:Response.amount = $res.amount
+      }
+      'mouse_grid' {
+        $res = Invoke-MouseGrid
+        $script:Response.cells = $res.cells
+        $script:Response.bounds = $res.bounds
+      }
+      'number_overlay' {
+        $res = Invoke-NumberOverlay
+        $script:Response.count = $res.count
+      }
+      'mouse_grid_overlay' {
+        $res = Invoke-MouseGridOverlay
+        $script:Response.count = $res.count
       }
       'ocr' {
         $ocr = Invoke-WindowOCR ([string](Get-Param 'window'))

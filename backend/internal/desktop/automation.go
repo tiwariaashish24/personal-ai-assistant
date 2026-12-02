@@ -19,6 +19,7 @@ type WindowInfo struct {
 }
 
 type UIElement struct {
+	Index        int    `json:"index"`
 	Name         string `json:"name"`
 	AutomationID string `json:"automationId"`
 	ControlType  string `json:"controlType"`
@@ -39,6 +40,19 @@ type OCRLine struct {
 type OCRResult struct {
 	Text  string    `json:"text"`
 	Lines []OCRLine `json:"lines"`
+}
+
+type MousePosition struct {
+	X int `json:"x"`
+	Y int `json:"y"`
+}
+
+type MouseGridCell struct {
+	Number int `json:"number"`
+	X      int `json:"x"`
+	Y      int `json:"y"`
+	Width  int `json:"width"`
+	Height int `json:"height"`
 }
 
 type EnsureResult struct {
@@ -188,10 +202,37 @@ func (c *Client) WindowAction(ctx context.Context, action, target string) error 
 		return fmt.Errorf("unsupported window action %q", action)
 	}
 	InvalidateUIElementCache(target)
-	_, err := c.call(ctx, Generic, strings.ToLower(strings.TrimSpace(action)), map[string]any{
+	action = strings.ToLower(strings.TrimSpace(action))
+	_, err := c.call(ctx, Generic, action, map[string]any{
 		"window": target,
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	if action == "close" {
+		for attempt := 0; attempt < 5; attempt++ {
+			windows, listErr := c.ListWindows(ctx)
+			if listErr == nil {
+				found := false
+				for _, window := range windows {
+					if strings.Contains(strings.ToLower(window.Title+" "+window.Process), strings.ToLower(strings.TrimSpace(target))) {
+						found = true
+						break
+					}
+				}
+				if !found {
+					return nil
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(200 * time.Millisecond):
+			}
+		}
+		return errors.New("window close could not be verified")
+	}
+	return nil
 }
 
 func (c *Client) InspectUI(ctx context.Context, windowTarget string, max int) ([]UIElement, error) {
@@ -292,6 +333,118 @@ func (c *Client) Scroll(ctx context.Context, windowTarget, direction string, amo
 		"amount":    amount,
 	})
 	return err
+}
+
+func (c *Client) MouseMove(ctx context.Context, x, y int, relative bool) (MousePosition, error) {
+	result, err := c.call(ctx, Generic, "mouse_move", map[string]any{
+		"x": x, "y": y, "relative": relative,
+	})
+	if err != nil {
+		return MousePosition{}, err
+	}
+	return MousePosition{
+		X: intValue(result["x"]),
+		Y: intValue(result["y"]),
+	}, nil
+}
+
+func (c *Client) MouseClick(ctx context.Context, x, y int, button string, doubleClick bool) (MousePosition, error) {
+	result, err := c.call(ctx, Generic, "mouse_click", map[string]any{
+		"x": x, "y": y, "button": button, "doubleClick": doubleClick,
+	})
+	if err != nil {
+		return MousePosition{}, err
+	}
+	return MousePosition{
+		X: intValue(result["x"]),
+		Y: intValue(result["y"]),
+	}, nil
+}
+
+func (c *Client) MouseDrag(ctx context.Context, fromX, fromY, toX, toY int) error {
+	_, err := c.call(ctx, Generic, "mouse_drag", map[string]any{
+		"fromX": fromX, "fromY": fromY, "toX": toX, "toY": toY,
+	})
+	return err
+}
+
+func (c *Client) MouseScroll(ctx context.Context, direction string, amount int) error {
+	if amount <= 0 {
+		amount = 5
+	}
+	_, err := c.call(ctx, Generic, "mouse_scroll", map[string]any{
+		"direction": direction, "amount": amount,
+	})
+	return err
+}
+
+func (c *Client) MouseGrid(ctx context.Context, columns, rows int) ([]MouseGridCell, error) {
+	if columns < 2 {
+		columns = 3
+	}
+	if rows < 2 {
+		rows = 3
+	}
+	result, err := c.call(ctx, Generic, "mouse_grid", map[string]any{
+		"columns": columns, "rows": rows,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return decodeList[MouseGridCell](result, "cells")
+}
+
+func (c *Client) ShowNumberOverlay(ctx context.Context, windowTarget string, durationSeconds int) (int, error) {
+	if durationSeconds < 5 {
+		durationSeconds = 20
+	}
+	if durationSeconds > 60 {
+		durationSeconds = 60
+	}
+	result, err := c.call(ctx, Generic, "number_overlay", map[string]any{
+		"window": windowTarget, "durationSeconds": durationSeconds,
+	})
+	if err != nil {
+		return 0, err
+	}
+	return intValue(result["count"]), nil
+}
+
+func (c *Client) ShowMouseGridOverlay(ctx context.Context, columns, rows, durationSeconds int) (int, error) {
+	if columns < 2 {
+		columns = 3
+	}
+	if rows < 2 {
+		rows = 3
+	}
+	if durationSeconds < 5 {
+		durationSeconds = 20
+	}
+	if durationSeconds > 60 {
+		durationSeconds = 60
+	}
+	result, err := c.call(ctx, Generic, "mouse_grid_overlay", map[string]any{
+		"columns": columns, "rows": rows, "durationSeconds": durationSeconds,
+	})
+	if err != nil {
+		return 0, err
+	}
+	return intValue(result["count"]), nil
+}
+
+func intValue(value any) int {
+	switch number := value.(type) {
+	case float64:
+		return int(number)
+	case float32:
+		return int(number)
+	case int:
+		return number
+	case int64:
+		return int(number)
+	default:
+		return 0
+	}
 }
 
 func (c *Client) RunOCR(ctx context.Context, windowTarget string) (OCRResult, error) {

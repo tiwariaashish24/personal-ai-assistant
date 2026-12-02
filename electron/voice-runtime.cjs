@@ -68,6 +68,7 @@ class VoiceRuntime {
     this.whisperActive = 0;
     this.whisperLast = { status: "idle" };
     this.whisperFallbackReason = "";
+    this.whisperServerUnavailableReason = "";
     this.speechLast = { status: "idle" };
   }
 
@@ -193,6 +194,7 @@ class VoiceRuntime {
       selectedModel: this.selectedModel,
       modelPath: this.modelPath,
       warmServerRunning: Boolean(this.whisperServer && this.whisperServer.child && this.whisperServer.child.exitCode === null),
+      warmServerAvailable: await this.whisperServerAvailable(),
       ttsEnabled: this.ttsEnabled,
       models: await this.modelAvailability(),
       acceleration: await this.whisperAcceleration(),
@@ -254,7 +256,7 @@ class VoiceRuntime {
     const audioPath = path.join(scratchDirectory, `${crypto.randomUUID()}.wav`);
     try {
       await fs.writeFile(audioPath, audio, { flag: "wx", mode: 0o600 });
-      if (this.keepModelLoaded) {
+      if (this.keepModelLoaded && await this.whisperServerAvailable()) {
         try {
           const transcript = await this.transcribeWithServer(audioPath, language, prompt);
           this.whisperFallbackReason = "";
@@ -277,14 +279,31 @@ class VoiceRuntime {
     return path.join(path.dirname(this.binaryPath), this.platform === "win32" ? "whisper-server.exe" : "whisper-server");
   }
 
+  async whisperServerAvailable() {
+    try {
+      await fs.access(this.whisperServerBinary());
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   prewarmWhisper() {
     if (!this.keepModelLoaded) {
       return Promise.resolve();
     }
-    return this.ensureWhisperServer();
+    return this.ensureWhisperServer().catch((error) => {
+      this.whisperFallbackReason = error.message;
+      this.whisperServerUnavailableReason = error.message;
+    });
   }
 
   async ensureWhisperServer() {
+    if (!(await this.whisperServerAvailable())) {
+      const reason = "Persistent Whisper server is not installed; using whisper-cli.";
+      this.whisperServerUnavailableReason = reason;
+      throw new Error(reason);
+    }
     if (this.whisperServer && this.whisperServer.modelPath === this.modelPath &&
         this.whisperServer.child.exitCode === null && !this.whisperServer.child.killed) {
       return this.whisperServer;

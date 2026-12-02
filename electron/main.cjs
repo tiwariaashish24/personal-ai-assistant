@@ -834,10 +834,7 @@ if (singleInstanceLock) {
     } else {
       voicePreferences.whisperModel = voiceRuntime.selectedModel;
     }
-    void voiceRuntime.prewarmWhisper().catch((error) => {
-      voiceRuntime.whisperFallbackReason = error.message;
-      console.error(`[JARVIS Whisper] Prewarm failed; transcription will use CLI fallback: ${error.message}`);
-    });
+    void voiceRuntime.prewarmWhisper();
     voiceAvailability = await voiceRuntime.availability();
     if (!voiceAvailability.available) {
       setVoiceState("Offline", voiceAvailability.message);

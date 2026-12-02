@@ -11,6 +11,8 @@ import (
 	"time"
 )
 
+var ErrDuplicateCommand = errors.New("duplicate command suppressed")
+
 type TaskPriority int
 
 const (
@@ -50,11 +52,12 @@ type SubmitOptions struct {
 }
 
 type scheduledEntry struct {
-	task   ScheduledTask
-	cancel context.CancelFunc
-	done   chan struct{}
-	result Result
-	err    error
+	task        ScheduledTask
+	fingerprint string
+	cancel      context.CancelFunc
+	done        chan struct{}
+	result      Result
+	err         error
 }
 
 // CommandScheduler manages dependency-aware, prioritized, non-blocking concurrent
@@ -64,6 +67,7 @@ type CommandScheduler struct {
 	mu            sync.Mutex
 	tasks         map[string]*scheduledEntry
 	recentFinger  map[string]time.Time
+	activeFinger  map[string]int
 	resourceLocks map[string]*sync.Mutex
 	kbMouseMu     sync.Mutex
 	dedupWindow   time.Duration
@@ -80,6 +84,7 @@ func NewCommandScheduler(onEvent func(ScheduledTask)) *CommandScheduler {
 	return &CommandScheduler{
 		tasks:         make(map[string]*scheduledEntry),
 		recentFinger:  make(map[string]time.Time),
+		activeFinger:  make(map[string]int),
 		resourceLocks: make(map[string]*sync.Mutex),
 		dedupWindow:   1500 * time.Millisecond,
 		rootCtx:       ctx,
@@ -114,13 +119,19 @@ func (s *CommandScheduler) resourceMutex(key string) *sync.Mutex {
 	return m
 }
 
-func (s *CommandScheduler) isDuplicateLocked(command string) bool {
+func commandFingerprint(command string) string {
 	cleaned := strings.TrimRight(strings.TrimSpace(command), ".!?।,")
-	fp := strings.ToLower(strings.Join(strings.Fields(cleaned), " "))
+	return strings.ToLower(strings.Join(strings.Fields(cleaned), " "))
+}
+
+func (s *CommandScheduler) isDuplicateLocked(fp string) bool {
 	if fp == "" {
 		return false
 	}
 	now := time.Now()
+	if s.activeFinger[fp] > 0 {
+		return true
+	}
 	for k, ts := range s.recentFinger {
 		if now.Sub(ts) > s.dedupWindow*2 {
 			delete(s.recentFinger, k)
@@ -153,10 +164,11 @@ func (s *CommandScheduler) Submit(opts SubmitOptions, runner func(context.Contex
 		cancel()
 		return ScheduledTask{}, nil, nil, errors.New("command scheduler is closed")
 	}
-	if !opts.SkipDedup && opts.Priority < PriorityCritical && s.isDuplicateLocked(opts.Command) {
+	fingerprint := commandFingerprint(opts.Command)
+	if !opts.SkipDedup && opts.Priority < PriorityCritical && s.isDuplicateLocked(fingerprint) {
 		s.mu.Unlock()
 		cancel()
-		return ScheduledTask{}, nil, nil, errors.New("duplicate command suppressed")
+		return ScheduledTask{}, nil, nil, ErrDuplicateCommand
 	}
 	var depDone <-chan struct{}
 	if opts.DependsOn != "" {
@@ -165,6 +177,7 @@ func (s *CommandScheduler) Submit(opts SubmitOptions, runner func(context.Contex
 		}
 	}
 	entry := &scheduledEntry{
+		fingerprint: fingerprint,
 		task: ScheduledTask{
 			ID:         id,
 			Command:    opts.Command,
@@ -177,6 +190,10 @@ func (s *CommandScheduler) Submit(opts SubmitOptions, runner func(context.Contex
 		done:   make(chan struct{}),
 	}
 	s.tasks[id] = entry
+	if fingerprint != "" {
+		s.activeFinger[fingerprint]++
+		s.recentFinger[fingerprint] = time.Now()
+	}
 	s.pruneLocked()
 	s.wg.Add(1)
 	s.mu.Unlock()
@@ -281,6 +298,12 @@ func (s *CommandScheduler) finishEntry(entry *scheduledEntry, res Result, err er
 	entry.task.TotalMs = now.Sub(entry.task.CreatedAt).Milliseconds()
 	entry.result = res
 	entry.err = err
+	if entry.fingerprint != "" && s.activeFinger[entry.fingerprint] > 0 {
+		s.activeFinger[entry.fingerprint]--
+		if s.activeFinger[entry.fingerprint] == 0 {
+			delete(s.activeFinger, entry.fingerprint)
+		}
+	}
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		entry.task.Status = TaskTimedOut

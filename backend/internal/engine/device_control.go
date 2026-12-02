@@ -162,7 +162,7 @@ func runDeviceControl(action, value string) (string, error) {
 		}
 		target := filepath.Join(pictures, fmt.Sprintf("jarvis-screenshot-%d.png", time.Now().Unix()))
 		escaped := strings.ReplaceAll(target, `'`, `''`)
-		script := fmt.Sprintf(`Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $bmp = New-Object System.Drawing.Bitmap($b.Width, $b.Height); $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $bmp.Save('%s', [System.Drawing.Imaging.ImageFormat]::Png); $g.Dispose(); $bmp.Dispose()`, escaped)
+		script := fmt.Sprintf(`Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $screens = [System.Windows.Forms.Screen]::AllScreens; $left = ($screens.Bounds.Left | Measure-Object -Minimum).Minimum; $top = ($screens.Bounds.Top | Measure-Object -Minimum).Minimum; $right = ($screens.Bounds.Right | Measure-Object -Maximum).Maximum; $bottom = ($screens.Bounds.Bottom | Measure-Object -Maximum).Maximum; $bmp = New-Object System.Drawing.Bitmap($right-$left, $bottom-$top); $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($left, $top, 0, 0, $bmp.Size); $bmp.Save('%s', [System.Drawing.Imaging.ImageFormat]::Png); $g.Dispose(); $bmp.Dispose()`, escaped)
 		if _, err := runPowerShellDeviceScript(script); err != nil {
 			return "", err
 		}

@@ -12,6 +12,7 @@ func TestBuiltinMCPLifecycleAndDynamicToolDiscovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	defer hub.Close()
 
 	hub.RegisterTool("echo_ping", "Return the supplied message", map[string]any{
@@ -56,5 +57,17 @@ func TestBuiltinMCPLifecycleAndDynamicToolDiscovery(t *testing.T) {
 
 	if _, err := hub.CallTool(ctx, "missing_tool", json.RawMessage(`{}`)); err == nil || !strings.Contains(strings.ToLower(err.Error()), "unknown") {
 		t.Logf("missing tool returned expected error: %v", err)
+	}
+}
+
+func TestBrowserURLValidation(t *testing.T) {
+	valid, err := validateBrowserURL("https://example.com/path?q=jarvis")
+	if err != nil || valid != "https://example.com/path?q=jarvis" {
+		t.Fatalf("valid URL = %q, err=%v", valid, err)
+	}
+	for _, raw := range []string{"file:///C:/Windows", "javascript:alert(1)", "ftp://example.com", "/relative"} {
+		if _, err := validateBrowserURL(raw); err == nil {
+			t.Fatalf("expected unsafe URL %q to be rejected", raw)
+		}
 	}
 }
