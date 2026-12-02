@@ -225,6 +225,30 @@ test("transcription failures are not replaced with the standby status", () => {
   }), true);
 });
 
+test("microphone capture recovery uses default input and bounded retry", () => {
+  const { getCaptureRecoveryPlan } = require("./voice-core.js");
+  assert.deepEqual(getCaptureRecoveryPlan(), {
+    shouldRetry: false,
+    useDefaultDevice: false,
+    delayMs: 0,
+  });
+  assert.deepEqual(getCaptureRecoveryPlan({ trackEnded: true }), {
+    shouldRetry: true,
+    useDefaultDevice: true,
+    delayMs: 500,
+  });
+  assert.deepEqual(getCaptureRecoveryPlan({ workletTimeout: true }), {
+    shouldRetry: true,
+    useDefaultDevice: false,
+    delayMs: 750,
+  });
+  assert.deepEqual(getCaptureRecoveryPlan({ deviceUnavailable: true }), {
+    shouldRetry: true,
+    useDefaultDevice: true,
+    delayMs: 500,
+  });
+});
+
 test("voice onset detector requires sustained speech and resets on silence", () => {
   const detector = new VoiceOnsetDetector({
     sampleRate: 1000,

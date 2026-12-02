@@ -98,6 +98,7 @@ let audioGaps = 0;
 let reorderedAudioFrames = 0;
 let clippedSamples = 0;
 let analyzedAudioSamples = 0;
+let captureRetryCount = 0;
 let manualDictation = false;
 let dictationFinalizing = false;
 let dictationChunks = [];
@@ -202,6 +203,12 @@ function setVoiceState(state, detail = "") {
   voiceDetail.textContent = detail;
   document.body.dataset.voiceState = state.toLowerCase().replaceAll(" ", "-");
   document.body.classList.toggle("is-listening", listening);
+  if (listening && state === "Listening" && liveTranscriptEl) {
+    liveTranscriptEl.textContent = detail ||
+      (voiceSettings?.requireClapWake === false
+        ? "Listening for commands and questions."
+        : "Listening for two claps to wake.");
+  }
   if (micBadge) {
     micBadge.textContent = muted ? "Mic: Muted" : listening ? "Mic: Listening" : "Mic: Paused";
     micBadge.classList.toggle("is-on", listening && !muted);
@@ -868,6 +875,36 @@ async function resumeActiveAudioContext(context) {
   }
 }
 
+function scheduleCaptureRecovery({ trackEnded = false, workletTimeout = false, deviceUnavailable = false } = {}) {
+  const plan = voiceCore.getCaptureRecoveryPlan({
+    trackEnded,
+    workletTimeout,
+    deviceUnavailable,
+  });
+  if (!plan.shouldRetry || captureRetryCount >= 3 ||
+      muted || !voiceSettings?.listeningEnabled) {
+    captureRetryCount = 0;
+    return;
+  }
+  captureRetryCount += 1;
+  if (plan.useDefaultDevice) {
+    voiceSettings.microphoneDeviceId = "";
+    void persistVoiceSetting("microphoneDeviceId", "").catch((error) => {
+      reportVoiceError("microphone", error);
+    });
+  }
+  updatePipelineDiagnostic(
+    "microphone",
+    `capture interrupted; retry ${captureRetryCount}/3 using ${plan.useDefaultDevice ? "system default" : "selected microphone"}`
+  );
+  setVoiceState("Listening", `Restarting microphone (${captureRetryCount}/3)…`);
+  window.setTimeout(() => {
+    if (!muted && voiceSettings?.listeningEnabled && !listening) {
+      void startCapture();
+    }
+  }, plan.delayMs);
+}
+
 async function startCapture() {
   if (listening) {
     if (audioContext && audioContext.state !== "running") {
@@ -964,7 +1001,8 @@ async function startCapture() {
       });
       microphoneTrack?.addEventListener("ended", () => {
         if (generation === captureGeneration) {
-          reportVoiceError("microphone", new Error("The selected microphone track ended."));
+          void stopCapture("Listening", "Microphone track ended; restarting capture.");
+          scheduleCaptureRecovery({ trackEnded: true });
         }
       });
       void refreshMicrophoneDevices().catch((error) => {
@@ -1060,6 +1098,7 @@ async function startCapture() {
           resolveFirstFrame(true);
           resolveFirstFrame = undefined;
           cancelPendingFrameCheck = undefined;
+          captureRetryCount = 0;
         }
         const now = Date.now();
         if (now - lastPipelineRenderAt >= 500) {
@@ -1182,7 +1221,7 @@ async function startCapture() {
         firstAudioFrame,
         new Promise((resolve, reject) => {
           frameTimeout = window.setTimeout(
-            () => reject(new Error("AudioWorklet received no microphone audio frames within 3 seconds.")),
+                () => reject(new Error("AudioWorklet received no microphone audio frames within 3 seconds.")),
             3000,
           );
         }),
@@ -1203,6 +1242,12 @@ async function startCapture() {
       window.clearTimeout(frameTimeout);
       await stopCapture("Error", `Could not start voice capture: ${error.message}`);
       reportVoiceError(failureStage, error);
+      const unavailable =
+        /NotFoundError|NotReadableError|OverconstrainedError|device/i.test(error.message);
+      scheduleCaptureRecovery({
+        deviceUnavailable: unavailable,
+        workletTimeout: failureStage === "audioWorklet",
+      });
     } finally {
       captureStartPromise = undefined;
       if (!failed && !listening && voiceSettings?.listeningEnabled && !muted && generation !== captureGeneration) {
@@ -1757,6 +1802,7 @@ microphoneButton.addEventListener("click", () => {
   const shouldResume = !voiceSettings?.listeningEnabled ||
     (voiceState === "Error" && !listening && !captureStartPromise && !muted);
   if (shouldResume) {
+    captureRetryCount = 0;
     voiceSettings.listeningEnabled = true;
     updateMicrophoneButtons();
     if (!muted) {
@@ -1796,16 +1842,20 @@ window.jarvis.onVoiceAction((action) => {
     return;
   }
   if (action === "resume") {
+    captureRetryCount = 0;
     voiceSettings.listeningEnabled = true;
     void startCapture();
   } else if (action === "pause") {
+    captureRetryCount = 0;
     voiceSettings.listeningEnabled = false;
     void stopCapture("Sleep", "Listening is paused.");
   } else if (action === "mute") {
+    captureRetryCount = 0;
     muted = true;
     voiceSettings.muted = true;
     void stopCapture("Sleep", "Microphone is muted.");
   } else if (action === "unmute") {
+    captureRetryCount = 0;
     muted = false;
     voiceSettings.muted = false;
     if (voiceSettings.listeningEnabled) {

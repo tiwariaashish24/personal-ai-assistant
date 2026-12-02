@@ -40,6 +40,7 @@ var (
 	reClickTarget            = regexp.MustCompile(`(?i)^(double\s+click|right\s+click|click)\s+(?:on\s+)?(.+)$`)
 	rePressKey               = regexp.MustCompile(`(?i)^press\s+(.+)$`)
 	reCopyText               = regexp.MustCompile(`(?i)^copy\s+text\s+(.+)$`)
+	rePasteText              = regexp.MustCompile(`(?i)^paste\s+text\s+(.+)$`)
 	reHinglishOpen           = regexp.MustCompile(`(?i)^(.+?)\s+(?:kholo|khol|chalu\s+karo|chalao|open\s+karo)$`)
 	reHinglishClose          = regexp.MustCompile(`(?i)^(.+?)\s+(?:band\s+karo|band\s+kar|close\s+karo)$`)
 )
@@ -605,6 +606,15 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 		}
 		return Result{Output: "Copied to clipboard."}, true, nil
 	}
+	if m := rePasteText.FindStringSubmatch(cleaned); len(m) == 2 && e.desktop != nil && e.desktop.Available() {
+		if err := e.desktop.ClipboardSet(ctx, m[1]); err != nil {
+			return Result{}, true, err
+		}
+		if err := e.desktop.PressKeys(ctx, "", "ctrl+v"); err != nil {
+			return Result{}, true, err
+		}
+		return Result{Output: "Pasted text."}, true, nil
+	}
 
 	// 3. Verified media search & playback (YouTube / Spotify / Media Player / VLC) & Google Search
 	simultaneous := strings.Contains(lower, "simultaneous") || strings.Contains(lower, "together")
@@ -740,6 +750,16 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 		if e.desktop != nil && e.desktop.Available() {
 			err := e.desktop.PressKeys(ctx, "", "ctrl+x")
 			return Result{Output: "Cut selection."}, true, err
+		}
+	case "redo", "redo that", "redo last action":
+		if e.desktop != nil && e.desktop.Available() {
+			err := e.desktop.PressKeys(ctx, "", "ctrl+y")
+			return Result{Output: "Redid last action."}, true, err
+		}
+	case "select all", "select everything":
+		if e.desktop != nil && e.desktop.Available() {
+			err := e.desktop.PressKeys(ctx, "", "ctrl+a")
+			return Result{Output: "Selected all."}, true, err
 		}
 	case "read clipboard", "what is in clipboard", "clipboard":
 		if e.desktop != nil && e.desktop.Available() {

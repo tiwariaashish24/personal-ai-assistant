@@ -10,10 +10,15 @@ type fakeRunner struct {
 	responses map[string]map[string]any
 	err       error
 	calls     []string
+	params    map[string]map[string]any
 }
 
-func (f *fakeRunner) Run(_ context.Context, app App, action string, _ map[string]any) (map[string]any, error) {
+func (f *fakeRunner) Run(_ context.Context, app App, action string, params map[string]any) (map[string]any, error) {
 	f.calls = append(f.calls, string(app)+"/"+action)
+	if f.params == nil {
+		f.params = make(map[string]map[string]any)
+	}
+	f.params[string(app)+"/"+action] = params
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -99,5 +104,54 @@ func TestUnsupportedApp(t *testing.T) {
 	client := NewClientWithRunner(&fakeRunner{})
 	if _, err := client.call(context.Background(), App("teams"), "status", nil); err == nil {
 		t.Fatal("expected unsupported app error")
+	}
+}
+
+func TestMouseAndGridAutomationContracts(t *testing.T) {
+	runner := &fakeRunner{responses: map[string]map[string]any{
+		"generic/mouse_move":   {"ok": true, "x": float64(150), "y": float64(220)},
+		"generic/mouse_click":  {"ok": true, "x": float64(150), "y": float64(220), "clicked": "middle"},
+		"generic/mouse_drag":   {"ok": true, "x": float64(400), "y": float64(500)},
+		"generic/mouse_scroll": {"ok": true, "scrolled": "left", "amount": float64(3)},
+		"generic/mouse_grid": {
+			"ok": true,
+			"cells": []any{
+				map[string]any{"number": float64(1), "x": float64(0), "y": float64(0), "width": float64(320), "height": float64(240)},
+				map[string]any{"number": float64(2), "x": float64(320), "y": float64(0), "width": float64(320), "height": float64(240)},
+			},
+		},
+		"generic/number_overlay":     {"ok": true, "count": float64(12)},
+		"generic/mouse_grid_overlay": {"ok": true, "count": float64(9)},
+	}}
+	client := NewClientWithRunner(runner)
+
+	pos, err := client.MouseMove(context.Background(), 50, -20, true)
+	if err != nil || pos.X != 150 || pos.Y != 220 {
+		t.Fatalf("relative mouse move = %+v, err=%v", pos, err)
+	}
+	if got := runner.params["generic/mouse_move"]["relative"]; got != true {
+		t.Fatalf("relative parameter = %v", got)
+	}
+	pos, err = client.MouseClick(context.Background(), 150, 220, "middle", false)
+	if err != nil || pos.X != 150 {
+		t.Fatalf("middle click = %+v, err=%v", pos, err)
+	}
+	if err := client.MouseDrag(context.Background(), 100, 100, 400, 500); err != nil {
+		t.Fatalf("drag: %v", err)
+	}
+	if err := client.MouseScroll(context.Background(), "left", 3); err != nil {
+		t.Fatalf("horizontal scroll: %v", err)
+	}
+	cells, err := client.MouseGrid(context.Background(), 2, 2)
+	if err != nil || len(cells) != 2 || cells[0].Number != 1 {
+		t.Fatalf("mouse grid = %+v, err=%v", cells, err)
+	}
+	count, err := client.ShowNumberOverlay(context.Background(), "", 20)
+	if err != nil || count != 12 {
+		t.Fatalf("number overlay = %d, err=%v", count, err)
+	}
+	count, err = client.ShowMouseGridOverlay(context.Background(), 3, 3, 20)
+	if err != nil || count != 9 {
+		t.Fatalf("mouse grid overlay = %d, err=%v", count, err)
 	}
 }

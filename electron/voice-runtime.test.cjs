@@ -69,6 +69,7 @@ test("offline transcription forwards an optional, bounded vocabulary prompt", as
 test("offline transcription exposes persistent-worker failures when falling back to the CLI", async () => {
   const runtime = new VoiceRuntime({ voiceDirectory: "unused", keepModelLoaded: true });
   runtime.availability = async () => ({ available: true, message: "ready" });
+  runtime.whisperServerAvailable = async () => true;
   runtime.transcribeWithServer = async () => {
     throw new Error("worker unavailable");
   };
@@ -77,6 +78,16 @@ test("offline transcription exposes persistent-worker failures when falling back
   assert.equal(await runtime.transcribe(wav, "auto"), "recognized speech");
   assert.equal(runtime.whisperFallbackReason, "worker unavailable");
   assert.equal(runtime.whisperLast.fallbackReason, "worker unavailable");
+});
+
+test("missing persistent Whisper server is an immediate CLI fallback", async () => {
+  const runtime = new VoiceRuntime({ voiceDirectory: "unused", keepModelLoaded: true });
+  runtime.binaryPath = "whisper-cli.exe";
+  runtime.modelPath = "ggml-base.bin";
+  await runtime.prewarmWhisper();
+  assert.equal(runtime.whisperServerUnavailableReason,
+    "Persistent Whisper server is not installed; using whisper-cli.");
+  assert.equal(await runtime.whisperServerAvailable(), false);
 });
 
 test("offline voice selects either installed multilingual Whisper model", async () => {

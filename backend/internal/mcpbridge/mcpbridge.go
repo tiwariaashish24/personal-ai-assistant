@@ -60,7 +60,7 @@ func NewHub(repoOrWorkspaceDir string) (*Hub, error) {
 		client:    cli,
 		pwCLIPath: findPlaywrightMCPCLI(repoOrWorkspaceDir),
 		pwBrowser: envOrDefault("JARVIS_PLAYWRIGHT_BROWSER", "chrome"),
-		pwProfile: filepath.Join(os.TempDir(), "jarvis-playwright-profile"),
+		pwProfile: envOrDefault("JARVIS_PLAYWRIGHT_PROFILE", filepath.Join(os.TempDir(), "jarvis-playwright-profile")),
 	}
 	return h, nil
 }
@@ -281,6 +281,20 @@ func (h *Hub) CallTool(ctx context.Context, name string, arguments json.RawMessa
 	if len(arguments) > 0 && string(arguments) != "null" {
 		_ = json.Unmarshal(arguments, &argsMap)
 	}
+	if m, ok := argsMap.(map[string]any); ok {
+		if name == "browser_navigate" {
+			if raw, exists := m["url"].(string); exists {
+				validURL, err := validateBrowserURL(raw)
+				if err != nil {
+					return "", err
+				}
+				m["url"] = validURL
+			}
+		}
+		if strings.Contains(name, "upload") || strings.Contains(name, "file") {
+			return "", errors.New("Browser file uploads require a separate explicit confirmation and approved file path.")
+		}
+	}
 	params := &mcp.CallToolParams{Name: name, Arguments: argsMap}
 
 	if res, err := h.builtinSession.CallTool(ctx, params); err == nil {
@@ -322,9 +336,39 @@ func extractTextResult(res *mcp.CallToolResult) string {
 	return strings.Join(parts, "\n")
 }
 
+func validateBrowserURL(raw string) (string, error) {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return "", errors.New("browser URL is required")
+	}
+	parsed, err := url.Parse(value)
+	if err != nil {
+		return "", fmt.Errorf("invalid browser URL: %w", err)
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return "", errors.New("browser navigation only allows http or https URLs")
+	}
+	if parsed.Hostname() == "" {
+		return "", errors.New("browser URL must include a host")
+	}
+	return parsed.String(), nil
+}
+
 // callPlaywright runs a specific Playwright MCP tool and strips Playwright's
 // markdown wrapper around browser_evaluate JSON output when needed.
 func (h *Hub) callPlaywright(ctx context.Context, tool string, args map[string]any) (string, error) {
+	if strings.Contains(strings.ToLower(tool), "upload") || strings.Contains(strings.ToLower(tool), "file") {
+		return "", errors.New("Browser file uploads require a separate explicit confirmation and approved file path.")
+	}
+	if tool == "browser_navigate" {
+		if raw, ok := args["url"].(string); ok {
+			validURL, err := validateBrowserURL(raw)
+			if err != nil {
+				return "", err
+			}
+			args["url"] = validURL
+		}
+	}
 	sess, err := h.EnsurePlaywright(ctx)
 	if err != nil {
 		return "", err
@@ -351,6 +395,7 @@ func (h *Hub) PlayYouTube(ctx context.Context, query string) (BrowserMediaResult
 	if query == "" {
 		return BrowserMediaResult{}, errors.New("song or video query is required")
 	}
+
 	// Reuse existing tab index if any
 	if tabOut, err := h.callPlaywright(ctx, "browser_tabs", map[string]any{"action": "list"}); err == nil && strings.Contains(tabOut, "0:") {
 		_, _ = h.callPlaywright(ctx, "browser_tabs", map[string]any{"action": "select", "index": 0})

@@ -20,6 +20,17 @@ func (e *Engine) runUIAutomateTool(arguments json.RawMessage) (string, error) {
 		Direction *string `json:"direction"`
 		Index     *int    `json:"index"`
 		Submit    *bool   `json:"submit"`
+		X         *int    `json:"x"`
+		Y         *int    `json:"y"`
+		ToX       *int    `json:"to_x"`
+		ToY       *int    `json:"to_y"`
+		Relative  *bool   `json:"relative"`
+		Button    *string `json:"button"`
+		Double    *bool   `json:"double"`
+		Amount    *int    `json:"amount"`
+		Columns   *int    `json:"columns"`
+		Rows      *int    `json:"rows"`
+		Duration  *int    `json:"duration_seconds"`
 	}
 	if err := decodeToolArguments(arguments, &args); err != nil {
 		return "", err
@@ -89,6 +100,95 @@ func (e *Engine) runUIAutomateTool(arguments json.RawMessage) (string, error) {
 			return "", err
 		}
 		return "Scrolled " + dir + ".", nil
+	case "mouse_move":
+		if args.X == nil || args.Y == nil {
+			return "", errors.New("x and y are required")
+		}
+		relative := args.Relative != nil && *args.Relative
+		pos, err := e.desktop.MouseMove(ctx, *args.X, *args.Y, relative)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("Mouse moved to %d,%d.", pos.X, pos.Y), nil
+	case "mouse_click":
+		if args.X == nil || args.Y == nil {
+			return "", errors.New("x and y are required")
+		}
+		button := "left"
+		if args.Button != nil {
+			button = strings.ToLower(strings.TrimSpace(*args.Button))
+		}
+		doubleClick := args.Double != nil && *args.Double
+		pos, err := e.desktop.MouseClick(ctx, *args.X, *args.Y, button, doubleClick)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("Mouse %s-clicked at %d,%d.", button, pos.X, pos.Y), nil
+	case "mouse_drag":
+		if args.X == nil || args.Y == nil || args.ToX == nil || args.ToY == nil {
+			return "", errors.New("x, y, to_x, and to_y are required")
+		}
+		if err := e.desktop.MouseDrag(ctx, *args.X, *args.Y, *args.ToX, *args.ToY); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("Dragged from %d,%d to %d,%d.", *args.X, *args.Y, *args.ToX, *args.ToY), nil
+	case "mouse_scroll":
+		dir := "down"
+		if args.Direction != nil {
+			dir = strings.ToLower(strings.TrimSpace(*args.Direction))
+		}
+		amount := 5
+		if args.Amount != nil && *args.Amount > 0 {
+			amount = *args.Amount
+		}
+		if err := e.desktop.MouseScroll(ctx, dir, amount); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("Scrolled mouse %s.", dir), nil
+	case "mouse_grid":
+		columns, rows := 3, 3
+		if args.Columns != nil {
+			columns = *args.Columns
+		}
+		if args.Rows != nil {
+			rows = *args.Rows
+		}
+		cells, err := e.desktop.MouseGrid(ctx, columns, rows)
+		if err != nil {
+			return "", err
+		}
+		var b strings.Builder
+		b.WriteString("Mouse grid:")
+		for _, cell := range cells {
+			fmt.Fprintf(&b, "\n%d=%d,%d", cell.Number, cell.X+cell.Width/2, cell.Y+cell.Height/2)
+		}
+		return b.String(), nil
+	case "number_overlay":
+		duration := 20
+		if args.Duration != nil {
+			duration = *args.Duration
+		}
+		count, err := e.desktop.ShowNumberOverlay(ctx, windowTarget, duration)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("Displayed numbered overlay for %d accessible elements.", count), nil
+	case "mouse_grid_overlay":
+		columns, rows, duration := 3, 3, 20
+		if args.Columns != nil {
+			columns = *args.Columns
+		}
+		if args.Rows != nil {
+			rows = *args.Rows
+		}
+		if args.Duration != nil {
+			duration = *args.Duration
+		}
+		count, err := e.desktop.ShowMouseGridOverlay(ctx, columns, rows, duration)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("Displayed mouse grid with %d numbered cells.", count), nil
 	case "inspect_ui":
 		elements, err := e.desktop.InspectUI(ctx, windowTarget, 60)
 		if err != nil {
@@ -103,7 +203,7 @@ func (e *Engine) runUIAutomateTool(arguments json.RawMessage) (string, error) {
 			if label == "" {
 				label = el.AutomationID
 			}
-			fmt.Fprintf(&b, "[%s] %s (%dx%d at %d,%d)\n", el.ControlType, label, el.Width, el.Height, el.X, el.Y)
+			fmt.Fprintf(&b, "%d. [%s] %s (%dx%d at %d,%d)\n", el.Index, el.ControlType, label, el.Width, el.Height, el.X, el.Y)
 		}
 		return strings.TrimRight(b.String(), "\n"), nil
 	case "ocr":

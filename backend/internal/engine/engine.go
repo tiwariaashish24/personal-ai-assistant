@@ -258,6 +258,9 @@ func (e *Engine) ExecuteScheduled(input string, confirmed, skipDedup bool, onDel
 		return res, execErr
 	})
 	if err != nil {
+		if errors.Is(err, ErrDuplicateCommand) {
+			return Result{Output: "That command is already running or was just handled; skipped duplicate."}, nil
+		}
 		return Result{}, err
 	}
 	<-done

@@ -263,7 +263,20 @@ func (e *Engine) runAdvancedFileOp(action, source, destination, pattern string) 
 			if err != nil || len(matches) >= 25 {
 				return nil
 			}
-			if pat == "*" || strings.Contains(strings.ToLower(d.Name()), pat) {
+			if d.IsDir() {
+				return nil
+			}
+			nameMatch := pat == "*" || strings.Contains(strings.ToLower(d.Name()), pat)
+			contentMatch := false
+			if pat != "*" && (strings.EqualFold(filepath.Ext(d.Name()), ".txt") ||
+				strings.EqualFold(filepath.Ext(d.Name()), ".md") ||
+				strings.EqualFold(filepath.Ext(d.Name()), ".json") ||
+				strings.EqualFold(filepath.Ext(d.Name()), ".csv")) {
+				if data, readErr := os.ReadFile(path); readErr == nil && len(data) <= 8*1024*1024 {
+					contentMatch = strings.Contains(strings.ToLower(string(data)), pat)
+				}
+			}
+			if nameMatch || contentMatch {
 				matches = append(matches, path)
 			}
 			return nil
