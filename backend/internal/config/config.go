@@ -24,6 +24,8 @@ type Config struct {
 	AIModel string
 	// OpenAIKey is the API key used only by the OpenAI provider.
 	OpenAIKey string
+	// OllamaAutoStart starts a local Ollama server after its health check fails.
+	OllamaAutoStart bool
 	// GoogleClientID and GoogleClientSecret configure the local Google OAuth app.
 	GoogleClientID        string
 	GoogleClientSecret    string
@@ -48,6 +50,7 @@ func Load() *Config {
 		AIBaseURL:             os.Getenv("JARVIS_AI_BASE_URL"),
 		AIModel:               os.Getenv("JARVIS_AI_MODEL"),
 		OpenAIKey:             os.Getenv("OPENAI_API_KEY"),
+		OllamaAutoStart:       envOr("JARVIS_OLLAMA_AUTOSTART", "false") == "true",
 		GoogleClientID:        os.Getenv("JARVIS_GOOGLE_CLIENT_ID"),
 		GoogleClientSecret:    os.Getenv("JARVIS_GOOGLE_CLIENT_SECRET"),
 		WhatsAppAccessToken:   os.Getenv("JARVIS_WHATSAPP_ACCESS_TOKEN"),

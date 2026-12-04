@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -232,6 +233,34 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 	lower := strings.ToLower(cleaned)
 	if lower == "" {
 		return Result{}, false, nil
+	}
+
+	// Power transitions are handled locally and always require a second confirmation.
+	powerAction, powerVerb := "", ""
+	switch lower {
+	case "shutdown", "shut down", "shutdown pc", "shut down pc", "shutdown laptop", "shut down laptop", "turn off pc", "turn off laptop":
+		powerAction, powerVerb = "shutdown_pc", "shut down"
+	case "restart pc", "restart laptop", "reboot", "reboot pc", "reboot laptop":
+		powerAction, powerVerb = "restart_pc", "restart"
+	}
+	if powerAction != "" {
+		allowed, err := e.permissionAllowed("device_control", "*")
+		if err != nil {
+			return Result{}, true, err
+		}
+		if !allowed {
+			return Result{}, true, errors.New("device control is not permitted")
+		}
+		prompt := "Are you sure you want to " + powerVerb + " this PC?"
+		if err := e.queueConfirmation(input, prompt, func() (string, error) {
+			return runDeviceControl(powerAction, "")
+		}); err != nil {
+			var required *confirmationRequiredError
+			if errors.As(err, &required) {
+				return Result{Confirmation: required.prompt}, true, nil
+			}
+			return Result{}, true, err
+		}
 	}
 
 	// -1. Immediate Stop / Cancel / Abort

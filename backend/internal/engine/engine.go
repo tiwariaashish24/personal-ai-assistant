@@ -48,6 +48,7 @@ const helpText = `Commands:
   cancel task <id>              Cancel a running background task
   remind <duration> <message>   Schedule a reminder, e.g. remind 10m take a break
   system                        Show CPU, memory, and battery information
+  ai status                     Show configured AI provider availability
   whatsapp <action> ...         Control WhatsApp Desktop (open, status, search, read, send, reply, sendfile, call, notifications)
   outlook <action> ...          Control Outlook Desktop (open, status, unread, read, search, compose, reply, notifications)
   notifications                 Show new WhatsApp/Outlook message notifications
@@ -378,6 +379,15 @@ func (e *Engine) executeWithStreamContext(ctx context.Context, input string, con
 	}
 
 	switch strings.ToLower(fields[0]) {
+	case "ai":
+		if len(fields) != 2 || !strings.EqualFold(fields[1], "status") {
+			return Result{}, errors.New("usage: ai status")
+		}
+		if e.ai == nil {
+			return Result{Output: "AI provider is not configured."}, nil
+		}
+		status := e.ai.CheckAvailability(context.Background(), false)
+		return Result{Output: status.Message, Data: map[string]any{"ai": status}}, nil
 	case "help":
 		if len(fields) != 1 {
 			return Result{}, errors.New("usage: help")
@@ -1081,6 +1091,16 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 		}
 		if !allowed {
 			return "Device control is not permitted.", nil
+		}
+		if *args.Action == "shutdown_pc" || *args.Action == "restart_pc" {
+			action := *args.Action
+			verb := "shut down"
+			if action == "restart_pc" {
+				verb = "restart"
+			}
+			return "", e.queueConfirmation(input, "Are you sure you want to "+verb+" this PC?", func() (string, error) {
+				return runDeviceControl(action, "")
+			})
 		}
 		value := ""
 		if args.Value != nil {

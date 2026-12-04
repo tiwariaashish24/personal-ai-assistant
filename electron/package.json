@@ -14,8 +14,8 @@
     "electron": "^45.4.1"
   },
   "dependencies": {
+    "@google/genai": "^3.7.0",
     "@playwright/mcp": "^0.0.86",
-    "glowdots": "^2.1.0",
-    "three": "^0.180.0"
+    "glowdots": "^2.1.0"
   }
 }

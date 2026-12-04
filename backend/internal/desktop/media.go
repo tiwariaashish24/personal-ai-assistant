@@ -28,9 +28,12 @@ type MediaSession struct {
 }
 
 type AudioState struct {
-	Volume   int            `json:"volume"`
-	Muted    bool           `json:"muted"`
-	Sessions []MediaSession `json:"sessions,omitempty"`
+	Volume      int            `json:"volume"`
+	VolumeKnown bool           `json:"volumeKnown"`
+	Muted       bool           `json:"muted"`
+	Sessions    []MediaSession `json:"sessions,omitempty"`
+	Known       bool           `json:"known"`
+	Error       string         `json:"error,omitempty"`
 }
 
 var (
@@ -106,7 +109,7 @@ func runMediaScript(ctx context.Context, action string, params map[string]any) (
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "powershell.exe",
-		"-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass",
+		"-NoProfile", "-NonInteractive", "-STA", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass",
 		"-File", script,
 		"-Action", action,
 	)
@@ -116,10 +119,18 @@ func runMediaScript(ctx context.Context, action string, params map[string]any) (
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		detail := strings.TrimSpace(stderr.String())
+		exitCode := -1
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			exitCode = exitErr.ExitCode()
+		}
+		if detail == "" {
+			detail = strings.TrimSpace(stdout.String())
+		}
 		if detail == "" {
 			detail = err.Error()
 		}
-		return nil, fmt.Errorf("media %s failed: %s", action, detail)
+		return nil, fmt.Errorf("media %s failed (powershell.exe -STA -File %s, exit %d): %s", action, script, exitCode, detail)
 	}
 	var result map[string]any
 	response := sanitizeJSONControlCharacters(bytes.TrimSpace(stdout.Bytes()))
@@ -160,11 +171,17 @@ func (m *MediaController) GetAudioState(ctx context.Context) (AudioState, error)
 		return AudioState{}, err
 	}
 	state := AudioState{}
+	state.Known, _ = res["sessionsKnown"].(bool)
+	state.Error, _ = res["mediaError"].(string)
 	if v, ok := res["volume"].(float64); ok {
 		state.Volume = int(v)
+		state.VolumeKnown = true
 	}
 	state.Muted, _ = res["muted"].(bool)
 	state.Sessions, _ = decodeList[MediaSession](res, "sessions")
+	if _, exists := res["sessionsKnown"]; !exists {
+		state.Known = true
+	}
 	return state, nil
 }
 

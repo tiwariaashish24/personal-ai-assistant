@@ -646,6 +646,11 @@ h1 {
   border-color: rgba(56, 225, 255, 0.45);
 }
 
+.telemetry-badge.is-mic.is-quiet {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.55);
+}
+
 .telemetry-badge.is-cmd.is-detected {
   color: #7dd3fc;
   border-color: rgba(125, 211, 252, 0.45);
