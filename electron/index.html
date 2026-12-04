@@ -89,6 +89,12 @@
                 <option value="one-way">One-way (Fast silent commands + answers)</option>
                 <option value="two-way">Two-way (Speak all replies)</option>
               </select>
+              <label for="voice-engine">Voice engine</label>
+              <select id="voice-engine">
+                <option value="auto" selected>Auto (Gemini Live online, Whisper offline)</option>
+                <option value="offline">Offline (Whisper + local AI)</option>
+                <option value="gemini">Gemini Live (online voice)</option>
+              </select>
               <label for="whisper-model">Whisper model</label>
               <select id="whisper-model">
                 <option value="base">Whisper Base</option>
@@ -137,7 +143,7 @@
               <input id="proactive-cooldown" type="number" min="1" max="1440"
                 value="30" />
             </div>
-            <p id="microphone-privacy" class="hint">Microphone and transcription run locally. Vocabulary terms are sent only to the local Whisper model and are hints, not guaranteed corrections.</p>
+            <p id="microphone-privacy" class="hint">With the Auto or Gemini Live engine, microphone audio streams to Google's Gemini Live API. With the Offline engine, microphone and transcription run locally. Vocabulary terms are sent only to the local Whisper model and are hints, not guaranteed corrections.</p>
             <p class="hint">Dictation stays in preview until you stop, review or edit the text, and press Send. Maximum continuous dictation: 15 minutes.</p>
           </div>
         </div>

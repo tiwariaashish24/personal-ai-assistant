@@ -131,13 +131,11 @@ memory is constrained.
 
 Select English, Hindi, or Hinglish, choose an input device, grant microphone
 access, and leave listening enabled. The input meter shows the current local
-audio level. Clap twice to wake JARVIS; the orb turns gold. The awake session
-persists without an inactivity timeout, so speak supported commands or questions
-without repeating “Jarvis” or clapping again. Say **“Bye”** or **“Goodbye”** to
-return to standby; the microphone then listens only for another double clap.
-The **Require two claps to wake a voice session** setting is enabled by default.
-If disabled, command listening is always active until you say “Bye”; after
-“Bye”, a double clap is still required to leave standby.
+audio level. Command listening is active by default. Enable **Require two claps
+to wake a voice session** to make JARVIS wait for a double clap before
+transcribing; the orb turns gold when awake. The awake session persists without
+an inactivity timeout. Say **“Bye”** or **“Goodbye”** to return to standby; the
+microphone then listens only for another double clap.
 JARVIS resumes command listening after its spoken response unless listening is
 paused or the microphone is muted. Say **“stop listening”** or
 **“सुनना बंद करो”** to pause. The

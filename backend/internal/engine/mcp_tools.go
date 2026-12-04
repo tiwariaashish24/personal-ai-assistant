@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"jarvis/internal/desktop"
 	"os"
 	"strings"
 	"time"
@@ -148,9 +149,13 @@ func (e *Engine) mediaCommand(ctx context.Context, args []string) (Result, error
 	case "status":
 		st, err := e.currentMediaStatus(cctx)
 		if err != nil {
-			return Result{}, err
+			st = desktop.AudioState{Known: false, Error: err.Error()}
+			return Result{Output: "Media status unknown: " + err.Error(), Data: map[string]any{"route": "fast", "audio": st}}, nil
 		}
-		summary := fmt.Sprintf("Volume %d%%", st.Volume)
+		summary := "Media status available"
+		if st.VolumeKnown {
+			summary = fmt.Sprintf("Volume %d%%", st.Volume)
+		}
 		if st.Muted {
 			summary += " (muted)"
 		}
@@ -166,6 +171,9 @@ func (e *Engine) mediaCommand(ctx context.Context, args []string) (Result, error
 		}
 		if len(playing) > 0 {
 			summary += "; playing: " + strings.Join(playing, ", ")
+		}
+		if !st.Known {
+			return Result{Output: "Media status unknown: " + st.Error, Data: map[string]any{"route": "fast", "audio": st}}, nil
 		}
 		return Result{
 			Output: summary + ".",

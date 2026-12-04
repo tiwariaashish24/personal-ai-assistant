@@ -7,6 +7,7 @@ import (
 
 func TestFastLocalCommandPatterns(t *testing.T) {
 	assistant, _ := newTestEngine(t)
+	assistant.launch = func(string, ...string) error { return nil }
 
 	cases := []struct {
 		input       string

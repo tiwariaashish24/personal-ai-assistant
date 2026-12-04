@@ -6,6 +6,8 @@ const {
   StreamingSpeechQueue,
   analyzeAudio,
   completionSuggestion,
+  decodePcm16,
+  encodePcm16,
   encodeWav,
   extractWakeCommand,
   isCompleteCommandTranscript,
@@ -24,7 +26,20 @@ const {
   shouldRestoreListeningStatus,
   shouldSpeakProactive,
   updateVoicePreference,
+  enqueueRecoverableTask,
 } = require("./voice-core.js");
+
+test("transcription queue continues after a failed utterance and observer", async () => {
+  const seen = [];
+  const first = enqueueRecoverableTask(Promise.resolve(), async () => {
+    throw new Error("whisper unavailable");
+  }, () => {
+    throw new Error("diagnostic observer failed");
+  });
+  const second = enqueueRecoverableTask(first, async () => seen.push("next utterance"));
+  await second;
+  assert.deepEqual(seen, ["next utterance"]);
+});
 
 test("wake phrase activates only on the explicit phrase and preserves its command", () => {
   assert.deepEqual(extractWakeCommand("hey jarvis, turn on the lights"), {
@@ -275,6 +290,27 @@ test("voice WAV encoding produces mono 16-bit PCM", () => {
   assert.equal(view.getInt16(48, true), 32767);
 });
 
+test("PCM16 round-trips float samples for Gemini Live audio", () => {
+  const samples = new Float32Array([-1, -0.5, 0, 0.5, 1]);
+  const encoded = encodePcm16(samples);
+  assert.equal(encoded.byteLength, samples.length * 2);
+  const decoded = decodePcm16(encoded);
+  assert.equal(decoded.length, samples.length);
+  for (let index = 0; index < samples.length; index += 1) {
+    assert.ok(Math.abs(decoded[index] - samples[index]) < 0.0001);
+  }
+  assert.throws(() => decodePcm16(new ArrayBuffer(3)), /even number of bytes/);
+});
+
+test("voice engine preference accepts auto, offline, and gemini only", () => {
+  assert.equal(normalizeVoicePreferences({}).voiceEngine, "auto");
+  assert.equal(normalizeVoicePreferences({ voiceEngine: "offline" }).voiceEngine, "offline");
+  assert.equal(normalizeVoicePreferences({ voiceEngine: "gemini" }).voiceEngine, "gemini");
+  assert.equal(normalizeVoicePreferences({ voiceEngine: "bogus" }).voiceEngine, "auto");
+  assert.equal(updateVoicePreference({ voiceEngine: "auto" }, "voiceEngine", "gemini").voiceEngine, "gemini");
+  assert.throws(() => updateVoicePreference({ voiceEngine: "auto" }, "voiceEngine", "bogus"));
+});
+
 test("audio resampling and echo detection handle supported speech input", () => {
   const input = new Float32Array([0, 1, 0, -1]);
   assert.equal(resampleTo16k(input, 32000).length, 2);
@@ -419,11 +455,11 @@ test("audio diagnostics reject silence and steady tones while retaining speech-l
 
 test("proactive communication respects quiet hours, do-not-disturb, preferences, and cooldowns", () => {
   const preferences = normalizeVoicePreferences({});
-  assert.equal(preferences.requireClapWake, true);
+  assert.equal(preferences.requireClapWake, false);
   assert.equal(preferences.transcriptionVocabulary, "");
   assert.equal(preferences.preRollMs, 320);
   assert.equal(preferences.postRollMs, 450);
-  assert.equal(normalizeVoicePreferences({ requireWakeWord: false }).requireClapWake, true);
+  assert.equal(normalizeVoicePreferences({ requireWakeWord: false }).requireClapWake, false);
   assert.equal(normalizeVoicePreferences({ requireClapWake: false }).requireClapWake, false);
   assert.equal(
     normalizeVoicePreferences({ transcriptionVocabulary: "Ashish,\nVS Code" }).transcriptionVocabulary,

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -18,6 +19,45 @@ func TestDefaultOllamaModelIsSizedForLowMemoryDesktop(t *testing.T) {
 	assistant := newAIAssistant(&config.Config{})
 	if assistant.model != "qwen2.5:3b" {
 		t.Fatalf("default model = %q, want qwen2.5:3b", assistant.model)
+	}
+}
+
+func TestOllamaAvailabilityChecksEndpointAndConfiguredModel(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/tags" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"models":[{"name":"qwen2.5:3b"}]}`)
+	}))
+	defer server.Close()
+	assistant := &aiAssistant{
+		client: server.Client(), provider: "ollama", model: "qwen2.5:3b",
+		baseURL: server.URL + "/v1", status: AIProviderStatus{Provider: "ollama"},
+	}
+	status := assistant.CheckAvailability(context.Background(), false)
+	if !status.Available || !status.ModelReady {
+		t.Fatalf("provider status = %+v", status)
+	}
+}
+
+func TestOllamaUnavailableIsReportedWithoutBreakingLocalWork(t *testing.T) {
+	assistant := &aiAssistant{
+		client: &http.Client{Timeout: time.Second}, provider: "ollama", model: "qwen2.5:3b",
+		baseURL: "http://127.0.0.1:1/v1", status: AIProviderStatus{Provider: "ollama"},
+	}
+	status := assistant.CheckAvailability(context.Background(), false)
+	if status.Available || status.Message == "" {
+		t.Fatalf("unavailable status = %+v", status)
+	}
+
+	engine, _ := newTestEngine(t)
+	opened := ""
+	engine.launch = func(app string, _ ...string) error { opened = app; return nil }
+	engine.ai = assistant
+	result, err := engine.Execute("open notepad")
+	if err != nil || opened != "notepad" || !strings.Contains(strings.ToLower(result.Output), "opening") {
+		t.Fatalf("local command failed with provider unavailable: result=%+v err=%v", result, err)
 	}
 }
 

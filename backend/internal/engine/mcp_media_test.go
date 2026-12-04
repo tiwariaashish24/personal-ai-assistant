@@ -273,6 +273,31 @@ func TestMediaPlaybackGSMTCDuckingAndDuplicatePrevention(t *testing.T) {
 	_ = res
 }
 
+func TestMediaStatusDegradesToUnknownWhenSessionDetectionFails(t *testing.T) {
+	assistant, _ := newTestEngine(t)
+	assistant.mediaCtrl = desktop.NewMediaControllerWithRunner(func(_ context.Context, action string, _ map[string]any) (map[string]any, error) {
+		if action == "sessions" {
+			return nil, errors.New("PowerShell WinRT session query failed")
+		}
+		return nil, errors.New("unexpected media action")
+	})
+	result, err := assistant.mediaCommand(context.Background(), []string{"status"})
+	if err != nil {
+		t.Fatalf("media status should degrade gracefully: %v", err)
+	}
+	if !strings.Contains(result.Output, "Media status unknown") {
+		t.Fatalf("media status output = %q", result.Output)
+	}
+	data, ok := result.Data.(map[string]any)
+	if !ok {
+		t.Fatalf("media status data = %#v", result.Data)
+	}
+	audio, ok := data["audio"].(desktop.AudioState)
+	if !ok || audio.Known || audio.Error == "" {
+		t.Fatalf("audio status = %#v", data["audio"])
+	}
+}
+
 func TestNaturalVoiceCleanupAndWhatsAppHinglish(t *testing.T) {
 	runner := &recordedRunner{fail: map[string]error{}}
 	assistant := newDesktopTestEngine(t, runner)

@@ -8,10 +8,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -26,13 +32,39 @@ const (
 )
 
 type aiAssistant struct {
-	client        *http.Client
-	endpoint      string
-	apiKey        string
-	model         string
-	configErr     error
-	history       [][]chatMessage
-	discoverTools func(context.Context, string) []chatTool
+	client          *http.Client
+	endpoint        string
+	apiKey          string
+	model           string
+	configErr       error
+	history         [][]chatMessage
+	discoverTools   func(context.Context, string) []chatTool
+	provider        string
+	baseURL         string
+	ollamaAutoStart bool
+	statusMu        sync.RWMutex
+	status          AIProviderStatus
+}
+
+type AIProviderStatus struct {
+	Provider   string `json:"provider"`
+	Available  bool   `json:"available"`
+	Installed  bool   `json:"installed"`
+	Model      string `json:"model"`
+	ModelReady bool   `json:"modelReady"`
+	Message    string `json:"message"`
+}
+
+var ollamaStartMu sync.Mutex
+var ollamaProcess *exec.Cmd
+
+func isLocalOllamaURL(raw string) bool {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	host := strings.Trim(parsed.Hostname(), "[]")
+	return strings.EqualFold(host, "localhost") || (net.ParseIP(host) != nil && net.ParseIP(host).IsLoopback())
 }
 
 type confirmationRequiredError struct {
@@ -114,26 +146,42 @@ func newAIAssistant(cfg *config.Config) *aiAssistant {
 		}
 		apiKey = strings.TrimSpace(cfg.OpenAIKey)
 	default:
-		return &aiAssistant{configErr: fmt.Errorf("unsupported JARVIS_AI_PROVIDER %q; use ollama or openai", provider)}
+		err := fmt.Errorf("unsupported JARVIS_AI_PROVIDER %q; use ollama or openai", provider)
+		return &aiAssistant{configErr: err, provider: provider, model: model, status: AIProviderStatus{Provider: provider, Model: model, Message: err.Error()}}
 	}
 
 	parsed, err := url.Parse(baseURL)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-		return &aiAssistant{configErr: errors.New("JARVIS_AI_BASE_URL must be an absolute HTTP or HTTPS URL")}
+		err := errors.New("JARVIS_AI_BASE_URL must be an absolute HTTP or HTTPS URL")
+		return &aiAssistant{configErr: err, provider: provider, model: model, status: AIProviderStatus{Provider: provider, Model: model, Message: err.Error()}}
 	}
 	if provider == "openai" && apiKey == "" {
-		return &aiAssistant{configErr: errors.New("OPENAI_API_KEY is required when JARVIS_AI_PROVIDER=openai")}
+		err := errors.New("OPENAI_API_KEY is required when JARVIS_AI_PROVIDER=openai")
+		return &aiAssistant{configErr: err, provider: provider, model: model, status: AIProviderStatus{Provider: provider, Model: model, Message: err.Error()}}
 	}
 	return &aiAssistant{
-		client:   &http.Client{Timeout: 120 * time.Second},
-		endpoint: strings.TrimRight(baseURL, "/") + "/chat/completions",
-		apiKey:   apiKey,
-		model:    model,
+		client:          &http.Client{Timeout: 75 * time.Second},
+		endpoint:        strings.TrimRight(baseURL, "/") + "/chat/completions",
+		apiKey:          apiKey,
+		model:           model,
+		provider:        provider,
+		baseURL:         strings.TrimRight(baseURL, "/"),
+		ollamaAutoStart: cfg.OllamaAutoStart,
+		status:          AIProviderStatus{Provider: provider, Model: model, Message: "provider health check pending"},
 	}
 }
 
 func (e *Engine) warmUpAI() {
-	if e.ai == nil || e.ai.configErr != nil || !strings.Contains(e.ai.endpoint, "127.0.0.1:11434") {
+	if e.ai == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	status := e.ai.CheckAvailability(ctx, true)
+	if !status.Available || !status.ModelReady {
+		return
+	}
+	if e.ai.provider != "ollama" {
 		return
 	}
 	body, err := json.Marshal(map[string]any{
@@ -144,9 +192,9 @@ func (e *Engine) warmUpAI() {
 	if err != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:11434/api/generate", bytes.NewReader(body))
+	warmCtx, warmCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer warmCancel()
+	req, err := http.NewRequestWithContext(warmCtx, http.MethodPost, strings.TrimSuffix(e.ai.baseURL, "/v1")+"/api/generate", bytes.NewReader(body))
 	if err != nil {
 		return
 	}
@@ -155,6 +203,170 @@ func (e *Engine) warmUpAI() {
 	if err == nil {
 		_ = resp.Body.Close()
 	}
+}
+
+// CheckAvailability verifies provider reachability and, for Ollama, that the
+// configured model is present. It may start one local server only when enabled.
+func (a *aiAssistant) CheckAvailability(ctx context.Context, allowStart bool) AIProviderStatus {
+	if a == nil {
+		return AIProviderStatus{Available: false, Message: "AI provider is not configured."}
+	}
+	status := AIProviderStatus{Provider: a.provider, Model: a.model}
+	if a.configErr != nil {
+		status.Message = a.configErr.Error()
+		a.setStatus(status)
+		return status
+	}
+	if a.provider != "ollama" {
+		status.Available = true
+		status.Installed = true
+		status.ModelReady = true
+		status.Message = a.provider + " provider configured"
+		a.setStatus(status)
+		return status
+	}
+	_, lookupErr := exec.LookPath("ollama")
+	status.Installed = lookupErr == nil
+	ollamaBinary := "ollama"
+	if !status.Installed && os.Getenv("LOCALAPPDATA") != "" {
+		candidate := filepath.Join(os.Getenv("LOCALAPPDATA"), "Programs", "Ollama", "ollama.exe")
+		if _, err := os.Stat(candidate); err == nil {
+			ollamaBinary = candidate
+			status.Installed = true
+		}
+	}
+	probe := func() (bool, bool) {
+		apiRoot := strings.TrimSuffix(a.baseURL, "/v1")
+		probeCtx, probeCancel := context.WithTimeout(ctx, 2*time.Second)
+		defer probeCancel()
+		request, err := http.NewRequestWithContext(probeCtx, http.MethodGet, apiRoot+"/api/tags", nil)
+		if err != nil {
+			return false, false
+		}
+		response, err := a.client.Do(request)
+		if err != nil {
+			return false, false
+		}
+		defer response.Body.Close()
+		if response.StatusCode < 200 || response.StatusCode >= 300 {
+			return false, false
+		}
+		var payload struct {
+			Models []struct {
+				Name string `json:"name"`
+			} `json:"models"`
+		}
+		if json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&payload) != nil {
+			return true, false
+		}
+		for _, model := range payload.Models {
+			if model.Name == a.model || strings.TrimSuffix(model.Name, ":latest") == strings.TrimSuffix(a.model, ":latest") {
+				return true, true
+			}
+		}
+		return true, false
+	}
+	status.Available, status.ModelReady = probe()
+	if !status.Available && allowStart && a.ollamaAutoStart && status.Installed && isLocalOllamaURL(a.baseURL) {
+		ollamaStartMu.Lock()
+		alreadyRunning := false
+		if runtime.GOOS == "windows" {
+			out, _ := exec.Command("tasklist.exe", "/FI", "IMAGENAME eq ollama.exe", "/FO", "CSV", "/NH").Output()
+			alreadyRunning = strings.Contains(strings.ToLower(string(out)), "ollama.exe")
+		}
+		if (ollamaProcess == nil || ollamaProcess.ProcessState != nil) && !alreadyRunning {
+			child := exec.Command(ollamaBinary, "serve")
+			if startErr := child.Start(); startErr != nil {
+				status.Message = "could not start Ollama: " + startErr.Error()
+			} else {
+				ollamaProcess = child
+				go func() {
+					_ = child.Wait()
+					ollamaStartMu.Lock()
+					if ollamaProcess == child {
+						ollamaProcess = nil
+					}
+					ollamaStartMu.Unlock()
+				}()
+			}
+		}
+		ollamaStartMu.Unlock()
+		if status.Message == "" {
+			for attempt := 0; attempt < 8; attempt++ {
+				select {
+				case <-ctx.Done():
+					attempt = 8
+				case <-time.After(400 * time.Millisecond):
+				}
+				status.Available, status.ModelReady = probe()
+				if status.Available {
+					break
+				}
+			}
+		}
+	}
+	if status.Message == "" {
+		switch {
+		case !status.Installed:
+			status.Message = "Ollama is not installed or not on PATH."
+		case !status.Available:
+			status.Message = "Ollama is not responding at " + a.baseURL + "."
+		case !status.ModelReady:
+			status.Message = "Ollama is running, but model " + a.model + " is not installed."
+		default:
+			status.Message = "Ollama is ready with model " + a.model + "."
+		}
+	}
+	a.setStatus(status)
+	return status
+}
+
+func (a *aiAssistant) doWithRecovery(request *http.Request) (*http.Response, error) {
+	var response *http.Response
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		var current *http.Request
+		if attempt == 0 {
+			current = request
+		} else {
+			current = request.Clone(request.Context())
+			if request.GetBody != nil {
+				body, bodyErr := request.GetBody()
+				if bodyErr != nil {
+					return nil, bodyErr
+				}
+				current.Body = body
+			}
+		}
+		response, err = a.client.Do(current)
+		if err == nil {
+			return response, nil
+		}
+		var networkErr net.Error
+		if !errors.As(err, &networkErr) && !strings.Contains(strings.ToLower(err.Error()), "connection refused") && !strings.Contains(strings.ToLower(err.Error()), "actively refused") {
+			return nil, err
+		}
+		if attempt < 2 {
+			select {
+			case <-request.Context().Done():
+				return nil, request.Context().Err()
+			case <-time.After(time.Duration(attempt+1) * 180 * time.Millisecond):
+			}
+		}
+	}
+	return nil, err
+}
+
+func (a *aiAssistant) setStatus(status AIProviderStatus) {
+	a.statusMu.Lock()
+	a.status = status
+	a.statusMu.Unlock()
+}
+
+func (a *aiAssistant) ProviderStatus() AIProviderStatus {
+	a.statusMu.RLock()
+	defer a.statusMu.RUnlock()
+	return a.status
 }
 
 func (a *aiAssistant) respond(input string, execute func(string, json.RawMessage) (string, error)) (string, error) {
@@ -283,7 +495,7 @@ func (a *aiAssistant) completeStreamingWithTools(messages []chatMessage, tools [
 	if a.apiKey != "" {
 		request.Header.Set("Authorization", "Bearer "+a.apiKey)
 	}
-	response, err := a.client.Do(request)
+	response, err := a.doWithRecovery(request)
 	if err != nil {
 		return chatMessage{}, fmt.Errorf("contact AI provider: %w", err)
 	}
@@ -432,7 +644,7 @@ func (a *aiAssistant) completeWithTools(messages []chatMessage, tools []chatTool
 	if a.apiKey != "" {
 		request.Header.Set("Authorization", "Bearer "+a.apiKey)
 	}
-	response, err := a.client.Do(request)
+	response, err := a.doWithRecovery(request)
 	if err != nil {
 		return chatMessage{}, fmt.Errorf("contact AI provider: %w", err)
 	}
@@ -510,7 +722,7 @@ var aiTools = []chatTool{
 		Type: "function",
 		Function: chatToolFunction{
 			Name:        "device_control",
-			Description: "Control the user's Windows desktop and device: volume, brightness, media playback, screenshot, lock screen, sleep, battery status, opening user folders (desktop, downloads, documents, pictures, music, videos), searching Google, or searching/playing on YouTube.",
+			Description: "Control the user's Windows desktop and device: volume, brightness, media playback, screenshot, lock screen, sleep, confirmed shutdown or restart, battery status, opening user folders (desktop, downloads, documents, pictures, music, videos), searching Google, or searching/playing on YouTube.",
 			Parameters: objectSchema(map[string]any{
 				"action": map[string]any{
 					"type": "string",
@@ -518,7 +730,7 @@ var aiTools = []chatTool{
 						"volume_up", "volume_down", "volume_mute", "volume_unmute", "set_volume",
 						"media_play_pause", "media_next", "media_prev",
 						"brightness_up", "brightness_down", "set_brightness",
-						"battery_status", "screenshot", "lock_screen", "sleep_pc",
+						"battery_status", "screenshot", "lock_screen", "sleep_pc", "shutdown_pc", "restart_pc",
 						"open_folder", "search_google", "play_youtube",
 					},
 				},

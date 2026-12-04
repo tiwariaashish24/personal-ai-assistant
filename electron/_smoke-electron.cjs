@@ -18,14 +18,14 @@ app.whenReady().then(() => {
   win.loadFile(require("path").join(__dirname, "index.html"));
   setTimeout(() => {
     win.webContents.executeJavaScript(`({
-      fxNebula: document.body.classList.contains("fx-nebula"),
+      fxOrb: !!document.querySelector("#fx-orb canvas"),
       fxUnavailable: document.body.classList.contains("fx-unavailable"),
-      canvas: !!document.getElementById("fx-nebula"),
+      canvas: !!document.querySelector("#fx-orb canvas"),
     })`).then((info) => {
       console.log("STATE:", JSON.stringify(info));
       console.log("ERRORS:", messages.length ? messages.slice(0, 25).join("\n") : "none");
       win.capturePage().then((img) => {
-        const file = require("path").join(__dirname, "smoke-nebula.png");
+        const file = require("path").join(__dirname, "smoke-orb.png");
         fs.writeFileSync(file, img.toPNG());
         const bmp = nativeImage.createFromPath(file).getBitmap();
         const { width, height } = nativeImage.createFromPath(file).getSize();

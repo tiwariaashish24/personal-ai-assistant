@@ -97,23 +97,17 @@ public static class JarvisCoreAudio {
 }
 "@
 
-$audioCacheDir = Join-Path $env:TEMP 'jarvis-desktop'
-if (-not (Test-Path $audioCacheDir)) { New-Item -ItemType Directory -Path $audioCacheDir -Force | Out-Null }
-$audioDll = Join-Path $audioCacheDir 'JarvisCoreAudio_v1.dll'
-if (Test-Path $audioDll) {
+function Initialize-CoreAudio {
+  if ($script:CoreAudioAvailable) { return }
   try {
-    Add-Type -Path $audioDll
+    Add-Type -TypeDefinition $coreAudioCode -ErrorAction Stop
+    $script:CoreAudioAvailable = $true
   } catch {
-    Add-Type -TypeDefinition $coreAudioCode
-  }
-} else {
-  try {
-    Add-Type -TypeDefinition $coreAudioCode -OutputAssembly $audioDll
-    Add-Type -Path $audioDll
-  } catch {
-    Add-Type -TypeDefinition $coreAudioCode
+    $script:CoreAudioError = $_.Exception.Message
   }
 }
+$script:CoreAudioAvailable = $false
+$script:CoreAudioError = ''
 
 function Get-GSMTCManager {
   Add-Type -AssemblyName System.Runtime.WindowsRuntime -ErrorAction Stop
@@ -222,10 +216,14 @@ function Pause-AllPlayingGSMTC($exceptFilter) {
 try {
   switch ($Action.ToLowerInvariant()) {
     'volume_get' {
+      Initialize-CoreAudio
+      if (-not $script:CoreAudioAvailable) { throw "CoreAudio unavailable: $script:CoreAudioError" }
       $script:Response.volume = [JarvisCoreAudio]::GetVolume()
       $script:Response.muted = [JarvisCoreAudio]::GetMute()
     }
     'volume_set' {
+      Initialize-CoreAudio
+      if (-not $script:CoreAudioAvailable) { throw "CoreAudio unavailable: $script:CoreAudioError" }
       $lvl = [int](Get-Param 'level' 50)
       [JarvisCoreAudio]::SetVolume($lvl)
       if ($lvl -gt 0) { [JarvisCoreAudio]::SetMute($false) }
@@ -233,6 +231,8 @@ try {
       $script:Response.muted = [JarvisCoreAudio]::GetMute()
     }
     'volume_step' {
+      Initialize-CoreAudio
+      if (-not $script:CoreAudioAvailable) { throw "CoreAudio unavailable: $script:CoreAudioError" }
       $delta = [int](Get-Param 'delta' 10)
       $cur = [JarvisCoreAudio]::GetVolume()
       $next = [Math]::Max(0, [Math]::Min(100, $cur + $delta))
@@ -242,15 +242,28 @@ try {
       $script:Response.muted = [JarvisCoreAudio]::GetMute()
     }
     'volume_mute' {
+      Initialize-CoreAudio
+      if (-not $script:CoreAudioAvailable) { throw "CoreAudio unavailable: $script:CoreAudioError" }
       $m = [bool](Get-Param 'muted' $true)
       [JarvisCoreAudio]::SetMute($m)
       $script:Response.volume = [JarvisCoreAudio]::GetVolume()
       $script:Response.muted = [JarvisCoreAudio]::GetMute()
     }
     'sessions' {
-      $script:Response.sessions = @(Get-AllMediaSessions)
-      $script:Response.volume = [JarvisCoreAudio]::GetVolume()
-      $script:Response.muted = [JarvisCoreAudio]::GetMute()
+      try {
+        $script:Response.sessions = @(Get-AllMediaSessions)
+        $script:Response.sessionsKnown = $true
+      } catch {
+        $script:Response.sessions = @()
+        $script:Response.sessionsKnown = $false
+        $script:Response.mediaError = $_.Exception.Message
+      }
+      if ($script:CoreAudioAvailable) {
+        try {
+          $script:Response.volume = [JarvisCoreAudio]::GetVolume()
+          $script:Response.muted = [JarvisCoreAudio]::GetMute()
+        }
+      }
     }
     'gsmtc_control' {
       $op = [string](Get-Param 'op' 'toggle')

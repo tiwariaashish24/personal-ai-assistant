@@ -11,8 +11,10 @@
     startAtLogin: true,
     listeningEnabled: true,
     muted: false,
-    requireClapWake: true,
+    // Keep command recognition active by default; clap-gated standby is opt-in.
+    requireClapWake: false,
     communicationMode: "one-way",
+    voiceEngine: "auto",
     duckAudioOnVoice: true,
     whisperModel: "base",
     microphoneDeviceId: "",
@@ -154,6 +156,9 @@
     }
     if (saved.communicationMode === "one-way" || saved.communicationMode === "two-way") {
       preferences.communicationMode = saved.communicationMode;
+    }
+    if (saved.voiceEngine === "auto" || saved.voiceEngine === "offline" || saved.voiceEngine === "gemini") {
+      preferences.voiceEngine = saved.voiceEngine;
     }
     if (saved.whisperModel === "base" || saved.whisperModel === "small") {
       preferences.whisperModel = saved.whisperModel;
@@ -421,6 +426,22 @@
 
   function shouldRestoreListeningStatus({ listening, voiceState, processing, failed }) {
     return listening && voiceState !== "Speaking" && !processing && !failed;
+  }
+
+  function enqueueRecoverableTask(queue, task, onError = () => {}) {
+    if (typeof task !== "function" || typeof onError !== "function") {
+      throw new TypeError("queue task and error handler must be functions");
+    }
+    return Promise.resolve(queue)
+      .catch(() => undefined)
+      .then(task)
+      .catch((error) => {
+        try {
+          onError(error);
+        } catch {
+          // An observer failure must not poison subsequent queued work.
+        }
+      });
   }
 
   function getCaptureRecoveryPlan({ trackEnded = false, workletTimeout = false, deviceUnavailable = false } = {}) {
@@ -694,7 +715,7 @@
     return output;
   }
 
-  function prepareSpeechAudioForWhisper(samples, sampleRate = TARGET_SAMPLE_RATE) {
+  function prepareSpeechAudioForWhisper(samples, sampleRate = TARGET_SAMPLE_RATE, options = {}) {
     if (!(samples instanceof Float32Array) || samples.length === 0) {
       return samples;
     }
@@ -706,8 +727,10 @@
       }
     }
     let gain = 1;
-    // Never amplify quiet background noise (< 0.04 peak); gently boost normal voice when soft
-    if (peak >= 0.02 && peak < 0.45) {
+    if (options.amplifyQuiet && peak >= 0.003 && peak < 0.45) {
+      // VAD has isolated this utterance; rescue quiet speech for Whisper.
+      gain = Math.min(6, 0.55 / peak);
+    } else if (peak >= 0.02 && peak < 0.45) {
       gain = Math.min(2.2, 0.55 / peak);
     }
     const padSamples = Math.floor(sampleRate * 0.15);
@@ -814,6 +837,34 @@
     return buffer;
   }
 
+  function encodePcm16(samples) {
+    if (!(samples instanceof Float32Array)) {
+      throw new TypeError("PCM encoding requires Float32Array samples");
+    }
+    const buffer = new ArrayBuffer(samples.length * 2);
+    const view = new DataView(buffer);
+    for (let index = 0; index < samples.length; index += 1) {
+      const sample = Math.max(-1, Math.min(1, samples[index]));
+      view.setInt16(index * 2, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+    }
+    return buffer;
+  }
+
+  function decodePcm16(buffer) {
+    if (!(buffer instanceof ArrayBuffer)) {
+      throw new TypeError("PCM decoding requires an ArrayBuffer");
+    }
+    if (buffer.byteLength % 2 !== 0) {
+      throw new TypeError("PCM16 audio must contain an even number of bytes.");
+    }
+    const view = new DataView(buffer);
+    const samples = new Float32Array(buffer.byteLength / 2);
+    for (let index = 0; index < samples.length; index += 1) {
+      samples[index] = view.getInt16(index * 2, true) / 0x8000;
+    }
+    return samples;
+  }
+
   class VoiceActivitySegmenter {
     constructor(options = {}) {
       this.sampleRate = options.sampleRate || TARGET_SAMPLE_RATE;
@@ -877,8 +928,15 @@
         sum += sample * sample;
       }
       const rms = Math.sqrt(sum / samples.length);
-      if (this.adaptive && !this.active && rms < this.baseThreshold * 1.35) {
-        this.noiseFloor = this.noiseFloor === 0 ? rms : (this.noiseFloor * 0.92 + rms * 0.08);
+      if (this.adaptive && !this.active) {
+        if (this.noiseFloor === 0) {
+          this.noiseFloor = Math.min(rms, this.baseThreshold * 0.5);
+        } else {
+          // Track changing room noise while adapting much more slowly upward,
+          // so a voice onset is not immediately learned as background noise.
+          const rate = rms < this.noiseFloor ? 0.12 : 0.05;
+          this.noiseFloor = this.noiseFloor * (1 - rate) + rms * rate;
+        }
         this.threshold = Math.max(this.baseThreshold, Math.min(0.055, this.noiseFloor * 2.4));
       }
       if (this.mediaPlaying) {
@@ -1081,6 +1139,8 @@
     VoiceActivitySegmenter,
     analyzeAudio,
     completionSuggestion,
+    decodePcm16,
+    encodePcm16,
     encodeWav,
     extractWakeCommand,
     isActionableCommand,
@@ -1104,6 +1164,7 @@
     resumeAudioContext,
     shouldAcceptHandsFreeCommand,
     shouldRestoreListeningStatus,
+    enqueueRecoverableTask,
     getCaptureRecoveryPlan,
     shouldSpeakProactive,
     updateVoicePreference,

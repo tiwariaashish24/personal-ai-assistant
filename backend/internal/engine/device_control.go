@@ -151,6 +151,22 @@ func runDeviceControl(action, value string) (string, error) {
 			return "", err
 		}
 		return "Putting the PC to sleep.", nil
+	case "shutdown_pc":
+		if runtime.GOOS != "windows" {
+			return "", errors.New("shutdown is only available on Windows")
+		}
+		if err := exec.Command("shutdown.exe", "/s", "/t", "0").Start(); err != nil {
+			return "", err
+		}
+		return "Shutting down the PC.", nil
+	case "restart_pc":
+		if runtime.GOOS != "windows" {
+			return "", errors.New("restart is only available on Windows")
+		}
+		if err := exec.Command("shutdown.exe", "/r", "/t", "0").Start(); err != nil {
+			return "", err
+		}
+		return "Restarting the PC.", nil
 	case "screenshot":
 		home, err := os.UserHomeDir()
 		if err != nil {

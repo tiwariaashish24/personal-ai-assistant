@@ -5,6 +5,7 @@ const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const { VoiceRuntime } = require("./voice-runtime.cjs");
+const { GeminiLiveBridge } = require("./gemini-live.cjs");
 const voiceCore = require("./voice-core.js");
 const { appendVoiceDiagnostic } = require("./voice-diagnostics.cjs");
 const fsSync = require("node:fs");
@@ -17,6 +18,8 @@ let pendingRequests = new Map();
 let requestSeq = 0;
 let tray;
 let voiceRuntime;
+let geminiBridge;
+let geminiConnectPromise;
 let voiceAvailability = { available: false, message: "Voice runtime is not initialized." };
 let voicePreferences = { ...voiceCore.VOICE_PREFERENCE_DEFAULTS };
 let savedWhisperModel = false;
@@ -128,6 +131,79 @@ function sendVoiceAction(action) {
   }
 }
 
+function audioBufferFromVoiceIPC(audio) {
+  if (Buffer.isBuffer(audio)) {
+    return audio;
+  }
+  if (audio instanceof ArrayBuffer) {
+    return Buffer.from(audio);
+  }
+  if (ArrayBuffer.isView(audio)) {
+    return Buffer.from(audio.buffer, audio.byteOffset, audio.byteLength);
+  }
+  return null;
+}
+
+function sendGeminiEvent(event) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("jarvis:gemini-event", event);
+  }
+}
+
+function geminiConfiguration() {
+  const environment = voiceRuntime?.environment || process.env;
+  const apiKey = String(environment.GEMINI_API_KEY || "").trim();
+  const model = String(environment.GEMINI_LIVE_MODEL || "").trim();
+  return { apiKey, model };
+}
+
+function geminiStatus() {
+  const { apiKey, model } = geminiConfiguration();
+  return {
+    configured: Boolean(apiKey),
+    model: model || "gemini-3.8-live",
+    engine: voicePreferences.voiceEngine || "auto",
+    state: geminiBridge?.status.state || "idle",
+  };
+}
+
+function ensureGeminiBridge() {
+  const { apiKey, model } = geminiConfiguration();
+  if (!apiKey) {
+    throw new Error("GEMINI_API_KEY is not configured in .env.");
+  }
+  if (!geminiBridge) {
+    geminiBridge = new GeminiLiveBridge({
+      apiKey,
+      model: model || undefined,
+      onEvent: (event) => sendGeminiEvent(event),
+    });
+  }
+  return geminiBridge;
+}
+
+async function startGeminiSession() {
+  if (voicePreferences.voiceEngine === "offline") {
+    return { ok: false, reason: "offline", message: "Gemini Live is disabled by the voice engine setting." };
+  }
+  if (geminiConnectPromise) {
+    return geminiConnectPromise;
+  }
+  geminiConnectPromise = (async () => {
+    const bridge = ensureGeminiBridge();
+    const status = await bridge.connect();
+    return { ok: true, ...status };
+  })().finally(() => {
+    geminiConnectPromise = null;
+  });
+  return geminiConnectPromise;
+}
+
+function stopGeminiSession() {
+  geminiBridge?.close();
+  geminiBridge = null;
+}
+
 async function toggleVoicePreference(action) {
   try {
     await setVoicePreference(action);
@@ -234,7 +310,12 @@ async function transcribeAudio(event, audio, language) {
       voicePreferences.transcriptionVocabulary,
     );
     const terminalTranscript = voiceCore.sanitizeTranscript(transcript);
-    console.info(`[JARVIS transcript] ${terminalTranscript || "(no speech detected)"}`);
+    if (process.env.JARVIS_VOICE_DEBUG === "true") {
+      console.info(`[JARVIS raw transcript] ${terminalTranscript || "(empty)"}`);
+    }
+    if (terminalTranscript) {
+      console.info(`[JARVIS transcript] ${terminalTranscript}`);
+    }
     const last = voiceRuntime.whisperLast || {};
     return {
       text: transcript || "",
@@ -470,17 +551,27 @@ async function executeCommand(command, stream = false, options = {}) {
     throw new Error("The streaming option must be a boolean.");
   }
   if (options?.spoken === true) {
-    console.info(`[JARVIS command] ${voiceCore.sanitizeTranscript(command)}`);
+    console.info(`[JARVIS accepted command] ${voiceCore.sanitizeTranscript(command)}`);
   }
   let result;
-  result = await sendAssistantRequest(
-    { command, stream, skipDedup: Boolean(options?.skipDedup) },
-    stream ? (delta) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send("jarvis:assistant-delta", { delta });
-      }
-    } : undefined,
-  );
+  try {
+    result = await sendAssistantRequest(
+      { command, stream, skipDedup: Boolean(options?.skipDedup) },
+      stream ? (delta) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send("jarvis:assistant-delta", { delta });
+        }
+      } : undefined,
+    );
+  } catch (error) {
+    if (options?.spoken === true) {
+      console.error(`[JARVIS execution result] failed: ${voiceCore.sanitizeTranscript(error.message)}`);
+    }
+    throw error;
+  }
+  if (options?.spoken === true) {
+    console.info(`[JARVIS execution result] ${voiceCore.sanitizeTranscript(result.output || result.error || "completed")}`);
+  }
   if (!result.confirmation) {
     return result;
   }
@@ -698,16 +789,21 @@ function registerIPC() {
       diagnosticLogPath: voiceDiagnosticsPath(),
       whisperModels: await voiceRuntime.modelAvailability(),
       hinglishLanguage: voiceRuntime.hinglishLanguage,
+      gemini: geminiStatus(),
     };
   });
   ipcMain.handle("jarvis:voice-setting", async (event, key, value) => {
     checkTrustedWindow(event);
     const updated = await updateVoiceSetting(key, value);
+    if (key === "voiceEngine" && value === "offline") {
+      stopGeminiSession();
+    }
     return {
       ...updated,
       runtime: await voiceRuntime.diagnostics(),
       whisperModels: await voiceRuntime.modelAvailability(),
       hinglishLanguage: voiceRuntime.hinglishLanguage,
+      gemini: geminiStatus(),
     };
   });
   ipcMain.handle("jarvis:voice-control", async (event, action) => {
@@ -718,6 +814,24 @@ function registerIPC() {
   });
   ipcMain.handle("jarvis:voice-transcribe", transcribeAudio);
   ipcMain.handle("jarvis:voice-speak", speakText);
+  ipcMain.handle("jarvis:gemini-start", async (event) => {
+    checkTrustedWindow(event);
+    return startGeminiSession();
+  });
+  ipcMain.handle("jarvis:gemini-stop", (event) => {
+    checkTrustedWindow(event);
+    stopGeminiSession();
+    return { ok: true };
+  });
+  ipcMain.on("jarvis:gemini-audio", (event, audio) => {
+    if (!isTrustedWindow(event) || !geminiBridge) {
+      return;
+    }
+    const buffer = audioBufferFromVoiceIPC(audio);
+    if (buffer && buffer.byteLength <= 512 * 1024) {
+      geminiBridge.sendAudio(buffer);
+    }
+  });
   ipcMain.handle("jarvis:voice-diagnostic-log", writeVoiceDiagnostic);
   ipcMain.handle("jarvis:voice-interrupt", (event) => {
     checkTrustedWindow(event);
@@ -734,6 +848,11 @@ function registerIPC() {
   ipcMain.handle("jarvis:media-state", (event) => {
     checkTrustedWindow(event);
     return sendAssistantRequest({ command: "media status", skipDedup: true });
+  });
+  ipcMain.handle("jarvis:ai-status", async (event) => {
+    checkTrustedWindow(event);
+    const result = await sendAssistantRequest({ command: "ai status", skipDedup: true });
+    return result?.data?.ai || { available: false, message: result?.output || "AI status unavailable." };
   });
   ipcMain.handle("jarvis:tasks", async (event) => {
     checkTrustedWindow(event);
@@ -910,6 +1029,9 @@ if (singleInstanceLock) {
       restartTimer = undefined;
     }
     rejectPendingRequests("JARVIS is exiting.");
+    if (geminiBridge) {
+      stopGeminiSession();
+    }
     if (voiceRuntime) {
       voiceRuntime.close();
     }
