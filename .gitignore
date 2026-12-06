@@ -6,3 +6,16 @@ node_modules/
 /whisper/
 
 *.log
+
+
+# Runtime logs
+*.log
+
+# Playwright MCP generated artifacts
+.playwright-mcp/
+
+# Temporary Electron scripts
+electron/_smoke-electron.cjs
+
+# Dependencies
+node_modules/
