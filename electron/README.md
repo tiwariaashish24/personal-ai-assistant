@@ -2,13 +2,20 @@
 
 ## Run
 
-Install Go and Node.js, then start the Electron app:
+Install Go and Node.js 22.12 or newer, then install the Electron and Next.js
+dependencies and start the desktop app:
 
 ```powershell
 cd electron
 npm install
 npm start
 ```
+
+`npm start` builds the statically exported Next.js/TypeScript frontend and opens
+it in Electron. For frontend development with hot reload, use `npm run dev`;
+that starts the Next.js development server and launches the Electron window when
+the UI is ready. The production desktop window loads the local `out` export, so
+no web server is required after the build.
 
 Electron's Chromium session data, including its disk cache, is stored in
 `%LOCALAPPDATA%\JARVIS\SessionData` on Windows to keep it separate from the

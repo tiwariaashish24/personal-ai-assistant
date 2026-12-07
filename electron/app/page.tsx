@@ -1,0 +1,46 @@
+"use client";
+
+import { useEffect } from "react";
+import { legacyMarkup } from "./legacy-markup";
+
+const rendererScripts = [
+  "./voice-core.js",
+  "./renderer.js",
+  "./vendor/glowdots/index.global.js",
+  "./vendor/glowdots/shapes.global.js",
+  "./fx.js",
+];
+
+let rendererLoadPromise: Promise<void> | undefined;
+
+function loadLegacyScripts() {
+  if (!rendererLoadPromise) {
+    rendererLoadPromise = (async () => {
+      for (const src of rendererScripts) {
+        await new Promise<void>((resolve, reject) => {
+          const script = document.createElement("script");
+          script.src = src;
+          script.async = false;
+          script.onload = () => resolve();
+          script.onerror = () => reject(new Error(`Could not load ${src}`));
+          document.body.append(script);
+        });
+      }
+    })().catch((error: unknown) => {
+      rendererLoadPromise = undefined;
+      throw error;
+    });
+  }
+  return rendererLoadPromise;
+}
+
+export default function Home() {
+  useEffect(() => {
+    void loadLegacyScripts().catch((error: unknown) => {
+      console.error("JARVIS UI initialization failed:", error);
+      document.body.dataset.voiceState = "Error";
+    });
+  }, []);
+
+  return <div dangerouslySetInnerHTML={{ __html: legacyMarkup }} />;
+}
