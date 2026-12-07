@@ -5,13 +5,24 @@
   "description": "JARVIS desktop voice assistant",
   "main": "main.cjs",
   "scripts": {
-    "start": "electron .",
+    "dev": "node dev-desktop.cjs",
+    "dev:web": "next dev --hostname 127.0.0.1 --port 3000",
+    "build": "node prepare-frontend.cjs && next build",
+    "start": "npm run build && electron .",
+    "start:electron": "electron .",
     "install:whisper": "powershell -NoProfile -ExecutionPolicy Bypass -File .\\install-whisper.ps1",
     "test": "node --test voice-core.test.cjs voice-runtime.test.cjs voice-diagnostics.test.cjs voice-capture-worklet.test.cjs voice-benchmark.test.cjs",
     "benchmark:voice": "node voice-benchmark.cjs"
   },
   "devDependencies": {
-    "electron": "^45.4.1"
+    "@types/node": "^22.15.30",
+    "@types/react": "^19.1.8",
+    "@types/react-dom": "^19.1.7",
+    "electron": "^45.4.1",
+    "next": "^16.5.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "typescript": "^5.9.3"
   },
   "dependencies": {
     "@google/genai": "^3.7.0",

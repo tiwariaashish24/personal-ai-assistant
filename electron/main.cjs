@@ -914,7 +914,11 @@ function createWindow() {
   });
 
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  mainWindow.loadFile(path.join(__dirname, "index.html"));
+  if (process.env.JARVIS_RENDERER_URL) {
+    mainWindow.loadURL(process.env.JARVIS_RENDERER_URL);
+  } else {
+    mainWindow.loadFile(path.join(__dirname, "out", "index.html"));
+  }
   mainWindow.once("ready-to-show", () => {
     if (!startHidden) {
       mainWindow.show();
