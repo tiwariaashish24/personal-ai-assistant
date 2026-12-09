@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
+  BoundedAudioFrameBuffer,
   VoiceActivitySegmenter,
   VoiceOnsetDetector,
   StreamingSpeechQueue,
@@ -20,6 +21,7 @@ const {
   normalizeCommand,
   normalizeVoicePreferences,
   resumeAudioContext,
+  shouldUseGemini,
   resolveConversationCommand,
   resemblesEcho,
   resampleTo16k,
@@ -28,6 +30,17 @@ const {
   updateVoicePreference,
   enqueueRecoverableTask,
 } = require("./voice-core.js");
+
+test("bounded audio frame buffer preserves newest samples and reports dropped audio", () => {
+  const buffer = new BoundedAudioFrameBuffer(5);
+  assert.deepEqual(buffer.push(new Float32Array([1, 2, 3])), { droppedSamples: 0, sampleCount: 3 });
+  assert.deepEqual(buffer.push(new Float32Array([4, 5, 6])), { droppedSamples: 1, sampleCount: 5 });
+  const drained = buffer.drain();
+  assert.equal(drained.sampleCount, 5);
+  assert.deepEqual(Array.from(drained.frames.flatMap((frame) => Array.from(frame))), [2, 3, 4, 5, 6]);
+  assert.equal(buffer.sampleCount, 0);
+  assert.deepEqual(buffer.drain(), { frames: [], sampleCount: 0 });
+});
 
 test("transcription queue continues after a failed utterance and observer", async () => {
   const seen = [];
@@ -138,6 +151,26 @@ test("voice activity segmenter keeps pre-roll and ends after silence", () => {
   assert.equal(utterance.length, 400);
   assert.equal(utterance[0], 0);
   assert.ok(Math.abs(utterance[100] - 0.1) < 1e-6);
+});
+
+test("VAD exposes a reason when a short utterance is rejected", () => {
+  const segmenter = new VoiceActivitySegmenter({
+    sampleRate: 1000,
+    threshold: 0.02,
+    onsetMs: 0,
+    silenceMs: 40,
+    minimumMs: 80,
+    adaptive: false,
+  });
+  assert.equal(segmenter.push(new Float32Array(20).fill(0.1)), null);
+  assert.equal(segmenter.active, true);
+  assert.equal(segmenter.push(new Float32Array(40)), null);
+  assert.deepEqual(segmenter.lastFinish, {
+    accepted: false,
+    reason: "voiced duration below minimum",
+    durationSamples: 60,
+    voicedSamples: 20,
+  });
 });
 
 test("overlapping dictation chunks merge without repeating boundary words", () => {
@@ -270,6 +303,13 @@ test("microphone recovery backs off exponentially and caps its delay", () => {
   assert.deepEqual([1, 2, 3, 4, 5, 8].map((attempt) => getCaptureRecoveryDelay(attempt)), [500, 1000, 2000, 4000, 8000, 15000]);
 });
 
+test("microphone permission and device failures show actionable guidance", () => {
+  const { microphoneErrorHint } = require("./voice-core.js");
+  assert.match(microphoneErrorHint({ name: "NotAllowedError" }), /Windows Privacy settings/u);
+  assert.match(microphoneErrorHint({ name: "NotFoundError" }), /No microphone was found/u);
+  assert.match(microphoneErrorHint({ name: "NotReadableError" }), /Close other apps/u);
+});
+
 test("voice onset detector requires sustained speech and resets on silence", () => {
   const detector = new VoiceOnsetDetector({
     sampleRate: 1000,
@@ -314,6 +354,14 @@ test("voice engine preference accepts auto, offline, and online", () => {
   assert.equal(normalizeVoicePreferences({ voiceEngine: "bogus" }).voiceEngine, "auto");
   assert.equal(updateVoicePreference({ voiceEngine: "auto" }, "voiceEngine", "online").voiceEngine, "online");
   assert.throws(() => updateVoicePreference({ voiceEngine: "auto" }, "voiceEngine", "bogus"));
+});
+
+test("Auto mode falls back to Shruti after Gemini failure without changing explicit modes", () => {
+  assert.equal(shouldUseGemini("auto", true, false), true);
+  assert.equal(shouldUseGemini("auto", true, true), false);
+  assert.equal(shouldUseGemini("auto", false, false), false);
+  assert.equal(shouldUseGemini("online", false, true), true, "Online reports Gemini failure instead of using Shruti");
+  assert.equal(shouldUseGemini("offline", true, false), false);
 });
 
 test("audio resampling and echo detection handle supported speech input", () => {
@@ -522,10 +570,13 @@ test("dual communication mode, audio ducking preference, conversational detectio
 
   const defaults = normalizeVoicePreferences({});
   assert.equal(defaults.communicationMode, "two-way");
+  assert.equal(normalizeVoicePreferences({ communicationMode: "one-way" }).communicationMode, "two-way");
+  assert.equal(normalizeVoicePreferences({ communicationMode: "one-way", communicationModeExplicit: true }).communicationMode, "one-way");
   assert.equal(defaults.duckAudioOnVoice, true);
 
   const twoWay = updateVoicePreference(defaults, "communicationMode", "two-way");
   assert.equal(twoWay.communicationMode, "two-way");
+  assert.equal(twoWay.communicationModeExplicit, true);
   assert.throws(() => updateVoicePreference(defaults, "communicationMode", "invalid"), /Invalid value/);
 
   assert.equal(isConversationalPrompt("who is Albert Einstein"), true);
@@ -611,6 +662,26 @@ test("prepareSpeechAudio pads margins without amplifying background noise", () =
     false,
   );
   assert.equal(shouldAcceptHandsFreeCommand("open notepad", false, { requireWakeTrigger: true }), false);
+});
+
+test("bandlimited 48 kHz to 16 kHz resampling rejects frequencies above the target Nyquist rate", () => {
+  const input = Float32Array.from({ length: 48000 }, (_, index) => Math.sin(2 * Math.PI * 10000 * index / 48000));
+  const output = resampleTo16k(input, 48000);
+  const rms = Math.sqrt(output.slice(200, -200).reduce((sum, sample) => sum + sample * sample, 0) / (output.length - 400));
+  assert.ok(rms < 0.02, `10 kHz alias RMS was ${rms}`);
+});
+
+test("streaming bandlimited resampler preserves a continuous 16 kHz stream", () => {
+  const { StreamingResampler } = require("./voice-core.js");
+  const source = Float32Array.from({ length: 4800 }, (_, index) => Math.sin(2 * Math.PI * 1000 * index / 48000));
+  const resampler = new StreamingResampler(48000, 16000);
+  const chunks = [];
+  for (let offset = 0; offset < source.length; offset += 480) chunks.push(resampler.push(source.subarray(offset, offset + 480)));
+  chunks.push(resampler.flush());
+  const result = Float32Array.from(chunks.flatMap((chunk) => Array.from(chunk)));
+  assert.ok(Math.abs(result.length - 1600) <= 1);
+  const rms = Math.sqrt(result.slice(100, -100).reduce((sum, sample) => sum + sample * sample, 0) / (result.length - 200));
+  assert.ok(rms > 0.65 && rms < 0.75);
 });
 
 test("adaptive VAD detects speech around the reported -53 dBFS microphone level", () => {
