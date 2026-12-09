@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"jarvis/internal/desktop"
+	"lisa/internal/desktop"
 )
 
 func startApplication(name string, args ...string) error {
@@ -196,7 +196,7 @@ func isSupportedApp(name string) bool {
 	}
 }
 
-// webAppURL maps common web-service names to their canonical URL so JARVIS can
+// webAppURL maps common web-service names to their canonical URL so LISA can
 // open them in the browser when the user asks to "open youtube", etc.
 func webAppURL(name string) (string, bool) {
 	urls := map[string]string{
@@ -311,7 +311,7 @@ func (e *Engine) launchWithDiscovery(ctx context.Context, rawName string, args .
 	if e.discovery != nil && e.desktop != nil && e.desktop.Available() {
 		var entry desktop.AppEntry
 		var ok bool
-		if os.Getenv("JARVIS_DISABLE_DESKTOP_WATCHER") != "" {
+		if os.Getenv("LISA_DISABLE_DESKTOP_WATCHER") != "" {
 			entry, ok = e.discovery.FindCachedApp(rawName)
 		} else {
 			entry, ok = e.discovery.FindApp(ctx, rawName)

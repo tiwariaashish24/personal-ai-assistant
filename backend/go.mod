@@ -1,4 +1,4 @@
-module jarvis
+module lisa
 
 go 1.25.0
 

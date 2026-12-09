@@ -33,7 +33,7 @@ test("AudioWorklet batches ordered samples, flushes its tail, and keeps output s
   const input = Float32Array.from({ length: 53 }, (_, index) => index / 100);
   const output = [[new Float32Array(input.length).fill(1)]];
   assert.equal(processor.process([[input]], output), true);
-  assert.equal(processorName, "jarvis-capture");
+  assert.equal(processorName, "lisa-capture");
   assert.equal(messages.length, 2);
   assert.deepEqual(Array.from(messages[0].data.samples), Array.from(input.slice(0, 20)));
   assert.deepEqual(Array.from(messages[1].data.samples), Array.from(input.slice(20, 40)));

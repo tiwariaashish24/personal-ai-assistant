@@ -13,12 +13,12 @@ import (
 	"sync"
 	"time"
 
-	"jarvis/internal/config"
-	"jarvis/internal/desktop"
-	"jarvis/internal/integrations"
-	"jarvis/internal/mcpbridge"
-	"jarvis/internal/permissions"
-	"jarvis/internal/reminders"
+	"lisa/internal/config"
+	"lisa/internal/desktop"
+	"lisa/internal/integrations"
+	"lisa/internal/mcpbridge"
+	"lisa/internal/permissions"
+	"lisa/internal/reminders"
 )
 
 const helpText = `Commands:
@@ -210,7 +210,7 @@ func New(workspace string) (*Engine, error) {
 		assistant.ai.discoverTools = assistant.discoverMCPTools
 	}
 	assistant.restoreReminders()
-	if os.Getenv("JARVIS_DISABLE_DESKTOP_WATCHER") == "" {
+	if os.Getenv("LISA_DISABLE_DESKTOP_WATCHER") == "" {
 		assistant.startDesktopWatcher(assistant.desktopDone)
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -433,7 +433,7 @@ func (e *Engine) executeWithStreamContext(ctx context.Context, input string, con
 						setTaskRoute("discovery")
 						return Result{Output: out}, nil
 					}
-				} else if os.Getenv("JARVIS_DISABLE_DESKTOP_WATCHER") == "" {
+				} else if os.Getenv("LISA_DISABLE_DESKTOP_WATCHER") == "" {
 					if out, lErr := e.launchWithDiscovery(ctx, fields[1]); lErr == nil {
 						setTaskRoute("discovery")
 						return Result{Output: out}, nil
@@ -739,34 +739,34 @@ func (e *Engine) configureIntegration(provider string) (Result, error) {
 			"WhatsApp Cloud API setup:",
 			"1. Create a Meta app with the WhatsApp product and configure a WhatsApp Business phone number.",
 			"2. Create an access token with the required WhatsApp messaging permissions and copy the Phone Number ID.",
-			"3. Set JARVIS_WHATSAPP_ACCESS_TOKEN, JARVIS_WHATSAPP_PHONE_NUMBER_ID, and JARVIS_WHATSAPP_API_VERSION in the root .env file.",
-			"4. Restart JARVIS and run test whatsapp.",
+			"3. Set LISA_WHATSAPP_ACCESS_TOKEN, LISA_WHATSAPP_PHONE_NUMBER_ID, and LISA_WHATSAPP_API_VERSION in the root .env file.",
+			"4. Restart LISA and run test whatsapp.",
 			"Messages can be sent only to recipients who have opted in, and Meta's messaging-window/template rules still apply.",
-			"JARVIS asks for confirmation before every send.",
+			"LISA asks for confirmation before every send.",
 		}, "\n")}, nil
 	case integrations.TwilioSMS:
 		return Result{Output: strings.Join([]string{
 			"Twilio SMS setup:",
 			"1. Create a Twilio account and obtain an Account SID, Auth Token, and SMS-capable sender number.",
-			"2. Set JARVIS_TWILIO_ACCOUNT_SID, JARVIS_TWILIO_AUTH_TOKEN, and JARVIS_TWILIO_FROM_NUMBER in the root .env file.",
-			"3. Restart JARVIS and run test sms.",
+			"2. Set LISA_TWILIO_ACCOUNT_SID, LISA_TWILIO_AUTH_TOKEN, and LISA_TWILIO_FROM_NUMBER in the root .env file.",
+			"3. Restart LISA and run test sms.",
 			"Use only recipients who have consented to receive messages; carrier and regional rules apply.",
-			"JARVIS asks for confirmation before every send.",
+			"LISA asks for confirmation before every send.",
 		}, "\n")}, nil
 	case integrations.WhatsAppDesktop:
 		return Result{Output: strings.Join([]string{
 			"WhatsApp Desktop automation (no Meta API needed):",
 			"1. Install WhatsApp from the Microsoft Store and link your personal account by scanning the QR code.",
 			"2. Open WhatsApp and confirm you can read and send messages manually.",
-			"3. Restart JARVIS. Commands: whatsapp open|status|search <contact>|read|send <contact> <message>|reply <message>|sendfile <contact> <path>|call [contact] [video]|notifications.",
-			"JARVIS controls the app window through Windows UI Automation and asks for confirmation before sending, replying, sending files, or starting calls.",
+			"3. Restart LISA. Commands: whatsapp open|status|search <contact>|read|send <contact> <message>|reply <message>|sendfile <contact> <path>|call [contact] [video]|notifications.",
+			"LISA controls the app window through Windows UI Automation and asks for confirmation before sending, replying, sending files, or starting calls.",
 		}, "\n")}, nil
 	case integrations.Outlook:
 		return Result{Output: strings.Join([]string{
 			"Outlook Desktop automation:",
 			"1. Install Microsoft Outlook desktop (classic or new Outlook) and sign in.",
-			"2. Restart JARVIS. Commands: outlook open|status|unread|read|search <query>|compose <to> <subject> <body>|reply <body>|notifications.",
-			"JARVIS controls the app window through Windows UI Automation and asks for confirmation before sending or replying.",
+			"2. Restart LISA. Commands: outlook open|status|unread|read|search <query>|compose <to> <subject> <body>|reply <body>|notifications.",
+			"LISA controls the app window through Windows UI Automation and asks for confirmation before sending or replying.",
 		}, "\n")}, nil
 	case integrations.Google:
 	default:
@@ -777,8 +777,8 @@ func (e *Engine) configureIntegration(provider string) (Result, error) {
 		"1. In Google Cloud Console, create or select a project and enable Gmail API and Google Calendar API.",
 		"2. Configure the OAuth consent screen and add your account as a test user while the app is in testing.",
 		"3. Create an OAuth client ID for a Desktop app.",
-		"4. Set JARVIS_GOOGLE_CLIENT_ID in the backend .env file. Set JARVIS_GOOGLE_CLIENT_SECRET only if Google provides one.",
-		"5. Restart JARVIS, run connect google, then approve the requested scopes in Google's consent screen.",
+		"4. Set LISA_GOOGLE_CLIENT_ID in the backend .env file. Set LISA_GOOGLE_CLIENT_SECRET only if Google provides one.",
+		"5. Restart LISA, run connect google, then approve the requested scopes in Google's consent screen.",
 		"Scopes: openid, userinfo.email, gmail.modify, gmail.send, calendar.events.",
 		"Google may require verification for Gmail scopes before allowing users outside your test list.",
 	}, "\n")}, nil
@@ -1858,7 +1858,7 @@ func (e *Engine) readableFilePath(name string) (string, error) {
 			return "", fmt.Errorf("resolve file: %w", err)
 		}
 		if e.isInternalTrashPath(path) {
-			return "", errors.New("trash storage is managed by JARVIS")
+			return "", errors.New("trash storage is managed by LISA")
 		}
 		info, err := os.Stat(path)
 		if err != nil {
@@ -1924,7 +1924,7 @@ func (e *Engine) relativePath(name string) (string, error) {
 	}
 	path := filepath.Clean(name)
 	if strings.EqualFold(path, trashDirectory) || strings.HasPrefix(strings.ToLower(path), strings.ToLower(trashDirectory+string(filepath.Separator))) {
-		return "", errors.New("trash storage is managed by JARVIS")
+		return "", errors.New("trash storage is managed by LISA")
 	}
 	if path == "." || path == ".." || strings.HasPrefix(path, ".."+string(filepath.Separator)) {
 		return "", errors.New("file path must stay inside the workspace")

@@ -6,17 +6,17 @@ const path = require("node:path");
 const { appendVoiceDiagnostic } = require("./voice-diagnostics.cjs");
 
 test("voice diagnostics persist bounded, sanitized errors without transcript fields", async () => {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "jarvis-diagnostics-"));
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "lisa-diagnostics-"));
   const logPath = path.join(directory, "voice-diagnostics.log");
   try {
     await appendVoiceDiagnostic(logPath, {
       stage: "transcription",
-      message: "Whisper failed\nwith an error",
+      message: "Shruti failed\nwith an error",
       transcript: "private speech",
     });
     const firstRecord = JSON.parse((await fs.readFile(logPath, "utf8")).trim());
     assert.equal(firstRecord.stage, "transcription");
-    assert.equal(firstRecord.message, "Whisper failed with an error");
+    assert.equal(firstRecord.message, "Shruti failed with an error");
     assert.equal(Object.hasOwn(firstRecord, "transcript"), false);
 
     await fs.writeFile(logPath, "x".repeat(1024 * 1024 + 1));

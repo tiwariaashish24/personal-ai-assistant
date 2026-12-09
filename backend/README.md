@@ -1,9 +1,9 @@
-# JARVIS command assistant
+# LISA command assistant
 
 Run the interactive assistant from this directory:
 
 ```powershell
-go run ./cmd/jarvis
+go run ./cmd/lisa
 ```
 
 Use `-workspace <directory>` to choose where file commands may operate. The
@@ -16,7 +16,7 @@ Browser navigation supports Chrome, Edge, Brave, Firefox, Opera, and Vivaldi;
 VS Code and Notepad are also allowlisted. Arbitrary shell commands are not
 supported.
 Use `browse https://example.com` to use the default browser or
-`browse edge https://example.com` to choose a browser. JARVIS does not yet read
+`browse edge https://example.com` to choose a browser. LISA does not yet read
 pages or click/type on them.
 
 The Electron desktop app connects over the assistant's `-stdio` JSON-lines mode.
@@ -30,8 +30,8 @@ OpenAI-compatible endpoint at `http://127.0.0.1:11434/v1`; install Ollama and
 the tool-capable `qwen2.5:3b` model to enable AI. This smaller default is
 intended to leave memory and GPU headroom on 16 GB systems with 4 GB VRAM. To
 use OpenAI, set
-`JARVIS_AI_PROVIDER=openai` and `OPENAI_API_KEY`. Optional settings:
-`JARVIS_AI_BASE_URL` and `JARVIS_AI_MODEL`. These can be set as environment
+`LISA_AI_PROVIDER=openai` and `OPENAI_API_KEY`. Optional settings:
+`LISA_AI_BASE_URL` and `LISA_AI_MODEL`. These can be set as environment
 variables or in a `.env` file in the repository root or this directory. The
 Electron desktop streams assistant text from OpenAI-compatible providers when
 they support streaming responses; tool execution and confirmation checks remain
@@ -52,14 +52,14 @@ API and Twilio SMS after their credentials are configured. Every WhatsApp/SMS
 send requires confirmation showing the recipient and message. Only message
 recipients who have opted in. Incoming messages and media are not implemented.
 
-Configure WhatsApp with `JARVIS_WHATSAPP_ACCESS_TOKEN`,
-`JARVIS_WHATSAPP_PHONE_NUMBER_ID`, and `JARVIS_WHATSAPP_API_VERSION` in the
-root `.env`; configure Twilio with `JARVIS_TWILIO_ACCOUNT_SID`,
-`JARVIS_TWILIO_AUTH_TOKEN`, and `JARVIS_TWILIO_FROM_NUMBER`. Use
+Configure WhatsApp with `LISA_WHATSAPP_ACCESS_TOKEN`,
+`LISA_WHATSAPP_PHONE_NUMBER_ID`, and `LISA_WHATSAPP_API_VERSION` in the
+root `.env`; configure Twilio with `LISA_TWILIO_ACCOUNT_SID`,
+`LISA_TWILIO_AUTH_TOKEN`, and `LISA_TWILIO_FROM_NUMBER`. Use
 `configure whatsapp`, `configure sms`, `test whatsapp`, and `test sms`.
 
 Permission policies persist in SQLite under the OS user configuration directory
-in `JARVIS/jarvis.db`; set `JARVIS_DB_PATH` to override it. The selected
+in `LISA/lisa.db`; set `LISA_DB_PATH` to override it. The selected
 workspace is approved for reading, creating, and appending files. Add or revoke
 read-only folder access with
 `permission read add "<absolute folder>"` and
@@ -74,12 +74,12 @@ history remain in memory and are cleared when the assistant exits.
 
 ## Google integrations
 
-Copy the root `.env.example` to `.env`, then set `JARVIS_GOOGLE_CLIENT_ID`.
+Copy the root `.env.example` to `.env`, then set `LISA_GOOGLE_CLIENT_ID`.
 Create a Google Cloud project, enable Gmail API and Google Calendar API, set up
 the OAuth consent screen, and create an OAuth client ID for a **Desktop app**.
 Add your Google account as a test user while the consent screen is in testing.
 Desktop OAuth uses a temporary loopback callback on `127.0.0.1`; do not add a
-public redirect URL. Restart JARVIS, run `configure google`, then `connect
+public redirect URL. Restart LISA, run `configure google`, then `connect
 google` and approve the requested account scopes.
 
 Requested scopes:
@@ -95,7 +95,7 @@ the operating system credential vault (Windows Credential Manager, macOS
 Keychain, or the Linux Secret Service); SQLite stores account metadata,
 permissions, and an audit trail, not OAuth tokens. Automatic refresh persists
 rotated tokens back to the credential vault. `disconnect google <email>`
-removes JARVIS's local token and permissions; it does not revoke the OAuth grant
+removes LISA's local token and permissions; it does not revoke the OAuth grant
 at Google, which can separately be removed from the Google Account security
 page.
 

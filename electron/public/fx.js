@@ -1,4 +1,4 @@
-/* JARVIS glowdots layer: clean 360-rotating dot sphere + minimal HUD drawer. */
+/* LISA glowdots layer: clean 360-rotating dot sphere + minimal HUD drawer. */
 (function () {
   "use strict";
 

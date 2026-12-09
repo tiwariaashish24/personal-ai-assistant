@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"jarvis/internal/permissions"
+	"lisa/internal/permissions"
 )
 
 const discoveryCacheTTL = 10 * time.Minute

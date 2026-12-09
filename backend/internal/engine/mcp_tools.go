@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"jarvis/internal/desktop"
+	"lisa/internal/desktop"
 	"os"
 	"strings"
 	"time"
@@ -28,7 +28,7 @@ func (e *Engine) discoverMCPTools(ctx context.Context, input string) []chatTool 
 		return aiTools
 	}
 	lower := strings.ToLower(input)
-	needsPlaywright := os.Getenv("JARVIS_DISABLE_DESKTOP_WATCHER") == "" && (strings.Contains(lower, "website ") ||
+	needsPlaywright := os.Getenv("LISA_DISABLE_DESKTOP_WATCHER") == "" && (strings.Contains(lower, "website ") ||
 		strings.Contains(lower, "webpage") ||
 		strings.Contains(lower, "on this page") ||
 		strings.Contains(lower, "fill form") ||

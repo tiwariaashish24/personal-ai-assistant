@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"jarvis/internal/engine"
+	"lisa/internal/engine"
 )
 
 func TestStdioStreamsAITextBeforeFinalResponse(t *testing.T) {
@@ -24,10 +24,10 @@ func TestStdioStreamsAITextBeforeFinalResponse(t *testing.T) {
 	defer server.Close()
 
 	workspace := t.TempDir()
-	t.Setenv("JARVIS_AI_PROVIDER", "ollama")
-	t.Setenv("JARVIS_AI_BASE_URL", server.URL)
-	t.Setenv("JARVIS_AI_MODEL", "test-model")
-	t.Setenv("JARVIS_DB_PATH", filepath.Join(workspace, "jarvis.db"))
+	t.Setenv("LISA_AI_PROVIDER", "ollama")
+	t.Setenv("LISA_AI_BASE_URL", server.URL)
+	t.Setenv("LISA_AI_MODEL", "test-model")
+	t.Setenv("LISA_DB_PATH", filepath.Join(workspace, "lisa.db"))
 	assistant, err := engine.New(workspace)
 	if err != nil {
 		t.Fatal(err)

@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import "../styles.css";
 
 export const metadata: Metadata = {
-  title: "JARVIS Desktop Assistant",
+  title: "LISA Desktop Assistant",
   description: "A local-first desktop voice assistant",
 };
 

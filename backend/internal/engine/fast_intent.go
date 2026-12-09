@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"jarvis/internal/desktop"
-	"jarvis/internal/integrations"
+	"lisa/internal/desktop"
+	"lisa/internal/integrations"
 )
 
 var (
@@ -1003,7 +1003,7 @@ var (
 	reWhatsAppMishear = regexp.MustCompile(`(?i)\bwhats\s+app\b`)
 	reYouTubeMishear  = regexp.MustCompile(`(?i)\byou\s*tube\b|\bu\s*tube\b`)
 	reKholoMishear    = regexp.MustCompile(`(?i)\b(kolo|kholna)\b`)
-	rePolitePrefix    = regexp.MustCompile(`(?i)^(?:(?:hey|hi|ok|okay)\s+)?jarvis[\s,.:;!?-]+|^(?:please|can you please|can you|could you please|could you|would you please|would you|will you|kindly|just)\s+`)
+	rePolitePrefix    = regexp.MustCompile(`(?i)^(?:(?:hey|hi|ok|okay)\s+)?lisa[\s,.:;!?-]+|^(?:please|can you please|can you|could you please|could you|would you please|would you|will you|kindly|just)\s+`)
 	rePoliteSuffix    = regexp.MustCompile(`(?i)[\s,]+please$`)
 )
 

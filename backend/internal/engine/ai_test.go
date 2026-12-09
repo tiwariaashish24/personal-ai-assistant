@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"jarvis/internal/config"
+	"lisa/internal/config"
 )
 
 func TestDefaultOllamaModelIsSizedForLowMemoryDesktop(t *testing.T) {

@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"jarvis/internal/desktop"
-	"jarvis/internal/integrations"
+	"lisa/internal/desktop"
+	"lisa/internal/integrations"
 )
 
 // runDesktopAITool executes the whatsapp_desktop and outlook_desktop AI tools.

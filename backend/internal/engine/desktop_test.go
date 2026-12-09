@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"jarvis/internal/desktop"
+	"lisa/internal/desktop"
 )
 
 type fakeDesktopRunner struct {

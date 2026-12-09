@@ -1,11 +1,10 @@
-const voiceCore = window.JarvisVoiceCore;
+const voiceCore = window.LisaVoiceCore;
 const microphoneButton = document.querySelector("#microphone-button");
 const microphoneLabel = document.querySelector("#microphone-label");
 const muteButton = document.querySelector("#mute-button");
 const dictationButton = document.querySelector("#dictation-button");
 const languagePicker = document.querySelector("#language");
 const microphonePicker = document.querySelector("#microphone-device");
-const whisperModelPicker = document.querySelector("#whisper-model");
 const transcriptionVocabularyInput = document.querySelector("#transcription-vocabulary");
 const voicePreRollInput = document.querySelector("#voice-pre-roll");
 const voicePostRollInput = document.querySelector("#voice-post-roll");
@@ -128,6 +127,8 @@ let geminiPlaybackNextTime = 0;
 let geminiDrainTimer;
 let geminiFailures = 0;
 let geminiBroken = false;
+let geminiRetryTimer;
+let geminiRetryDelay = 5000;
 const DICTATION_CHUNK_MS = 24_000;
 const DICTATION_OVERLAP_MS = 1_500;
 const DICTATION_PREVIEW_WINDOW_MS = 8_000;
@@ -150,7 +151,7 @@ const pipelineDiagnostics = {
   backend: "not tested",
   ai: "checking provider availability",
   speech: "disabled (one-way mode)",
-  whisper: "not checked",
+  shruti: "not checked",
   gemini: "not checked",
   diagnosticLog: "saved locally on errors",
 };
@@ -169,7 +170,7 @@ function renderPipelineDiagnostics() {
     `Clipping: ${pipelineDiagnostics.clipping}`,
     `VAD: ${pipelineDiagnostics.vad} (${vadSettings})`,
     `Last utterance: ${pipelineDiagnostics.lastUtterance}`,
-    `Whisper: ${pipelineDiagnostics.whisper}`,
+    `Offline speech: ${pipelineDiagnostics.shruti}`,
     `Gemini Live: ${pipelineDiagnostics.gemini}`,
     `Transcription: ${pipelineDiagnostics.transcription}`,
     `Wake trigger: ${pipelineDiagnostics.wakeWord}`,
@@ -190,6 +191,10 @@ function updatePipelineDiagnostic(stage, status) {
   renderPipelineDiagnostics();
 }
 
+function debugVoice(tag, message) {
+  if (voiceSettings?.voiceDebug) console.info(`[${tag}] ${message}`);
+}
+
 function showRawTranscript(transcript) {
   rawTranscriptOutput.textContent = transcript || "(empty transcript)";
   window.clearTimeout(rawTranscriptTimeout);
@@ -203,7 +208,7 @@ function reportVoiceError(stage, error) {
   updatePipelineDiagnostic(stage, `ERROR: ${message}`);
   setVoiceState("Error", message);
   const logStage = stage.replace(/[A-Z]/gu, (letter) => `-${letter.toLowerCase()}`);
-  void window.jarvis.logVoiceDiagnostic({ stage: logStage, message }).catch((logError) => {
+  void window.lisa.logVoiceDiagnostic({ stage: logStage, message }).catch((logError) => {
     console.error(`Could not persist ${stage} diagnostic: ${logError.message}`);
   });
 }
@@ -246,7 +251,7 @@ function setVoiceState(state, detail = "") {
         : "Standby: microphone monitors for a double-clap wake; speech commands are not transcribed."
       : "Listening is paused; the microphone is off.";
   updateMicrophoneButtons();
-  window.jarvis.setVoiceState(state, detail);
+  window.lisa.setVoiceState(state, detail);
 }
 
 function updateTaskCountersDisplay() {
@@ -327,13 +332,13 @@ function discardAssistantStream() {
 }
 
 function refreshMediaSession() {
-  if (mediaPollPending || !window.jarvis?.getMediaState) {
+  if (mediaPollPending || !window.lisa?.getMediaState) {
     return mediaStatusPromise;
   }
   mediaPollPending = true;
   mediaStatusPromise = (async () => {
     try {
-      const res = await window.jarvis.getMediaState();
+      const res = await window.lisa.getMediaState();
       const audio = res?.data?.audio;
       const sessions = Array.isArray(audio?.sessions) ? audio.sessions : [];
       if (audio?.known === false) {
@@ -363,9 +368,9 @@ function refreshMediaSession() {
 }
 
 async function refreshAIStatus() {
-  if (!window.jarvis?.getAIStatus) return;
+  if (!window.lisa?.getAIStatus) return;
   try {
-    const status = await window.jarvis.getAIStatus();
+    const status = await window.lisa.getAIStatus();
     const provider = status.provider || "AI provider";
     updatePipelineDiagnostic("ai", `${provider}: ${status.message || (status.available ? "available" : "unavailable")}`);
   } catch (error) {
@@ -374,13 +379,13 @@ async function refreshAIStatus() {
 }
 
 async function duckMediaForVoice() {
-  if (audioDuckedByVoice || voiceSettings?.duckAudioOnVoice === false || !activeMediaState.playing || !window.jarvis?.duckAudio) {
+  if (audioDuckedByVoice || voiceSettings?.duckAudioOnVoice === false || !activeMediaState.playing || !window.lisa?.duckAudio) {
     return;
   }
   audioDuckedByVoice = true;
   window.clearTimeout(mediaDuckRestoreTimer);
   try {
-    await window.jarvis.duckAudio();
+    await window.lisa.duckAudio();
     updatePipelineDiagnostic("media", "playback volume lowered while listening");
   } catch (error) {
     audioDuckedByVoice = false;
@@ -390,11 +395,11 @@ async function duckMediaForVoice() {
 
 async function restoreMediaAfterVoice() {
   window.clearTimeout(mediaDuckRestoreTimer);
-  if (!audioDuckedByVoice || !window.jarvis?.restoreAudio) {
+  if (!audioDuckedByVoice || !window.lisa?.restoreAudio) {
     return;
   }
   try {
-    await window.jarvis.restoreAudio();
+    await window.lisa.restoreAudio();
     audioDuckedByVoice = false;
     updatePipelineDiagnostic("media", activeMediaState.playing ? "playback volume restored" : "media idle");
   } catch (error) {
@@ -418,7 +423,7 @@ function restoreMediaUnlessAwaitingCommand() {
 
 async function speak(text, options = {}) {
   const spokenText = String(text || "").trim();
-  if (!spokenText || !window.jarvis?.speak) {
+  if (!spokenText || !window.lisa?.speak) {
     return;
   }
   const twoWay = voiceSettings?.communicationMode === "two-way";
@@ -431,7 +436,7 @@ async function speak(text, options = {}) {
     setVoiceState("Speaking");
   }
   try {
-    await window.jarvis.speak(spokenText, options);
+    await window.lisa.speak(spokenText, options);
   } catch (error) {
     updatePipelineDiagnostic("speech", `speech warning: ${error.message}`);
   } finally {
@@ -445,11 +450,11 @@ async function speak(text, options = {}) {
 }
 
 async function interruptCurrentSpeech() {
-  if (!speaking || !window.jarvis?.interruptSpeech) {
+  if (!speaking || !window.lisa?.interruptSpeech) {
     return;
   }
   try {
-    await window.jarvis.interruptSpeech();
+    await window.lisa.interruptSpeech();
   } catch {
     // Ignore interrupt error when speech has already completed.
   } finally {
@@ -527,12 +532,13 @@ function inspectDictationPartial() {
   dictationPartialPromise = (async () => {
     try {
       const mono16k = voiceCore.resampleTo16k(snapshot, dictationSampleRate);
-      const prepared = voiceCore.prepareSpeechAudioForWhisper(mono16k, voiceCore.TARGET_SAMPLE_RATE);
-      const result = await window.jarvis.transcribeAudio(
+      const prepared = voiceCore.prepareSpeechAudio(mono16k, voiceCore.TARGET_SAMPLE_RATE);
+      const result = await window.lisa.transcribeAudio(
         voiceCore.encodeWav(prepared, voiceCore.TARGET_SAMPLE_RATE),
         transcriptionLanguage(),
       );
       const partial = voiceCore.sanitizeTranscript(typeof result === "string" ? result : result?.text);
+      debugVoice("SHRUTI PARTIAL", "Dictation preview updated; preview is never executed.");
       if (partial && manualDictation && generation === dictationGeneration && liveTranscriptEl) {
         liveTranscriptEl.textContent = `Dictation preview (not executed): ${partial}`;
       }
@@ -581,11 +587,11 @@ async function finishManualDictation(limitReached = false) {
       const audioChunk = copyDictationRange(chunks, sampleCount, start, end);
       const preprocessingStartedAt = Date.now();
       const mono16k = voiceCore.resampleTo16k(audioChunk, sampleRate);
-      const prepared = voiceCore.prepareSpeechAudioForWhisper(mono16k, voiceCore.TARGET_SAMPLE_RATE);
+      const prepared = voiceCore.prepareSpeechAudio(mono16k, voiceCore.TARGET_SAMPLE_RATE);
       const wav = voiceCore.encodeWav(prepared, voiceCore.TARGET_SAMPLE_RATE);
       preprocessingMs += Date.now() - preprocessingStartedAt;
       const requestStartedAt = Date.now();
-      const result = await window.jarvis.transcribeAudio(
+      const result = await window.lisa.transcribeAudio(
         wav,
         transcriptionLanguage(),
       );
@@ -681,7 +687,7 @@ function updateInputLevel(samples) {
     if (manualDictation) {
       liveTranscriptEl.textContent = quietInput
         ? `Microphone is on, but input is very quiet (${Math.round(decibels)} dBFS). Speak closer or check the selected input.`
-        : "Audio is reaching JARVIS. Dictation is recording; stop to transcribe and review.";
+        : "Audio is reaching LISA. Dictation is recording; stop to transcribe and review.";
     } else if (voiceDetected) {
       liveTranscriptEl.textContent = "I hear your voice. Keep speaking; I’ll transcribe after you pause.";
     } else {
@@ -716,7 +722,7 @@ async function refreshMicrophoneDevices() {
 }
 
 async function saveVoiceSetting(key, value) {
-  const updated = await window.jarvis.setVoiceSetting(key, value);
+  const updated = await window.lisa.setVoiceSetting(key, value);
   voiceSettings = { ...voiceSettings, ...updated };
   return updated;
 }
@@ -726,8 +732,8 @@ function renderLatencyMetrics() {
   latencyOutput.textContent = [
     `Recording duration: ${format(latencyMetrics.recordingMs)}`,
     `Audio preprocessing: ${format(latencyMetrics.preprocessingMs)}`,
-    `Whisper decoding: ${format(latencyMetrics.decoderMs)}`,
-    `Whisper transcription: ${format(latencyMetrics.transcriptionMs)}`,
+    `Shruti inference: ${format(latencyMetrics.decoderMs)}`,
+    `Speech transcription: ${format(latencyMetrics.transcriptionMs)}`,
     `Command routing: ${format(latencyMetrics.routeMs)}`,
     `Command execution: ${format(latencyMetrics.execMs)}`,
     `First AI text token: ${format(latencyMetrics.firstAiTokenMs)}`,
@@ -735,17 +741,6 @@ function renderLatencyMetrics() {
 }
 
 function renderVoiceSettings() {
-  const models = voiceSettings?.whisperModels || {};
-  for (const option of whisperModelPicker.options) {
-    const installed = models[option.value];
-    option.disabled = installed === false;
-    if (option.value === "base") {
-      option.textContent = installed === false ? "Whisper Base (not installed)" : "Whisper Base";
-    } else if (option.value === "small") {
-      option.textContent = installed === false ? "Whisper Small (not installed)" : "Whisper Small";
-    }
-  }
-  whisperModelPicker.value = voiceSettings?.whisperModel || "base";
   transcriptionVocabularyInput.value = voiceSettings?.transcriptionVocabulary || "";
   voicePreRollInput.value = String(voiceSettings?.preRollMs ?? 320);
   voicePostRollInput.value = String(voiceSettings?.postRollMs ?? 450);
@@ -753,7 +748,7 @@ function renderVoiceSettings() {
     communicationModePicker.value = voiceSettings?.communicationMode === "two-way" ? "two-way" : "one-way";
   }
   if (voiceEnginePicker) {
-    voiceEnginePicker.value = ["auto", "offline", "gemini"].includes(voiceSettings?.voiceEngine)
+    voiceEnginePicker.value = ["auto", "offline", "online"].includes(voiceSettings?.voiceEngine)
       ? voiceSettings.voiceEngine
       : "auto";
   }
@@ -762,7 +757,7 @@ function renderVoiceSettings() {
     "gemini",
     geminiInfo?.configured
       ? `configured: ${geminiInfo.model || "gemini-live"}; engine=${geminiInfo.engine || "auto"}`
-      : "GEMINI_API_KEY not configured; offline Whisper only",
+      : "GEMINI_API_KEY not configured; Shruti offline provider selected",
   );
   if (duckAudioToggle) {
     duckAudioToggle.checked = voiceSettings?.duckAudioOnVoice !== false;
@@ -781,10 +776,10 @@ function renderVoiceSettings() {
   document.querySelector("#proactive-cooldown").value = String(voiceSettings?.proactiveCooldownMinutes || 30);
 }
 
-function updateWhisperDiagnostics(runtime = voiceSettings?.runtime || {}) {
+function updateShrutiDiagnostics(runtime = voiceSettings?.runtime || {}) {
   updatePipelineDiagnostic(
-    "whisper",
-    `${runtime.available ? "ready" : runtime.message || "unavailable"}; model=${runtime.selectedModel || voiceSettings?.whisperModel || "unknown"}; ${runtime.acceleration?.message || "acceleration not reported"}${runtime.whisper?.fallbackReason || runtime.whisper?.last?.fallbackReason ? `; fallback=${runtime.whisper.fallbackReason || runtime.whisper.last.fallbackReason}` : ""}`,
+    "shruti",
+    `${runtime.available ? "ready" : runtime.message || "unavailable"}; engine=${runtime.enginePath || "unknown"}; model=${runtime.modelPath || "unknown"}`,
   );
 }
 
@@ -823,7 +818,7 @@ function enterDoubleClapStandby() {
   lastAcceptedTranscriptAt = 0;
   document.body.classList.remove("is-awake");
   updatePipelineDiagnostic("wakeWord", "standby; waiting for a double clap");
-  setVoiceState("Listening", "Standby — double-clap to wake JARVIS.");
+  setVoiceState("Listening", "Standby — double-clap to wake LISA.");
   void restoreMediaAfterVoice();
 }
 
@@ -853,7 +848,7 @@ async function runPerformanceDiagnostics() {
   diagnosticsButton.disabled = true;
   diagnosticsOutput.textContent = "Measuring system usage…";
   try {
-    const metrics = await window.jarvis.getDiagnostics();
+    const metrics = await window.lisa.getDiagnostics();
     const gpu = metrics.gpu.available
       ? `${metrics.gpu.name}: ${metrics.gpu.usedMiB}/${metrics.gpu.totalMiB} MiB VRAM, ${metrics.gpu.utilizationPercent}%`
       : metrics.gpu.error;
@@ -863,7 +858,7 @@ async function runPerformanceDiagnostics() {
     diagnosticsOutput.textContent = [
       `Measured: ${metrics.measuredAt}`,
       `System CPU: ${metrics.systemCpuPercent}%`,
-      `JARVIS main-process CPU: ${metrics.mainProcessCpuPercent}%`,
+      `LISA main-process CPU: ${metrics.mainProcessCpuPercent}%`,
       `System RAM: ${metrics.systemMemoryMiB.used}/${metrics.systemMemoryMiB.total} MiB used`,
       `GPU: ${gpu}`,
       "Electron processes:",
@@ -911,8 +906,8 @@ async function stopCapture(nextState = "Sleep", detail = "") {
     }
     audioAnalyser = undefined;
   }
-  if (window.JarvisAudioTap) {
-    window.JarvisAudioTap = null;
+  if (window.LisaAudioTap) {
+    window.LisaAudioTap = null;
   }
   if (mediaStream) {
     for (const track of mediaStream.getTracks()) {
@@ -928,8 +923,8 @@ async function stopCapture(nextState = "Sleep", detail = "") {
   doubleClapDetector?.reset();
   doubleClapDetector = undefined;
   resetGeminiStreamState();
-  if (window.jarvis?.geminiStop) {
-    void window.jarvis.geminiStop().catch(() => { });
+  if (window.lisa?.geminiStop) {
+    void window.lisa.geminiStop().catch(() => { });
   }
   clearDoubleClapWake();
   updatePipelineDiagnostic("microphone", "off");
@@ -983,7 +978,7 @@ async function resumeActiveAudioContext(context) {
   audioContextResumePending = true;
   try {
     const sampleRate = await voiceCore.resumeAudioContext(context);
-    updatePipelineDiagnostic("audioContext", `running at ${sampleRate} Hz; Whisper input is 16000 Hz`);
+    updatePipelineDiagnostic("audioContext", `running at ${sampleRate} Hz; resampling to 16000 Hz`);
     return true;
   } catch (error) {
     await stopCapture("Error", `Microphone AudioContext could not resume: ${error.message}`);
@@ -1026,10 +1021,26 @@ function scheduleCaptureRecovery({ trackEnded = false, workletTimeout = false, d
 
 function geminiEngineWanted() {
   const engine = voiceSettings?.voiceEngine || "auto";
+  if (engine === "online") return true;
   if (engine === "offline" || geminiBroken) {
     return false;
   }
-  return engine === "gemini" || voiceSettings?.gemini?.configured === true;
+  return engine === "auto" && voiceSettings?.gemini?.configured === true;
+}
+
+function scheduleGeminiRetry() {
+  if (geminiRetryTimer || voiceSettings?.voiceEngine !== "auto" || !voiceSettings?.gemini?.configured) return;
+  const delay = geminiRetryDelay;
+  geminiRetryDelay = Math.min(geminiRetryDelay * 3, 60000);
+  debugVoice("PROVIDER", `Gemini Live reconnect scheduled in ${Math.round(delay / 1000)} seconds`);
+  geminiRetryTimer = window.setTimeout(async () => {
+    geminiRetryTimer = undefined;
+    if (muted || !voiceSettings?.listeningEnabled || voiceSettings?.voiceEngine !== "auto") return;
+    geminiBroken = false;
+    geminiFailures = 0;
+    if (listening) await stopCapture("Sleep", "Switching back to Gemini Live.");
+    await startCapture();
+  }, delay);
 }
 
 function resetGeminiStreamState() {
@@ -1051,7 +1062,7 @@ function flushGeminiAudio() {
   }
   geminiPcmPending = [];
   geminiPcmPendingCount = 0;
-  window.jarvis.geminiAudio(voiceCore.encodePcm16(merged));
+  window.lisa.geminiAudio(voiceCore.encodePcm16(merged));
 }
 
 function streamGeminiAudio(input) {
@@ -1185,7 +1196,7 @@ function handleGeminiEvent(event) {
         addMessage("assistant", text);
         updatePipelineDiagnostic("transcription", `Gemini replied: ${text.slice(0, 80)}`);
       } else if (liveTranscriptEl) {
-        liveTranscriptEl.textContent = `JARVIS: ${text}`;
+        liveTranscriptEl.textContent = `LISA: ${text}`;
       }
       break;
     }
@@ -1227,18 +1238,24 @@ async function handleGeminiFailure(message) {
   resetGeminiStreamState();
   geminiFailures += 1;
   geminiBroken = geminiFailures >= 2;
-  updatePipelineDiagnostic("gemini", `session failed: ${message}; falling back to offline voice`);
+  updatePipelineDiagnostic("gemini", `session failed: ${message}`);
+  debugVoice("PROVIDER", `Gemini Live disconnected: ${message}`);
   flushGeminiPlayback();
   const wasListening = listening;
   if (wasListening) {
     await stopCapture("Sleep", "");
   }
+  if (voiceSettings?.voiceEngine === "online") {
+    setVoiceState("Error", `Gemini Live unavailable: ${message}`);
+    return;
+  }
   if (voiceSettings?.listeningEnabled && !muted) {
     if (geminiBroken && !voiceSettings?.runtime?.available) {
-      setVoiceState("Offline", "Gemini Live failed and offline Whisper is unavailable.");
+      setVoiceState("Offline", "Gemini Live failed and Shruti offline is unavailable.");
       return;
     }
     await startCapture();
+    scheduleGeminiRetry();
   } else if (!wasListening) {
     setVoiceState("Sleep", `Gemini Live unavailable: ${message}`);
   }
@@ -1259,9 +1276,9 @@ async function startCapture() {
     return;
   }
   const preferGemini = geminiEngineWanted();
-  const whisperReady = voiceSettings?.runtime?.available === true;
-  if (!preferGemini && !whisperReady) {
-    updatePipelineDiagnostic("whisper", voiceSettings?.runtime?.message || "Offline runtime unavailable");
+  const shrutiReady = voiceSettings?.runtime?.available === true;
+  if (!preferGemini && !shrutiReady) {
+    updatePipelineDiagnostic("shruti", voiceSettings?.runtime?.message || "Offline runtime unavailable");
     await stopCapture("Offline", voiceSettings?.runtime?.message || "Configure offline voice recognition.");
     return;
   }
@@ -1270,8 +1287,8 @@ async function startCapture() {
     preferGemini
       ? `online voice preferred (${voiceSettings?.gemini?.model || "gemini-live"})`
       : voiceSettings?.gemini?.configured
-        ? "offline engine selected; Whisper path active"
-        : "no GEMINI_API_KEY configured; Whisper path active",
+        ? "offline engine selected; Shruti path active"
+        : "no GEMINI_API_KEY configured; Shruti path active",
   );
   const generation = ++captureGeneration;
   captureStartPromise = (async () => {
@@ -1308,7 +1325,7 @@ async function startCapture() {
       context.addEventListener("statechange", () => {
         updatePipelineDiagnostic(
           "audioContext",
-          `${context.state} at ${context.sampleRate} Hz; Whisper input is 16000 Hz`,
+          `${context.state} at ${context.sampleRate} Hz; resampling to 16000 Hz`,
         );
         if (context.state === "suspended" && listening && audioContext === context) {
           void resumeActiveAudioContext(context);
@@ -1343,6 +1360,7 @@ async function startCapture() {
         "microphone",
         `access granted: ${inputName}${inputSampleRate ? ` (${inputSampleRate} Hz)` : ""}`,
       );
+      debugVoice("MIC", `Microphone connected: ${inputName}${inputSampleRate ? ` (${inputSampleRate} Hz)` : ""}`);
       microphoneTrack?.addEventListener("mute", () => {
         updatePipelineDiagnostic("microphone", "input track is muted");
       });
@@ -1370,7 +1388,7 @@ async function startCapture() {
       const actualSampleRate = contextStatus.sampleRate;
       updatePipelineDiagnostic(
         "audioContext",
-        `running at ${actualSampleRate} Hz; Whisper input is 16000 Hz`,
+        `running at ${actualSampleRate} Hz; resampling to 16000 Hz`,
       );
       failureStage = "audioWorklet";
       const workletStatus = await workletReady;
@@ -1385,9 +1403,9 @@ async function startCapture() {
       if (preferGemini) {
         updatePipelineDiagnostic("gemini", "connecting to Gemini Live…");
         try {
-          const session = await window.jarvis.geminiStart();
+          const session = await window.lisa.geminiStart();
           if (generation !== captureGeneration || muted || !voiceSettings?.listeningEnabled) {
-            await window.jarvis.geminiStop().catch(() => { });
+            await window.lisa.geminiStop().catch(() => { });
             await stopCapture("Sleep", muted ? "Microphone is muted." : "Listening is paused.");
             return;
           }
@@ -1396,23 +1414,30 @@ async function startCapture() {
           }
           geminiLive = true;
           geminiFailures = 0;
+          geminiBroken = false;
+          geminiRetryDelay = 5000;
+          window.clearTimeout(geminiRetryTimer);
+          geminiRetryTimer = undefined;
           geminiResampler = new voiceCore.StreamingResampler(
             context.sampleRate,
             voiceCore.TARGET_SAMPLE_RATE,
           );
           updatePipelineDiagnostic("gemini", `live session ready (${session.model || "gemini-live"})`);
+          debugVoice("PROVIDER", `Gemini Live connected (${session.model || "configured model"})`);
         } catch (error) {
           geminiLive = false;
           geminiFailures += 1;
           geminiBroken = geminiFailures >= 2;
-          updatePipelineDiagnostic("gemini", `connect failed: ${error.message}; using offline Whisper`);
-          if (!whisperReady) {
+          updatePipelineDiagnostic("gemini", `connect failed: ${error.message}; using Shruti offline`);
+          debugVoice("PROVIDER", `Gemini Live failed: ${error.message}; selecting Shruti offline`);
+          if (voiceSettings?.voiceEngine === "online" || !shrutiReady) {
             throw error;
           }
+          scheduleGeminiRetry();
         }
       }
       audioSource = audioContext.createMediaStreamSource(mediaStream);
-      audioNode = new AudioWorkletNode(audioContext, "jarvis-capture", {
+      audioNode = new AudioWorkletNode(audioContext, "lisa-capture", {
         numberOfInputs: 1,
         numberOfOutputs: 1,
         outputChannelCount: [1],
@@ -1421,8 +1446,8 @@ async function startCapture() {
       mutedOutput.gain.value = 0;
       segmenter = new voiceCore.VoiceActivitySegmenter({
         sampleRate: context.sampleRate,
-        threshold: 0.008,
-        onsetMs: 40,
+        threshold: 0.002,
+        onsetMs: 60,
         silenceMs: voiceSettings?.postRollMs ?? 450,
         preRollMs: voiceSettings?.preRollMs ?? 320,
         minimumMs: 100,
@@ -1490,6 +1515,9 @@ async function startCapture() {
             "capturedAudio",
             `${(capturedSamples / context.sampleRate).toFixed(2)} seconds received`,
           );
+          if (audioFramesReceived === 1 || audioFramesReceived % 50 === 0) {
+            debugVoice("AUDIO", `${audioFramesReceived} frames received at ${context.sampleRate} Hz`);
+          }
         }
         if (now - inputLevelUpdatedAt >= 125) {
           inputLevelUpdatedAt = now;
@@ -1502,10 +1530,10 @@ async function startCapture() {
               reportVoiceError("speech", new Error(`Could not interrupt speech: ${error.message}`));
             });
           }
-          // Do not accumulate JARVIS's own speaker output into the VAD segmenter.
+          // Do not accumulate LISA's own speaker output into the VAD segmenter.
           segmenter.reset();
           document.body.classList.remove("is-user-speaking");
-          updatePipelineDiagnostic("vad", "paused while JARVIS is speaking");
+          updatePipelineDiagnostic("vad", "paused while LISA is speaking");
           return;
         }
         if (manualDictation) {
@@ -1523,7 +1551,7 @@ async function startCapture() {
         if (clapWakeRequired && !clapWakeActive && doubleClapDetector?.push(input)) {
           segmenter.reset();
           document.body.classList.remove("is-user-speaking");
-          updatePipelineDiagnostic("wakeWord", "double clap detected; JARVIS is awake");
+          updatePipelineDiagnostic("wakeWord", "double clap detected; LISA is awake");
           wakeWithDoubleClap();
           return;
         }
@@ -1560,6 +1588,7 @@ async function startCapture() {
           segmentCapturedNearAssistantSpeech = speaking || voiceState === "Speaking" ||
             (speechEndedAt > 0 && now - speechEndedAt < 3000);
           void duckMediaForVoice();
+          debugVoice("VAD", `Speech detected at RMS ${segmenter.threshold.toFixed(4)}`);
         }
         document.body.classList.toggle("is-user-speaking", segmenter.active);
         if (segmenter.active) {
@@ -1580,7 +1609,7 @@ async function startCapture() {
         if (utterance) {
           const durationSeconds = utterance.length / context.sampleRate;
           updatePipelineDiagnostic("lastUtterance", `${durationSeconds.toFixed(2)} seconds`);
-          updatePipelineDiagnostic("vad", "utterance captured; sending to Whisper");
+          updatePipelineDiagnostic("vad", "utterance captured; sending to Shruti");
           if (commandBadge) {
             commandBadge.textContent = "Transcribing voice…";
             commandBadge.classList.remove("is-detected");
@@ -1599,7 +1628,7 @@ async function startCapture() {
       audioAnalyser.smoothingTimeConstant = 0.8;
       audioSource.connect(audioAnalyser);
       audioAnalyser.connect(mutedOutput);
-      window.JarvisAudioTap = audioAnalyser;
+      window.LisaAudioTap = audioAnalyser;
       if (generation !== captureGeneration) {
         await stopCapture("Sleep", "Listening is paused.");
         return;
@@ -1704,7 +1733,7 @@ async function triggerEmergencyStop(reasonText = "stop") {
     commandBadge.classList.add("is-detected");
   }
   try {
-    const res = await window.jarvis.cancelAll();
+    const res = await window.lisa.cancelAll();
     addMessage("user", reasonText);
     addMessage("assistant", res?.output || "Stopped active tasks.");
   } catch (error) {
@@ -1728,7 +1757,7 @@ function queueTranscription(samples, sampleRate) {
     const preprocessingStartedAt = Date.now();
     try {
       const mono16k = voiceCore.resampleTo16k(samples, sampleRate);
-      const prepared = voiceCore.prepareSpeechAudioForWhisper(
+      const prepared = voiceCore.prepareSpeechAudio(
         mono16k,
         voiceCore.TARGET_SAMPLE_RATE,
         { amplifyQuiet: true },
@@ -1736,19 +1765,17 @@ function queueTranscription(samples, sampleRate) {
       const wav = voiceCore.encodeWav(prepared, voiceCore.TARGET_SAMPLE_RATE);
       latencyMetrics.preprocessingMs = Date.now() - preprocessingStartedAt;
       updatePipelineDiagnostic(
-        "whisper",
-        `${voiceSettings?.whisperModel || "base"} model; ${sampleRate} Hz → 16000 Hz; ${wav.byteLength} byte WAV`,
+        "shruti",
+        `${sampleRate} Hz → 16000 Hz; ${wav.byteLength} byte WAV`,
       );
-      updatePipelineDiagnostic("transcription", "transcribing offline with Whisper");
+      updatePipelineDiagnostic("transcription", "transcribing offline with Shruti");
       const requestStartedAt = Date.now();
-      const result = await window.jarvis.transcribeAudio(wav, transcriptionLanguage());
+      const result = await window.lisa.transcribeAudio(wav, transcriptionLanguage());
       const transcript = typeof result === "string" ? result : result?.text || "";
       latencyMetrics.transcriptionMs = result?.totalMs ?? Date.now() - requestStartedAt;
       latencyMetrics.decoderMs = Number.isFinite(result?.decodeMs) ? result.decodeMs : null;
-      if (result?.fallbackReason) {
-        updatePipelineDiagnostic("whisper", `persistent worker failed; CLI fallback: ${result.fallbackReason}`);
-      }
       renderLatencyMetrics();
+      debugVoice("SHRUTI FINAL", transcript || "(empty transcript)");
       showRawTranscript(transcript);
       if (recognizedTranscriptEl) {
         recognizedTranscriptEl.textContent = transcript || "No words detected in the last recording.";
@@ -1762,7 +1789,7 @@ function queueTranscription(samples, sampleRate) {
       }
       updatePipelineDiagnostic(
         "transcription",
-        transcript ? `transcript received in ${latencyMetrics.transcriptionMs} ms` : "Whisper returned no text",
+        transcript ? `transcript received in ${latencyMetrics.transcriptionMs} ms` : "Shruti returned no text",
       );
       const transcriptValid = voiceCore.isValidTranscript(transcript);
       if (!transcriptValid) {
@@ -1858,7 +1885,7 @@ async function handleTranscript(transcript) {
   }
   if (isPausePhrase(command || safeTranscript)) {
     void interruptCurrentSpeech();
-    await window.jarvis.setVoiceControl("pause");
+    await window.lisa.setVoiceControl("pause");
     void restoreMediaAfterVoice();
     updatePipelineDiagnostic("wakeWord", "pause phrase recognized");
     return true;
@@ -1991,7 +2018,7 @@ function renderIntegrations(statuses) {
 
 async function loadIntegrations() {
   try {
-    const result = await window.jarvis.getIntegrations();
+    const result = await window.lisa.getIntegrations();
     renderIntegrations(result.data);
   } catch (error) {
     integrationsList.replaceChildren();
@@ -2038,7 +2065,7 @@ async function pollBackgroundTasks() {
   }
   taskPollPending = true;
   try {
-    const response = await window.jarvis.getTasks();
+    const response = await window.lisa.getTasks();
     const tasks = Array.isArray(response.data) ? response.data : [];
     renderTasks(tasks);
     for (const task of tasks) {
@@ -2064,7 +2091,7 @@ async function pollBackgroundTasks() {
     taskBaselineLoaded = true;
     const active = tasks.some((task) => task.status === "queued" || task.status === "running");
     if (active && activeExecutions === 0 && voiceState !== "Error") {
-      setVoiceState("Working in background", "JARVIS is running a background task.");
+      setVoiceState("Working in background", "LISA is running a background task.");
     } else if (!active && voiceState === "Working in background") {
       setVoiceState(listening ? "Listening" : "Sleep");
     }
@@ -2082,12 +2109,12 @@ async function pollBackgroundTasks() {
 let notificationPollPending = false;
 
 async function pollDesktopNotifications() {
-  if (notificationPollPending || typeof window.jarvis.getNotifications !== "function") {
+  if (notificationPollPending || typeof window.lisa.getNotifications !== "function") {
     return;
   }
   notificationPollPending = true;
   try {
-    const response = await window.jarvis.getNotifications();
+    const response = await window.lisa.getNotifications();
     const items = Array.isArray(response.data) ? response.data : [];
     if (!items.length) {
       return;
@@ -2163,7 +2190,7 @@ async function executeCommand(command, spoken = true, originalTranscript = comma
   try {
     updatePipelineDiagnostic("backend", `${spoken ? "spoken" : "typed"} command sent to Go backend`);
     updatePipelineDiagnostic("ai", "dispatched to Go backend");
-    const result = await window.jarvis.executeCommand(trimmed, true, { spoken });
+    const result = await window.lisa.executeCommand(trimmed, true, { spoken });
     awaitingBackend = false;
     updatePipelineDiagnostic("backend", "Go backend responded successfully");
     updatePipelineDiagnostic(
@@ -2230,17 +2257,17 @@ microphoneButton.addEventListener("click", async () => {
     captureRetryCount = 0;
     try {
       if (shouldUnmute) {
-        await window.jarvis.setVoiceControl("unmute");
+        await window.lisa.setVoiceControl("unmute");
       }
       if (shouldResume) {
-        await window.jarvis.setVoiceControl("resume");
+        await window.lisa.setVoiceControl("resume");
       }
     } catch (error) {
       setVoiceState("Error", error.message);
     }
     return;
   }
-  await window.jarvis.setVoiceControl("pause")
+  await window.lisa.setVoiceControl("pause")
     .catch((error) => setVoiceState("Error", error.message));
 });
 
@@ -2254,7 +2281,7 @@ dictationButton.addEventListener("click", () => {
 });
 
 muteButton.addEventListener("click", () => {
-  void window.jarvis.setVoiceControl(muted ? "unmute" : "mute")
+  void window.lisa.setVoiceControl(muted ? "unmute" : "mute")
     .catch((error) => setVoiceState("Error", error.message));
 });
 
@@ -2262,7 +2289,7 @@ stopAllButton?.addEventListener("click", () => {
   void triggerEmergencyStop("Emergency Stop");
 });
 
-window.jarvis.onVoiceAction((action) => {
+window.lisa.onVoiceAction((action) => {
   if (!voiceSettings) {
     return;
   }
@@ -2314,11 +2341,11 @@ document.querySelectorAll("[data-command]").forEach((button) => {
 
 document.querySelector("#clear-button").addEventListener("click", async () => {
   try {
-    await window.jarvis.clearConversation();
+    await window.lisa.clearConversation();
     conversation.replaceChildren();
     const emptyState = document.createElement("p");
     emptyState.className = "empty-state";
-    emptyState.textContent = "Your recent commands and JARVIS responses will appear here.";
+    emptyState.textContent = "Your recent commands and LISA responses will appear here.";
     conversation.append(emptyState);
   } catch (error) {
     setStatus(`Could not clear conversation: ${error.message}`);
@@ -2327,7 +2354,7 @@ document.querySelector("#clear-button").addEventListener("click", async () => {
 
 document.querySelector("#workspace-button").addEventListener("click", async () => {
   try {
-    const selected = await window.jarvis.chooseWorkspace();
+    const selected = await window.lisa.chooseWorkspace();
     workspacePath.textContent = selected;
     setStatus("Workspace updated");
   } catch (error) {
@@ -2350,14 +2377,6 @@ microphonePicker.addEventListener("change", () => {
       await stopCapture();
     }
   }).catch(() => { });
-});
-whisperModelPicker.addEventListener("change", () => {
-  void persistVoiceSetting("whisperModel", whisperModelPicker.value).then((updated) => {
-    updateWhisperDiagnostics(updated.runtime);
-    renderVoiceSettings();
-  }).catch(() => {
-    renderVoiceSettings();
-  });
 });
 transcriptionVocabularyInput.addEventListener("change", () => {
   void persistVoiceSetting("transcriptionVocabulary", transcriptionVocabularyInput.value)
@@ -2420,7 +2439,7 @@ for (const [selector, key] of [
             "Listening",
             awake
               ? "Awake — speak commands without repeating a wake phrase. Say Bye to return to standby."
-              : "Standby — double-clap to wake JARVIS.",
+              : "Standby — double-clap to wake LISA.",
           );
         }
         updatePipelineDiagnostic(
@@ -2478,15 +2497,15 @@ modeToggle?.addEventListener("click", async () => {
   modeToggle.textContent = compactMode ? "Fullscreen mode" : "Compact mode";
   document.body.classList.toggle("ui-compact", compactMode);
   try {
-    await window.jarvis.setWindowMode?.(compactMode ? "compact" : "fullscreen");
+    await window.lisa.setWindowMode?.(compactMode ? "compact" : "fullscreen");
   } catch (error) {
     setStatus(`Could not change window mode: ${error.message}`);
   }
 });
 
-window.jarvis.onGeminiEvent?.(handleGeminiEvent);
+window.lisa.onGeminiEvent?.(handleGeminiEvent);
 
-window.jarvis.onVoiceState((update) => {
+window.lisa.onVoiceState((update) => {
   if (update?.state && update.state !== voiceState) {
     voiceState = update.state;
     statusText.textContent = update.state;
@@ -2497,7 +2516,7 @@ window.jarvis.onVoiceState((update) => {
   }
 });
 
-window.jarvis.onTaskEvent?.((task) => {
+window.lisa.onTaskEvent?.((task) => {
   if (!task || !task.id) {
     return;
   }
@@ -2529,7 +2548,7 @@ window.jarvis.onTaskEvent?.((task) => {
   renderTasks(formatted);
 });
 
-window.jarvis.onAssistantDelta((update) => {
+window.lisa.onAssistantDelta((update) => {
   const delta = update?.delta;
   appendAssistantDelta(delta);
   if (typeof delta === "string" && activeCommandStartedAt && latencyMetrics.firstAiTokenMs === null) {
@@ -2542,9 +2561,9 @@ window.jarvis.onAssistantDelta((update) => {
 async function initializeDesktop() {
   renderPipelineDiagnostics();
   try {
-    voiceSettings = await window.jarvis.getVoiceSettings();
+    voiceSettings = await window.lisa.getVoiceSettings();
     muted = voiceSettings.muted;
-    updateWhisperDiagnostics();
+    updateShrutiDiagnostics();
     if (voiceSettings.diagnosticLogPath) {
       updatePipelineDiagnostic("diagnosticLog", voiceSettings.diagnosticLogPath);
     }
@@ -2564,7 +2583,7 @@ async function initializeDesktop() {
   } catch (error) {
     setVoiceState("Error", `Could not initialize voice controls: ${error.message}`);
   }
-  window.jarvis.getWorkspace().then((workspace) => {
+  window.lisa.getWorkspace().then((workspace) => {
     workspacePath.textContent = workspace;
   }).catch((error) => {
     setStatus(`Could not load workspace: ${error.message}`);

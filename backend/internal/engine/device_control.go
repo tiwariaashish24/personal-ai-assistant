@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"jarvis/internal/desktop"
+	"lisa/internal/desktop"
 )
 
 func runPowerShellDeviceScript(script string) (string, error) {
@@ -176,7 +176,7 @@ func runDeviceControl(action, value string) (string, error) {
 		if _, statErr := os.Stat(pictures); statErr != nil {
 			pictures = home
 		}
-		target := filepath.Join(pictures, fmt.Sprintf("jarvis-screenshot-%d.png", time.Now().Unix()))
+		target := filepath.Join(pictures, fmt.Sprintf("lisa-screenshot-%d.png", time.Now().Unix()))
 		escaped := strings.ReplaceAll(target, `'`, `''`)
 		script := fmt.Sprintf(`Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $screens = [System.Windows.Forms.Screen]::AllScreens; $left = ($screens.Bounds.Left | Measure-Object -Minimum).Minimum; $top = ($screens.Bounds.Top | Measure-Object -Minimum).Minimum; $right = ($screens.Bounds.Right | Measure-Object -Maximum).Maximum; $bottom = ($screens.Bounds.Bottom | Measure-Object -Maximum).Maximum; $bmp = New-Object System.Drawing.Bitmap($right-$left, $bottom-$top); $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($left, $top, 0, 0, $bmp.Size); $bmp.Save('%s', [System.Drawing.Imaging.ImageFormat]::Png); $g.Dispose(); $bmp.Dispose()`, escaped)
 		if _, err := runPowerShellDeviceScript(script); err != nil {

@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"jarvis/internal/desktop"
-	"jarvis/internal/integrations"
+	"lisa/internal/desktop"
+	"lisa/internal/integrations"
 )
 
 const desktopPollInterval = 20 * time.Second

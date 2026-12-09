@@ -11,8 +11,8 @@ import (
 func newTestEngine(t *testing.T) (*Engine, string) {
 	t.Helper()
 	root := t.TempDir()
-	t.Setenv("JARVIS_DB_PATH", filepath.Join(t.TempDir(), "permissions.db"))
-	t.Setenv("JARVIS_DISABLE_DESKTOP_WATCHER", "1")
+	t.Setenv("LISA_DB_PATH", filepath.Join(t.TempDir(), "permissions.db"))
+	t.Setenv("LISA_DISABLE_DESKTOP_WATCHER", "1")
 	assistant, err := New(root)
 	if err != nil {
 		t.Fatal(err)
@@ -227,7 +227,7 @@ func TestReadNeedsApprovedFolderAndCanBeRevoked(t *testing.T) {
 
 func TestInternalTrashCannotBeManagedAsWorkspaceFile(t *testing.T) {
 	assistant, _ := newTestEngine(t)
-	if _, err := assistant.Execute(`create .jarvis-trash/file.txt content`); err == nil {
+	if _, err := assistant.Execute(`create .lisa-trash/file.txt content`); err == nil {
 		t.Fatal("expected direct file creation in internal trash to be rejected")
 	}
 }
@@ -325,10 +325,10 @@ func TestBrowseOpensOnlyHTTPAndHTTPSURLs(t *testing.T) {
 		return errors.New("unexpected browser launch")
 	}
 
-	if _, err := assistant.Execute(`browse "https://example.com/path?q=jarvis"`); err != nil {
+	if _, err := assistant.Execute(`browse "https://example.com/path?q=lisa"`); err != nil {
 		t.Fatal(err)
 	}
-	if opened != "https://example.com/path?q=jarvis" {
+	if opened != "https://example.com/path?q=lisa" {
 		t.Fatalf("opened %q", opened)
 	}
 	if _, err := assistant.Execute(`browse edge "https://example.net"`); err != nil {

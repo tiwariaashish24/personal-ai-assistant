@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"jarvis/internal/reminders"
+	"lisa/internal/reminders"
 )
 
 const (

@@ -29,7 +29,7 @@ func TestSendWhatsAppAndSMSUseConfiguredProviderAPIs(t *testing.T) {
 			if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
 				t.Errorf("decode WhatsApp payload: %v", err)
 			}
-			if payload.MessagingProduct != "whatsapp" || payload.To != "14155552671" || payload.Type != "text" || payload.Text.Body != "Hello from JARVIS" {
+			if payload.MessagingProduct != "whatsapp" || payload.To != "14155552671" || payload.Type != "text" || payload.Text.Body != "Hello from LISA" {
 				t.Errorf("unexpected WhatsApp payload: %#v", payload)
 			}
 			_, _ = writer.Write([]byte(`{"messages":[{"id":"wamid.1"}]}`))
@@ -44,7 +44,7 @@ func TestSendWhatsAppAndSMSUseConfiguredProviderAPIs(t *testing.T) {
 			if err := request.ParseForm(); err != nil {
 				t.Errorf("parse Twilio form: %v", err)
 			}
-			if request.Form.Get("From") != "+14155550100" || request.Form.Get("To") != "+14155552671" || request.Form.Get("Body") != "Hello from JARVIS" {
+			if request.Form.Get("From") != "+14155550100" || request.Form.Get("To") != "+14155552671" || request.Form.Get("Body") != "Hello from LISA" {
 				t.Errorf("unexpected Twilio form: %#v", request.Form)
 			}
 			_, _ = writer.Write([]byte(`{"sid":"SM123"}`))
@@ -77,11 +77,11 @@ func TestSendWhatsAppAndSMSUseConfiguredProviderAPIs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	whatsAppID, err := manager.SendWhatsAppMessage(context.Background(), "+14155552671", "Hello from JARVIS")
+	whatsAppID, err := manager.SendWhatsAppMessage(context.Background(), "+14155552671", "Hello from LISA")
 	if err != nil || whatsAppID != "wamid.1" {
 		t.Fatalf("WhatsApp result = %q, error = %v", whatsAppID, err)
 	}
-	smsID, err := manager.SendSMS(context.Background(), "+14155552671", "Hello from JARVIS")
+	smsID, err := manager.SendSMS(context.Background(), "+14155552671", "Hello from LISA")
 	if err != nil || smsID != "SM123" {
 		t.Fatalf("SMS result = %q, error = %v", smsID, err)
 	}

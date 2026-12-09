@@ -8,9 +8,9 @@ import (
 var Logger *log.Logger
 
 func init() {
-	f, err := os.OpenFile("jarvis.log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
+	f, err := os.OpenFile("lisa.log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
 	if err != nil {
-		Logger = log.New(os.Stderr, "jarvis ", log.LstdFlags)
+		Logger = log.New(os.Stderr, "lisa ", log.LstdFlags)
 		return
 	}
 	Logger = log.New(f, "", log.LstdFlags|log.Lmicroseconds)

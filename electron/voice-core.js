@@ -3,7 +3,7 @@
   if (typeof module !== "undefined" && module.exports) {
     module.exports = voiceCore;
   } else {
-    root.JarvisVoiceCore = voiceCore;
+    root.LisaVoiceCore = voiceCore;
   }
 })(globalThis, () => {
   const TARGET_SAMPLE_RATE = 16000;
@@ -16,7 +16,6 @@
     communicationMode: "one-way",
     voiceEngine: "auto",
     duckAudioOnVoice: true,
-    whisperModel: "base",
     microphoneDeviceId: "",
     transcriptionVocabulary: "",
     preRollMs: 320,
@@ -54,12 +53,12 @@
   }
 
   function isStandbyPhrase(value) {
-    return /^(?:bye|goodbye)(?:\s+jarvis)?$/u.test(normalizeSpeechText(value));
+    return /^(?:bye|goodbye)(?:\s+lisa)?$/u.test(normalizeSpeechText(value));
   }
 
   function isValidTranscript(value) {
     const text = sanitizeTranscript(value);
-    // Reject non-Latin/non-Devanagari stray script hallucinations from Whisper auto-detect on noise
+    // Reject unrelated scripts that can appear when speech recognition guesses from noise.
     if (/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\u0400-\u04ff\u0600-\u06ff\u0e00-\u0e7f♪♫]/u.test(text)) {
       return false;
     }
@@ -157,11 +156,10 @@
     if (saved.communicationMode === "one-way" || saved.communicationMode === "two-way") {
       preferences.communicationMode = saved.communicationMode;
     }
-    if (saved.voiceEngine === "auto" || saved.voiceEngine === "offline" || saved.voiceEngine === "gemini") {
+    if (saved.voiceEngine === "auto" || saved.voiceEngine === "offline" || saved.voiceEngine === "online") {
       preferences.voiceEngine = saved.voiceEngine;
-    }
-    if (saved.whisperModel === "base" || saved.whisperModel === "small") {
-      preferences.whisperModel = saved.whisperModel;
+    } else if (saved.voiceEngine === "gemini") {
+      preferences.voiceEngine = "online";
     }
     if (typeof saved.microphoneDeviceId === "string" && saved.microphoneDeviceId.length <= 512) {
       preferences.microphoneDeviceId = saved.microphoneDeviceId;
@@ -192,11 +190,11 @@
 
   function updateVoicePreference(current, key, value) {
     if (!Object.hasOwn(VOICE_PREFERENCE_DEFAULTS, key)) {
-      throw new Error("Unsupported JARVIS voice preference.");
+      throw new Error("Unsupported LISA voice preference.");
     }
     const next = normalizeVoicePreferences({ ...current, [key]: value });
     if (next[key] !== value) {
-      throw new Error(`Invalid value for JARVIS preference ${key}.`);
+      throw new Error(`Invalid value for LISA preference ${key}.`);
     }
     return next;
   }
@@ -632,7 +630,7 @@
 
   function extractWakeCommand(value) {
     const text = String(value || "").normalize("NFKC").trim();
-    const pattern = /^(?:(?:(?:hey|hi|okay|ok|hay|here'?s|here\s+is|he'?s|he\s+is|हे|है)[\s,.:;!?।-]*)?(?:jarvis|jervis|jarvice|javis|jarves|jarbis|jarvas|jarvish|jaarvish|jarwis|jarviss|jarviz|zavis|service|sarvis|charvis|travis|जार्विस)|hejaarvish|hejarvis|hajarvis|heads\s+are\s+wish|he\s+is\s+our\s+wish|(?:hey|here'?s|here\s+is)[\s,]+(?:our|are|a)\s+wis)(?=$|[\s,.;:!?।-])/iu;
+    const pattern = /^(?:(?:(?:hey|hi|okay|ok|hay|here'?s|here\s+is|he'?s|he\s+is|हे|है)[\s,.:;!?।-]*)?(?:lisa|liza|leeza|leesa|lises|lissah|lisah|lisas|lisar|lisel|helisa|halisa|लीसा)|heelisa|helisa|halisa|heads\s+are\s+wish|he\s+is\s+our\s+wish|(?:hey|here'?s|here\s+is)[\s,]+(?:our|are|a)\s+wis)(?=$|[\s,.;:!?।-])/iu;
     const match = pattern.exec(text);
     const wakeEnd = match ? match.index + match[0].length : fuzzyWakeEnd(text);
     if (wakeEnd < 0) {
@@ -668,7 +666,7 @@
     let word;
     for (let index = 0; index < 2 && (word = wordPattern.exec(text)); index += 1) {
       const letters = word[0].toLocaleLowerCase().replace(/'/g, "");
-      if (letters.length >= 4 && letters.length <= 8 && editDistance(letters, "jarvis") <= 2) {
+      if (letters.length >= 4 && letters.length <= 8 && editDistance(letters, "lisa") <= 2) {
         return word.index + word[0].length;
       }
     }
@@ -715,7 +713,7 @@
     return output;
   }
 
-  function prepareSpeechAudioForWhisper(samples, sampleRate = TARGET_SAMPLE_RATE, options = {}) {
+  function prepareSpeechAudio(samples, sampleRate = TARGET_SAMPLE_RATE, options = {}) {
     if (!(samples instanceof Float32Array) || samples.length === 0) {
       return samples;
     }
@@ -728,7 +726,7 @@
     }
     let gain = 1;
     if (options.amplifyQuiet && peak >= 0.003 && peak < 0.45) {
-      // VAD has isolated this utterance; rescue quiet speech for Whisper.
+      // VAD has isolated this utterance; gently recover low-level speech.
       gain = Math.min(6, 0.55 / peak);
     } else if (peak >= 0.02 && peak < 0.45) {
       gain = Math.min(2.2, 0.55 / peak);
@@ -885,7 +883,7 @@
     setMediaPlaying(playing) {
       this.mediaPlaying = Boolean(playing);
       if (this.mediaPlaying) {
-        this.threshold = Math.max(this.threshold, this.baseThreshold * 2.2, 0.026);
+          this.threshold = Math.max(this.threshold, this.baseThreshold * 2.5, 0.006);
       } else {
         this.threshold = Math.max(this.baseThreshold, this.noiseFloor * 2.4);
       }
@@ -930,17 +928,17 @@
       const rms = Math.sqrt(sum / samples.length);
       if (this.adaptive && !this.active) {
         if (this.noiseFloor === 0) {
-          this.noiseFloor = Math.min(rms, this.baseThreshold * 0.5);
+            this.noiseFloor = Math.min(rms, this.baseThreshold * 0.25);
         } else {
           // Track changing room noise while adapting much more slowly upward,
           // so a voice onset is not immediately learned as background noise.
           const rate = rms < this.noiseFloor ? 0.12 : 0.05;
           this.noiseFloor = this.noiseFloor * (1 - rate) + rms * rate;
         }
-        this.threshold = Math.max(this.baseThreshold, Math.min(0.055, this.noiseFloor * 2.4));
+          this.threshold = Math.max(this.baseThreshold, Math.min(0.03, this.noiseFloor * 2.4));
       }
       if (this.mediaPlaying) {
-        this.threshold = Math.max(this.threshold, this.baseThreshold * 2.2, 0.026);
+          this.threshold = Math.max(this.threshold, this.baseThreshold * 2.5, 0.006);
       }
       const voiced = rms >= this.threshold;
       this.lastFrameVoiced = voiced;
@@ -1077,7 +1075,7 @@
       return false;
     }
     // Never suppress explicit commands or wake-word triggers
-    if (/\bjarvis\b/i.test(heard) || /^(pause|play|resume|stop|next|previous|volume|mute|unmute|open|close|launch|start|focus|switch|minimize|maximize|restore|send|search|type|click|roko|band|agla|pichla)\b/i.test(heard)) {
+    if (/\blisa\b/i.test(heard) || /^(pause|play|resume|stop|next|previous|volume|mute|unmute|open|close|launch|start|focus|switch|minimize|maximize|restore|send|search|type|click|roko|band|agla|pichla)\b/i.test(heard)) {
       return false;
     }
     const mediaText = normalizeSpeechText(`${mediaSession.title || ""} ${mediaSession.artist || ""}`);
@@ -1155,7 +1153,7 @@
     normalizeCommand,
     normalizeVoicePreferences,
     normalizeSpeechText,
-    prepareSpeechAudioForWhisper,
+    prepareSpeechAudio,
     sanitizeTranscript,
     resolveConversationCommand,
     resemblesEcho,

@@ -1,56 +1,17 @@
 const { spawn } = require("node:child_process");
-const crypto = require("node:crypto");
-const fs = require("node:fs/promises");
-const http = require("node:http");
-const net = require("node:net");
-const os = require("node:os");
 const path = require("node:path");
 const readline = require("node:readline");
+const fs = require("node:fs/promises");
 
-const maxAudioBytes = 1024 * 1024;
 const maxOutputBytes = 64 * 1024;
 const maxQueuedSpeech = 16;
 
-function audioBufferFromIPC(wav) {
-  if (Buffer.isBuffer(wav)) {
-    return wav;
-  }
-  if (wav instanceof ArrayBuffer) {
-    return Buffer.from(wav);
-  }
-  if (ArrayBuffer.isView(wav)) {
-    return Buffer.from(wav.buffer, wav.byteOffset, wav.byteLength);
-  }
-  throw new Error("Voice input must arrive as an ArrayBuffer or byte array.");
-}
-
-function isMonoPcm16kWav(audio) {
-  return audio.length >= 44 &&
-    audio.toString("ascii", 0, 4) === "RIFF" &&
-    audio.readUInt32LE(4) === audio.length - 8 &&
-    audio.toString("ascii", 8, 12) === "WAVE" &&
-    audio.toString("ascii", 12, 16) === "fmt " &&
-    audio.readUInt32LE(16) === 16 &&
-    audio.readUInt16LE(20) === 1 &&
-    audio.readUInt16LE(22) === 1 &&
-    audio.readUInt32LE(24) === 16000 &&
-    audio.readUInt32LE(28) === 32000 &&
-    audio.readUInt16LE(32) === 2 &&
-    audio.readUInt16LE(34) === 16 &&
-    audio.toString("ascii", 36, 40) === "data" &&
-    audio.readUInt32LE(40) === audio.length - 44;
-}
-
 class VoiceRuntime {
-  constructor({ voiceDirectory, onState = () => {}, spawnProcess = spawn, platform = process.platform, keepModelLoaded = false, ttsEnabled = true }) {
-    this.voiceDirectory = voiceDirectory;
+  constructor({ onState = () => {}, spawnProcess = spawn, platform = process.platform, ttsEnabled = true } = {}) {
     this.onState = onState;
     this.spawnProcess = spawnProcess;
     this.platform = platform;
-    this.keepModelLoaded = keepModelLoaded;
     this.ttsEnabled = ttsEnabled;
-    this.whisperServer = null;
-    this.whisperServerStart = null;
     this.environment = { ...process.env };
     this.speechProcess = null;
     this.speechQueue = [];
@@ -60,15 +21,7 @@ class VoiceRuntime {
     this.speechServerDead = true;
     this.speechServerReady = null;
     this.speechPending = null;
-    this.binaryPath = "";
-    this.modelPath = "";
-    this.modelPaths = {};
-    this.selectedModel = "base";
     this.sapiVoice = "";
-    this.whisperActive = 0;
-    this.whisperLast = { status: "idle" };
-    this.whisperFallbackReason = "";
-    this.whisperServerUnavailableReason = "";
     this.speechLast = { status: "idle" };
   }
 
@@ -82,128 +35,29 @@ class VoiceRuntime {
       try {
         contents = await fs.readFile(dotenvPath, "utf8");
       } catch (error) {
-        if (error.code === "ENOENT") {
-          continue;
-        }
+        if (error.code === "ENOENT") continue;
         throw new Error(`Could not read voice configuration: ${error.message}`);
       }
-      for (const line of contents.split(/\r?\n/)) {
-        const match = /^\s*(JARVIS_WHISPER_PATH|JARVIS_WHISPER_MODEL|JARVIS_WHISPER_BASE_MODEL|JARVIS_WHISPER_SMALL_MODEL|JARVIS_WHISPER_THREADS|JARVIS_WHISPER_GPU_LAYERS|JARVIS_WHISPER_HINGLISH_LANGUAGE|JARVIS_WHISPER_NO_SPEECH_THRESHOLD|JARVIS_WHISPER_TIMEOUT_SECONDS|JARVIS_SAPI_VOICE|GEMINI_API_KEY|GEMINI_LIVE_MODEL)\s*=\s*(.*?)\s*$/.exec(line);
-        if (!match || this.environment[match[1]]) {
-          continue;
+      for (const line of contents.split(/\r?\n/u)) {
+        const match = /^\s*(LISA_SAPI_VOICE|LISA_VOICE_DEBUG|GEMINI_API_KEY|GEMINI_LIVE_MODEL)\s*=\s*(.*?)\s*$/u.exec(line);
+        if (match && !this.environment[match[1]]) {
+          this.environment[match[1]] = match[2].replace(/^(?:'|")(.*)(?:'|")$/u, "$1");
         }
-        this.environment[match[1]] = match[2].replace(/^(['"])(.*)\1$/, "$2");
       }
     }
-
-    this.binaryPath = this.environment.JARVIS_WHISPER_PATH ||
-      path.join(this.voiceDirectory, this.platform === "win32" ? "whisper-cli.exe" : "whisper-cli");
-    const configuredModel = (this.environment.JARVIS_WHISPER_MODEL || "base").trim();
-    const legacyModelPath = configuredModel === "base" || configuredModel === "small" ? "" : configuredModel;
-    this.modelPaths = {
-      base: this.environment.JARVIS_WHISPER_BASE_MODEL ||
-        legacyModelPath || path.join(this.voiceDirectory, "ggml-base.bin"),
-      small: this.environment.JARVIS_WHISPER_SMALL_MODEL ||
-        path.join(this.voiceDirectory, "ggml-small.bin"),
-    };
-    this.selectedModel = configuredModel === "small" ? "small" : "base";
-    this.modelPath = this.modelPaths[this.selectedModel];
-    const configuredThreads = this.environment.JARVIS_WHISPER_THREADS || "4";
-    if (!/^\d+$/.test(configuredThreads) || Number(configuredThreads) < 1 || Number(configuredThreads) > 16) {
-      throw new Error("JARVIS_WHISPER_THREADS must be an integer between 1 and 16.");
-    }
-    this.whisperThreads = Number(configuredThreads);
-    const configuredGpuLayers = this.environment.JARVIS_WHISPER_GPU_LAYERS || "0";
-    if (!/^\d+$/.test(configuredGpuLayers) || Number(configuredGpuLayers) > 32) {
-      throw new Error("JARVIS_WHISPER_GPU_LAYERS must be an integer between 0 and 32.");
-    }
-    this.whisperGpuLayers = Number(configuredGpuLayers);
-    this.hinglishLanguage = this.environment.JARVIS_WHISPER_HINGLISH_LANGUAGE || "auto";
-    if (!["auto", "en", "hi"].includes(this.hinglishLanguage)) {
-      throw new Error("JARVIS_WHISPER_HINGLISH_LANGUAGE must be auto, en, or hi.");
-    }
-    this.noSpeechThreshold = this.environment.JARVIS_WHISPER_NO_SPEECH_THRESHOLD || "0.6";
-    if (!/^(?:0(?:\.\d+)?|1(?:\.0+)?)$/.test(this.noSpeechThreshold)) {
-      throw new Error("JARVIS_WHISPER_NO_SPEECH_THRESHOLD must be between 0 and 1.");
-    }
-    const configuredTimeout = this.environment.JARVIS_WHISPER_TIMEOUT_SECONDS || "90";
-    if (!/^\d+$/.test(configuredTimeout) || Number(configuredTimeout) < 30 || Number(configuredTimeout) > 180) {
-      throw new Error("JARVIS_WHISPER_TIMEOUT_SECONDS must be an integer between 30 and 180.");
-    }
-    this.transcriptionTimeoutMs = Number(configuredTimeout) * 1000;
-    this.sapiVoice = this.environment.JARVIS_SAPI_VOICE || "";
-    await fs.mkdir(this.voiceDirectory, { recursive: true });
-  }
-
-  async modelAvailability() {
-    const models = {};
-    for (const [name, filePath] of Object.entries(this.modelPaths)) {
-      try {
-        await fs.access(filePath);
-        models[name] = true;
-      } catch {
-        models[name] = false;
-      }
-    }
-    return models;
-  }
-
-  async selectModel(model) {
-    if (model !== "base" && model !== "small") {
-      throw new Error("Select the Whisper Base or Small model.");
-    }
-    try {
-      await fs.access(this.modelPaths[model]);
-    } catch {
-      throw new Error(`Whisper ${model} is not installed. Run .\\install-whisper.ps1 -Model ${model}.`);
-    }
-    this.selectedModel = model;
-    this.modelPath = this.modelPaths[model];
-    if (this.keepModelLoaded && this.whisperServer && this.whisperServer.modelPath !== this.modelPath) {
-      void this.stopWhisperServer();
-    }
-    return this.modelPath;
+    this.sapiVoice = this.environment.LISA_SAPI_VOICE || "";
   }
 
   async availability() {
-    if (this.platform !== "win32") {
-      return { available: false, message: "The configured offline voice runtime currently targets Windows." };
-    }
-    for (const filePath of [this.binaryPath, this.modelPath]) {
-      try {
-        await fs.access(filePath);
-      } catch {
-        return {
-          available: false,
-          message: "Install whisper.cpp and a multilingual Whisper model; see electron/README.md.",
-        };
-      }
-    }
-    return {
-      available: true,
-      message: this.ttsEnabled
-        ? "Offline Whisper and Windows SAPI are ready."
-        : "Offline Whisper streaming STT is ready (one-way silent mode).",
-    };
+    return this.platform === "win32"
+      ? { available: this.ttsEnabled, message: this.ttsEnabled ? "Windows SAPI is ready." : "Windows SAPI is disabled in one-way mode." }
+      : { available: false, message: "Windows SAPI speech output is available on Windows only." };
   }
 
   async diagnostics() {
     return {
       ...(await this.availability()),
-      executablePath: this.binaryPath,
-      selectedModel: this.selectedModel,
-      modelPath: this.modelPath,
-      warmServerRunning: Boolean(this.whisperServer && this.whisperServer.child && this.whisperServer.child.exitCode === null),
-      warmServerAvailable: await this.whisperServerAvailable(),
       ttsEnabled: this.ttsEnabled,
-      models: await this.modelAvailability(),
-      acceleration: await this.whisperAcceleration(),
-      whisper: {
-        active: this.whisperActive > 0,
-        activeCount: this.whisperActive,
-        fallbackReason: this.whisperFallbackReason,
-        last: { ...this.whisperLast },
-      },
       speech: {
         active: Boolean(this.speechProcess || this.speechPump),
         queued: this.speechQueue.length,
@@ -211,313 +65,6 @@ class VoiceRuntime {
       },
     };
   }
-
-  async whisperAcceleration() {
-    try {
-      const files = await fs.readdir(path.dirname(this.binaryPath));
-      const cudaBackendLibraryFound = files.some((file) => /^ggml-cuda.*\.dll$/i.test(file));
-      return {
-        cudaBackendLibraryFound,
-        gpuLayers: this.whisperGpuLayers,
-        message: cudaBackendLibraryFound
-          ? this.whisperGpuLayers > 0
-            ? `${this.whisperGpuLayers} Whisper layers configured for CUDA; active device selection is not confirmed.`
-            : "CUDA backend found, but GPU offload is disabled (JARVIS_WHISPER_GPU_LAYERS=0)."
-          : "No ggml CUDA backend DLL found beside Whisper; CUDA acceleration is not available.",
-      };
-    } catch (error) {
-      if (error.code === "ENOENT") {
-        return { cudaBackendLibraryFound: false, message: "Whisper directory is unavailable." };
-      }
-      throw error;
-    }
-  }
-
-  async transcribe(wav, language = "auto", vocabulary = "") {
-    if (!["auto", "en", "hi"].includes(language)) {
-      throw new Error("Offline speech language must be auto, en, or hi.");
-    }
-    const audio = audioBufferFromIPC(wav);
-    if (audio.length > maxAudioBytes || !isMonoPcm16kWav(audio)) {
-      throw new Error("Voice input must be a valid 16 kHz mono 16-bit PCM WAV recording under 1 MiB.");
-    }
-    const runtime = await this.availability();
-    if (!runtime.available) {
-      throw new Error(runtime.message);
-    }
-    const terms = String(vocabulary || "").replace(/[\r\n]+/gu, " ").trim();
-    if (terms.length > 256) {
-      throw new Error("Personal transcription vocabulary must be 256 characters or fewer.");
-    }
-    const prompt = terms
-      ? `Recognize these user-provided names and terms only when spoken: ${terms}`
-      : "";
-    const scratchDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "jarvis-voice-"));
-    const audioPath = path.join(scratchDirectory, `${crypto.randomUUID()}.wav`);
-    try {
-      await fs.writeFile(audioPath, audio, { flag: "wx", mode: 0o600 });
-      if (this.keepModelLoaded && await this.whisperServerAvailable()) {
-        try {
-          const transcript = await this.transcribeWithServer(audioPath, language, prompt);
-          this.whisperFallbackReason = "";
-          return transcript;
-        } catch (error) {
-          this.whisperFallbackReason = error.message;
-        }
-      }
-      const transcript = await this.runWhisper(audioPath, language, prompt);
-      if (this.whisperFallbackReason) {
-        this.whisperLast = { ...this.whisperLast, fallbackReason: this.whisperFallbackReason };
-      }
-      return transcript;
-    } finally {
-      await fs.rm(scratchDirectory, { recursive: true, force: true });
-    }
-  }
-
-  whisperServerBinary() {
-    return path.join(path.dirname(this.binaryPath), this.platform === "win32" ? "whisper-server.exe" : "whisper-server");
-  }
-
-  async whisperServerAvailable() {
-    try {
-      await fs.access(this.whisperServerBinary());
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  prewarmWhisper() {
-    if (!this.keepModelLoaded) {
-      return Promise.resolve();
-    }
-    return this.ensureWhisperServer().catch((error) => {
-      this.whisperFallbackReason = error.message;
-      this.whisperServerUnavailableReason = error.message;
-    });
-  }
-
-  async ensureWhisperServer() {
-    if (!(await this.whisperServerAvailable())) {
-      const reason = "Persistent Whisper server is not installed; using whisper-cli.";
-      this.whisperServerUnavailableReason = reason;
-      throw new Error(reason);
-    }
-    if (this.whisperServer && this.whisperServer.modelPath === this.modelPath &&
-        this.whisperServer.child.exitCode === null && !this.whisperServer.child.killed) {
-      return this.whisperServer;
-    }
-    if (this.whisperServerStart) {
-      return this.whisperServerStart;
-    }
-    this.whisperServerStart = this.startWhisperServer().finally(() => {
-      this.whisperServerStart = null;
-    });
-    return this.whisperServerStart;
-  }
-
-  async startWhisperServer() {
-    await this.stopWhisperServer();
-    const serverBinary = this.whisperServerBinary();
-    await fs.access(serverBinary);
-    const port = await findFreePort(18766);
-    const threads = Math.max(2, Math.min(8, this.whisperThreads || 6));
-    const child = this.spawnProcess(serverBinary, [
-      "-m", this.modelPath,
-      "-l", "auto",
-      "-t", String(threads),
-      "-ngl", String(this.whisperGpuLayers || 0),
-      "-nt",
-      "-sns",
-      "-bs", "1",
-      "-bo", "1",
-      "-mc", "0",
-      "-nf",
-      "--host", "127.0.0.1",
-      "--port", String(port),
-    ], { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
-    let serverStderr = "";
-    if (child.stderr) {
-      child.stderr.setEncoding("utf8");
-      child.stderr.on("data", (chunk) => {
-        serverStderr = (serverStderr + chunk).slice(-2048);
-      });
-    }
-    const server = { child, port, modelPath: this.modelPath };
-    this.whisperServer = server;
-    child.once("exit", (code) => {
-      if (this.whisperServer === server) {
-        this.whisperServer = null;
-      }
-      if (code && code !== 0) {
-        console.error(`[JARVIS Whisper] Server exited with code ${code}${serverStderr ? `: ${serverStderr.trim()}` : ""}`);
-      }
-    });
-    try {
-      await waitForPort(port, 20000);
-    } catch (error) {
-      child.kill();
-      if (this.whisperServer === server) {
-        this.whisperServer = null;
-      }
-      throw new Error(`${error.message}${serverStderr ? ` (${serverStderr.trim().slice(0, 200)})` : ""}`);
-    }
-    return server;
-  }
-
-  async stopWhisperServer() {
-    const server = this.whisperServer;
-    this.whisperServer = null;
-    if (!server) {
-      return;
-    }
-    server.child.kill();
-  }
-
-  async transcribeWithServer(audioPath, language, prompt = "") {
-    const server = await this.ensureWhisperServer();
-    const audio = await fs.readFile(audioPath);
-    const startedAt = Date.now();
-    const spokenLanguage = language || "auto";
-    this.whisperActive += 1;
-    this.whisperLast = {
-      status: "running",
-      engine: "whisper-server",
-      startedAt: new Date(startedAt).toISOString(),
-      model: this.selectedModel,
-      language: spokenLanguage,
-    };
-    try {
-      const fields = [
-        ["response_format", "json"],
-        ["temperature", "0"],
-        ["language", spokenLanguage],
-      ];
-      if (prompt) {
-        fields.push(["prompt", prompt]);
-      }
-      const body = multipartBody(fields, audio);
-      const responseText = await httpPost(
-        server.port,
-        "/inference",
-        `multipart/form-data; boundary=${body.boundary}`,
-        body.payload,
-      );
-      const parsed = JSON.parse(responseText);
-      const transcript = String(parsed.text || "")
-        .replace(/\[[^\]]*\]/g, " ")
-        .replace(/\([^)]*\)/g, " ")
-        .replace(/\s+/g, " ")
-        .trim();
-      this.whisperLast = {
-        ...this.whisperLast,
-        status: "completed",
-        finishedAt: new Date().toISOString(),
-        durationMs: Date.now() - startedAt,
-        transcriptChars: transcript.length,
-        error: "",
-      };
-      return transcript;
-    } catch (error) {
-      this.whisperLast = {
-        ...this.whisperLast,
-        status: "failed",
-        finishedAt: new Date().toISOString(),
-        durationMs: Date.now() - startedAt,
-        error: error.message,
-      };
-      throw error;
-    } finally {
-      this.whisperActive = Math.max(0, this.whisperActive - 1);
-    }
-  }
-
-  runWhisper(audioPath, language, prompt = "") {
-    return new Promise((resolve, reject) => {
-      const startedAt = Date.now();
-      const threads = Math.max(2, Math.min(8, this.whisperThreads || 6));
-      const args = [
-        "-m", this.modelPath,
-        "-f", audioPath,
-        "-l", language,
-        "-t", String(threads),
-        "-ngl", String(this.whisperGpuLayers || 0),
-        "-nth", this.noSpeechThreshold || "0.6",
-        "-et", "2.4",
-        "-bs", "1",
-        "-bo", "1",
-        "-sns",
-        "-nt",
-        "-np",
-        "-mc", "0",
-        "-nf",
-      ];
-      if (prompt) {
-        args.push("--prompt", prompt);
-      }
-      const child = this.spawnProcess(this.binaryPath, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
-      let stdout = "";
-      let stderr = "";
-      let settled = false;
-      this.whisperActive += 1;
-      this.whisperLast = {
-        status: "running",
-        engine: "whisper-cli",
-        startedAt: new Date(startedAt).toISOString(),
-        model: this.selectedModel,
-        language,
-      };
-      const timeout = setTimeout(() => {
-        child.kill();
-        finish(new Error("Offline speech recognition timed out."));
-      }, this.transcriptionTimeoutMs || 90000);
-      const finish = (error, value) => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        clearTimeout(timeout);
-        this.whisperActive = Math.max(0, this.whisperActive - 1);
-        this.whisperLast = {
-          ...this.whisperLast,
-          status: error ? "failed" : "completed",
-          finishedAt: new Date().toISOString(),
-          durationMs: Date.now() - startedAt,
-          transcriptChars: typeof value === "string" ? value.length : 0,
-          error: error ? error.message : "",
-        };
-        if (error) {
-          reject(error);
-        } else {
-          resolve(value);
-        }
-      };
-      child.stdout.setEncoding("utf8");
-      child.stderr.setEncoding("utf8");
-      child.stdout.on("data", (chunk) => {
-        stdout = (stdout + chunk).slice(-maxOutputBytes);
-      });
-      child.stderr.on("data", (chunk) => {
-        stderr = (stderr + chunk).slice(-maxOutputBytes);
-      });
-      child.once("error", (error) => finish(new Error(`Could not start whisper.cpp: ${error.message}`)));
-      child.once("close", (code) => {
-        if (code !== 0) {
-          finish(new Error(`whisper.cpp failed${stderr.trim() ? `: ${stderr.trim()}` : ` (exit ${code})`}`));
-          return;
-        }
-        const transcript = stdout
-          .split(/\r?\n/)
-          .map((line) => line.replace(/^\s*\[[^\]]+\]\s*/, "").trim())
-          .filter(Boolean)
-          .join(" ")
-          .trim();
-        finish(null, transcript);
-      });
-    });
-  }
-
   speak(text) {
     if (!this.ttsEnabled) {
       return Promise.resolve();
@@ -578,7 +125,7 @@ class VoiceRuntime {
 
   // A single long-lived PowerShell host speaks every utterance, avoiding a
   // ~1s process startup per sentence. Requests are JSON lines on stdin;
-  // JARVIS_READY/JARVIS_DONE/JARVIS_ERROR markers come back on stdout.
+  // LISA_READY/LISA_DONE/LISA_ERROR markers come back on stdout.
   static get speechServerScript() {
     return [
       "$ErrorActionPreference = 'Continue'",
@@ -586,7 +133,7 @@ class VoiceRuntime {
       "  Add-Type -AssemblyName System.Speech",
       "  $synth = New-Object System.Speech.Synthesis.SpeechSynthesizer",
       "  $synth.Rate = 1",
-      "  [Console]::Out.WriteLine('JARVIS_READY')",
+      "  [Console]::Out.WriteLine('LISA_READY')",
       "  [Console]::Out.Flush()",
       "  while ($true) {",
       "    $line = [Console]::In.ReadLine()",
@@ -604,15 +151,15 @@ class VoiceRuntime {
       "        if ($installed) { try { $synth.SelectVoice($installed.VoiceInfo.Name) } catch {} }",
       "      }",
       "      $synth.Speak($text)",
-      "      [Console]::Out.WriteLine('JARVIS_DONE')",
+      "      [Console]::Out.WriteLine('LISA_DONE')",
       "    } catch {",
-      "      [Console]::Out.WriteLine('JARVIS_ERROR:' + $_.Exception.Message)",
+      "      [Console]::Out.WriteLine('LISA_ERROR:' + $_.Exception.Message)",
       "    }",
       "    [Console]::Out.Flush()",
       "  }",
       "  $synth.Dispose()",
       "} catch {",
-      "  [Console]::Out.WriteLine('JARVIS_ERROR:' + $_.Exception.Message)",
+      "  [Console]::Out.WriteLine('LISA_ERROR:' + $_.Exception.Message)",
       "  [Console]::Out.Flush()",
       "}",
     ].join("\n");
@@ -726,7 +273,7 @@ class VoiceRuntime {
 
   handleSpeechServerLine(child, line) {
     const ready = this.speechServerReady;
-    if (line === "JARVIS_READY" && ready && ready.child === child) {
+    if (line === "LISA_READY" && ready && ready.child === child) {
       ready.resolve(child);
       return;
     }
@@ -734,12 +281,12 @@ class VoiceRuntime {
     if (!pending || pending.child !== child) {
       return;
     }
-    if (line === "JARVIS_DONE") {
+    if (line === "LISA_DONE") {
       this.speechPending = null;
       pending.finish();
-    } else if (line.startsWith("JARVIS_ERROR:")) {
+    } else if (line.startsWith("LISA_ERROR:")) {
       this.speechPending = null;
-      pending.finish(new Error(line.slice("JARVIS_ERROR:".length).trim() || "Windows SAPI speech failed."));
+      pending.finish(new Error(line.slice("LISA_ERROR:".length).trim() || "Windows SAPI speech failed."));
     }
   }
 
@@ -809,96 +356,7 @@ class VoiceRuntime {
 
   close() {
     this.interrupt();
-    void this.stopWhisperServer();
   }
-}
-
-function findFreePort(preferredPort = 18766) {
-  return new Promise((resolve) => {
-    const probe = net.createServer();
-    probe.unref();
-    probe.once("error", () => {
-      const ephemeral = net.createServer();
-      ephemeral.unref();
-      ephemeral.once("error", () => resolve(preferredPort));
-      ephemeral.listen(0, "127.0.0.1", () => {
-        const { port } = ephemeral.address();
-        ephemeral.close(() => resolve(port));
-      });
-    });
-    probe.listen(preferredPort, "127.0.0.1", () => {
-      probe.close(() => resolve(preferredPort));
-    });
-  });
-}
-
-function waitForPort(port, timeoutMs) {
-  const startedAt = Date.now();
-  return new Promise((resolve, reject) => {
-    const attempt = () => {
-      const socket = net.connect(port, "127.0.0.1");
-      socket.once("connect", () => {
-        socket.end();
-        resolve();
-      });
-      socket.once("error", () => {
-        socket.destroy();
-        if (Date.now() - startedAt > timeoutMs) {
-          reject(new Error("The Whisper server did not open its port in time."));
-          return;
-        }
-        setTimeout(attempt, 100);
-      });
-    };
-    attempt();
-  });
-}
-
-function multipartBody(fields, audio) {
-  const boundary = `jarvis${crypto.randomUUID().replace(/-/g, "")}`;
-  const chunks = [];
-  for (const [name, value] of fields) {
-    chunks.push(Buffer.from(
-      `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`,
-    ));
-  }
-  chunks.push(Buffer.from(
-    `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="speech.wav"\r\nContent-Type: audio/wav\r\n\r\n`,
-  ));
-  chunks.push(audio);
-  chunks.push(Buffer.from(`\r\n--${boundary}--\r\n`));
-  return { boundary, payload: Buffer.concat(chunks) };
-}
-
-function httpPost(port, requestPath, contentType, payload) {
-  return new Promise((resolve, reject) => {
-    const request = http.request({
-      hostname: "127.0.0.1",
-      port,
-      path: requestPath,
-      method: "POST",
-      headers: {
-        "Content-Type": contentType,
-        "Content-Length": payload.length,
-      },
-    }, (response) => {
-      const chunks = [];
-      response.on("data", (chunk) => chunks.push(chunk));
-      response.on("end", () => {
-        const text = Buffer.concat(chunks).toString("utf8");
-        if (response.statusCode !== 200) {
-          reject(new Error(`Whisper server returned HTTP ${response.statusCode}.`));
-          return;
-        }
-        resolve(text);
-      });
-    });
-    request.setTimeout(30000, () => {
-      request.destroy(new Error("The warm Whisper request timed out."));
-    });
-    request.once("error", reject);
-    request.end(payload);
-  });
 }
 
 module.exports = { VoiceRuntime };
