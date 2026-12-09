@@ -100,6 +100,10 @@ let reorderedAudioFrames = 0;
 let clippedSamples = 0;
 let analyzedAudioSamples = 0;
 let captureRetryCount = 0;
+let captureRecoveryTimer;
+let captureHealthyTimer;
+let captureTrackMuteTimer;
+let commandExecutionKeys = new Set();
 let manualDictation = false;
 let dictationFinalizing = false;
 let dictationChunks = [];
@@ -872,6 +876,12 @@ async function runPerformanceDiagnostics() {
 }
 
 async function stopCapture(nextState = "Sleep", detail = "") {
+  window.clearTimeout(captureRecoveryTimer);
+  captureRecoveryTimer = undefined;
+  window.clearTimeout(captureHealthyTimer);
+  captureHealthyTimer = undefined;
+  window.clearTimeout(captureTrackMuteTimer);
+  captureTrackMuteTimer = undefined;
   const nodeToFlush = audioNode;
   if (nodeToFlush && listening) {
     nodeToFlush.port.postMessage({ type: "flush" });
@@ -990,14 +1000,18 @@ async function resumeActiveAudioContext(context) {
 }
 
 function scheduleCaptureRecovery({ trackEnded = false, workletTimeout = false, deviceUnavailable = false } = {}) {
+  if (captureRecoveryTimer) return;
   const plan = voiceCore.getCaptureRecoveryPlan({
     trackEnded,
     workletTimeout,
     deviceUnavailable,
   });
-  if (!plan.shouldRetry || captureRetryCount >= 3 ||
-      muted || !voiceSettings?.listeningEnabled) {
-    captureRetryCount = 0;
+  if (!plan.shouldRetry || muted || !voiceSettings?.listeningEnabled) {
+    return;
+  }
+  if (captureRetryCount >= 5) {
+    updatePipelineDiagnostic("microphone", "recovery stopped after five attempts; check Windows microphone access and device availability");
+    setVoiceState("Error", "Microphone recovery failed after five attempts. Check the selected input and Windows privacy settings, then retry.");
     return;
   }
   captureRetryCount += 1;
@@ -1009,14 +1023,16 @@ function scheduleCaptureRecovery({ trackEnded = false, workletTimeout = false, d
   }
   updatePipelineDiagnostic(
     "microphone",
-    `capture interrupted; retry ${captureRetryCount}/3 using ${plan.useDefaultDevice ? "system default" : "selected microphone"}`
+    `capture interrupted; retry ${captureRetryCount}/5 using ${plan.useDefaultDevice ? "system default" : "selected microphone"}`
   );
-  setVoiceState("Listening", `Restarting microphone (${captureRetryCount}/3)…`);
-  window.setTimeout(() => {
+  const delayMs = Math.max(plan.delayMs, voiceCore.getCaptureRecoveryDelay(captureRetryCount));
+  setVoiceState("Listening", `Restarting microphone (${captureRetryCount}/5) in ${Math.ceil(delayMs / 1000)}s…`);
+  captureRecoveryTimer = window.setTimeout(() => {
+    captureRecoveryTimer = undefined;
     if (!muted && voiceSettings?.listeningEnabled && !listening) {
       void startCapture();
     }
-  }, plan.delayMs);
+  }, delayMs);
 }
 
 function geminiEngineWanted() {
@@ -1355,16 +1371,26 @@ async function startCapture() {
       mediaStream = stream;
       const microphoneTrack = mediaStream.getAudioTracks()[0];
       const inputSampleRate = microphoneTrack?.getSettings?.().sampleRate;
+      const inputSettings = microphoneTrack?.getSettings?.() || {};
       const inputName = microphoneTrack?.label || "default input";
       updatePipelineDiagnostic(
         "microphone",
-        `access granted: ${inputName}${inputSampleRate ? ` (${inputSampleRate} Hz)` : ""}`,
+        `access granted: ${inputName}${inputSampleRate ? ` (${inputSampleRate} Hz)` : ""}; EC=${inputSettings.echoCancellation ?? "unknown"}, NS=${inputSettings.noiseSuppression ?? "unknown"}, AGC=${inputSettings.autoGainControl ?? "unknown"}`,
       );
       debugVoice("MIC", `Microphone connected: ${inputName}${inputSampleRate ? ` (${inputSampleRate} Hz)` : ""}`);
       microphoneTrack?.addEventListener("mute", () => {
         updatePipelineDiagnostic("microphone", "input track is muted");
+        window.clearTimeout(captureTrackMuteTimer);
+        captureTrackMuteTimer = window.setTimeout(() => {
+          if (generation === captureGeneration && microphoneTrack?.muted) {
+            void stopCapture("Listening", "Microphone input stopped; restarting capture.");
+            scheduleCaptureRecovery({ deviceUnavailable: true });
+          }
+        }, 2000);
       });
       microphoneTrack?.addEventListener("unmute", () => {
+        window.clearTimeout(captureTrackMuteTimer);
+        captureTrackMuteTimer = undefined;
         updatePipelineDiagnostic("microphone", microphoneTrack.label || "input track active");
       });
       microphoneTrack?.addEventListener("ended", () => {
@@ -1502,7 +1528,8 @@ async function startCapture() {
           resolveFirstFrame(true);
           resolveFirstFrame = undefined;
           cancelPendingFrameCheck = undefined;
-          captureRetryCount = 0;
+          window.clearTimeout(captureHealthyTimer);
+          captureHealthyTimer = window.setTimeout(() => { captureRetryCount = 0; }, 10000);
         }
         const now = Date.now();
         if (now - lastPipelineRenderAt >= 500) {
@@ -2178,6 +2205,12 @@ async function executeCommand(command, spoken = true, originalTranscript = comma
   if (!trimmed) {
     return;
   }
+  const executionKey = voiceCore.normalizeSpeechText(trimmed);
+  if (executionKey && commandExecutionKeys.has(executionKey)) {
+    updatePipelineDiagnostic("command", "duplicate command suppressed while the same action is running");
+    return;
+  }
+  if (executionKey) commandExecutionKeys.add(executionKey);
 
   activeCommandStartedAt = Date.now();
   latencyMetrics.firstAiTokenMs = null;
@@ -2232,6 +2265,7 @@ async function executeCommand(command, spoken = true, originalTranscript = comma
     document.body.dataset.execState = "failed";
     setVoiceState("Error", error.message);
   } finally {
+    if (executionKey) commandExecutionKeys.delete(executionKey);
     awaitingBackend = false;
     activeExecutions = Math.max(0, activeExecutions - 1);
     processing = activeExecutions > 0;
@@ -2609,7 +2643,13 @@ async function initializeDesktop() {
 
 if (navigator.mediaDevices?.addEventListener) {
   navigator.mediaDevices.addEventListener("devicechange", () => {
-    void refreshMicrophoneDevices().catch((error) => {
+    void Promise.all([refreshMicrophoneDevices(), navigator.mediaDevices.enumerateDevices()]).then(([, devices]) => {
+      const selected = voiceSettings?.microphoneDeviceId;
+      if (listening && selected && !devices.some((device) => device.kind === "audioinput" && device.deviceId === selected)) {
+        void stopCapture("Listening", "Selected microphone disappeared; switching to the system default.");
+        scheduleCaptureRecovery({ deviceUnavailable: true });
+      }
+    }).catch((error) => {
       setVoiceState("Error", `Could not refresh microphone devices: ${error.message}`);
     });
   });
