@@ -22,6 +22,7 @@ let voiceRuntime;
 let shrutiProvider;
 let geminiBridge;
 let geminiConnectPromise;
+let geminiAudioFramesSent = 0;
 let voiceAvailability = { available: false, message: "Voice runtime is not initialized." };
 let voicePreferences = { ...voiceCore.VOICE_PREFERENCE_DEFAULTS };
 let voiceState = "Offline";
@@ -31,9 +32,13 @@ let restartDelay = 1000;
 let isQuitting = false;
 app.setName("LISA");
 function debugVoice(tag, message) {
-  if (voiceRuntime?.environment?.LISA_VOICE_DEBUG === "true") {
+  if (["1", "true", "yes"].includes(String(voiceRuntime?.environment?.LISA_VOICE_DEBUG || "").toLowerCase())) {
     console.info(`[${tag}] ${message}`);
   }
+}
+
+function voiceDebugEnabled() {
+  return ["1", "true", "yes"].includes(String(voiceRuntime?.environment?.LISA_VOICE_DEBUG || "").toLowerCase());
 }
 const sessionDataDirectory = path.join(
   process.env.LOCALAPPDATA || app.getPath("temp"),
@@ -157,6 +162,12 @@ function audioBufferFromVoiceIPC(audio) {
 }
 
 function sendGeminiEvent(event) {
+  if (voiceDebugEnabled() &&
+    (event?.type === "user-transcript" || event?.type === "assistant-transcript") && event.final) {
+    const tag = event.type === "user-transcript" ? "TRANSCRIPT" : "GEMINI";
+    const text = voiceCore.sanitizeTranscript(event.text) || "(empty)";
+    console.info(`[${tag}] ${event.type === "assistant-transcript" ? `LISA: ${text}` : text}`);
+  }
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send("lisa:gemini-event", event);
   }
@@ -320,14 +331,17 @@ async function transcribeAudio(event, audio, language) {
       voicePreferences.transcriptionVocabulary,
     );
     const terminalTranscript = voiceCore.sanitizeTranscript(transcript);
-    if (voiceRuntime?.environment?.LISA_VOICE_DEBUG === "true") {
-      console.info(`[SHRUTI FINAL] ${terminalTranscript || "(empty)"}`);
-    }
     const last = shrutiProvider.last || {};
+    if (voiceDebugEnabled()) {
+      console.info(`[SHRUTI] Completed in ${last.durationMs ?? Date.now() - startedAt} ms${Number.isFinite(last.ttftMs) ? `; first token ${last.ttftMs} ms` : ""}`);
+      console.info(`[TRANSCRIPT] ${terminalTranscript || "(empty)"}`);
+    }
     return {
       text: transcript || "",
       totalMs: Date.now() - startedAt,
-      decodeMs: Number.isFinite(last.durationMs) ? last.durationMs : null,
+      cactusMs: Number.isFinite(last.durationMs) ? last.durationMs : null,
+      ttftMs: Number.isFinite(last.ttftMs) ? last.ttftMs : null,
+      decodeTps: Number.isFinite(last.decodeTps) ? last.decodeTps : null,
       provider: "shruti",
     };
   } catch (error) {
@@ -558,7 +572,7 @@ async function executeCommand(command, stream = false, options = {}) {
   if (typeof stream !== "boolean") {
     throw new Error("The streaming option must be a boolean.");
   }
-  if (options?.spoken === true) debugVoice("COMMAND", voiceCore.sanitizeTranscript(command));
+  if (options?.spoken === true) debugVoice("IPC", `Command dispatch: ${voiceCore.sanitizeTranscript(command)}`);
   let result;
   try {
     result = await sendAssistantRequest(
@@ -791,7 +805,7 @@ function registerIPC() {
       speechRuntime: await voiceRuntime.diagnostics(),
       diagnosticLogPath: voiceDiagnosticsPath(),
       gemini: geminiStatus(),
-      voiceDebug: voiceRuntime?.environment?.LISA_VOICE_DEBUG === "true",
+      voiceDebug: voiceDebugEnabled(),
     };
   });
   ipcMain.handle("lisa:voice-setting", async (event, key, value) => {
@@ -805,7 +819,7 @@ function registerIPC() {
       runtime: await shrutiProvider.diagnostics(),
       speechRuntime: await voiceRuntime.diagnostics(),
       gemini: geminiStatus(),
-      voiceDebug: voiceRuntime?.environment?.LISA_VOICE_DEBUG === "true",
+      voiceDebug: voiceDebugEnabled(),
     };
   });
   ipcMain.handle("lisa:voice-control", async (event, action) => {
@@ -820,18 +834,46 @@ function registerIPC() {
     checkTrustedWindow(event);
     return startGeminiSession();
   });
+  ipcMain.handle("lisa:gemini-audio-probe", (event, audio) => {
+    checkTrustedWindow(event);
+    const buffer = audioBufferFromVoiceIPC(audio);
+    if (!buffer || buffer.byteLength === 0 || buffer.byteLength > 64 * 1024) {
+      throw new Error("Gemini audio probe must be a non-empty PCM16 buffer under 64 KiB.");
+    }
+    if (!geminiBridge?.sendAudio(buffer)) {
+      throw new Error("Gemini Live did not accept the audio probe. Check that its session is ready.");
+    }
+    debugVoice("GEMINI", `Audio transport probe accepted (${buffer.byteLength} bytes of silence)`);
+    return { ok: true, bytes: buffer.byteLength };
+  });
   ipcMain.handle("lisa:gemini-stop", (event) => {
     checkTrustedWindow(event);
     stopGeminiSession();
     return { ok: true };
   });
   ipcMain.on("lisa:gemini-audio", (event, audio) => {
-    if (!isTrustedWindow(event) || !geminiBridge) {
+    if (!isTrustedWindow(event)) {
       return;
     }
     const buffer = audioBufferFromVoiceIPC(audio);
-    if (buffer && buffer.byteLength <= 512 * 1024) {
-      geminiBridge.sendAudio(buffer);
+    if (!buffer || buffer.byteLength === 0 || buffer.byteLength > 512 * 1024) {
+      sendGeminiEvent({ type: "audio-send-failed", message: "Invalid or oversized Gemini audio frame." });
+      return;
+    }
+    if (!geminiBridge) {
+      sendGeminiEvent({
+        type: "audio-send-failed",
+        message: "Gemini Live session is not available.",
+      });
+      return;
+    }
+    if (geminiBridge.sendAudio(buffer)) {
+      geminiAudioFramesSent += 1;
+      if (geminiAudioFramesSent % 50 === 0) {
+        debugVoice("GEMINI", `${geminiAudioFramesSent} audio frames accepted by the live session`);
+      }
+    } else {
+      sendGeminiEvent({ type: "audio-send-failed", message: "Gemini Live did not accept the audio frame; check session status." });
     }
   });
   ipcMain.handle("lisa:voice-diagnostic-log", writeVoiceDiagnostic);
@@ -867,6 +909,60 @@ function registerIPC() {
   ipcMain.handle("lisa:diagnostics", async (event) => {
     checkTrustedWindow(event);
     return getPerformanceDiagnostics();
+  });
+  ipcMain.handle("lisa:voice-diagnostics-export", async (event, report = {}) => {
+    checkTrustedWindow(event);
+    const finite = (value) => Number.isFinite(value) ? value : null;
+    const integer = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null;
+    const source = report && typeof report === "object" ? report : {};
+    const mic = source.microphone && typeof source.microphone === "object" ? source.microphone : {};
+    const audio = source.audio && typeof source.audio === "object" ? source.audio : {};
+    const providers = source.providers && typeof source.providers === "object" ? source.providers : {};
+    const latency = source.latency && typeof source.latency === "object" ? source.latency : {};
+    const safeReport = {
+      exportedAt: new Date().toISOString(),
+      voiceState: ["Offline", "Listening", "Speaking", "Executing", "Sleep", "Error", "Stopped"].includes(source.voiceState)
+        ? source.voiceState : "unknown",
+      listening: source.listening === true,
+      communicationMode: ["one-way", "two-way"].includes(source.communicationMode) ? source.communicationMode : "unknown",
+      voiceEngine: ["auto", "offline", "online"].includes(source.voiceEngine) ? source.voiceEngine : "unknown",
+      microphone: {
+        active: mic.active === true,
+        muted: mic.muted === true,
+        sampleRate: integer(mic.sampleRate),
+        channelCount: integer(mic.channelCount),
+        echoCancellation: typeof mic.echoCancellation === "boolean" ? mic.echoCancellation : null,
+        noiseSuppression: typeof mic.noiseSuppression === "boolean" ? mic.noiseSuppression : null,
+        autoGainControl: typeof mic.autoGainControl === "boolean" ? mic.autoGainControl : null,
+      },
+      audio: {
+        workletFrames: integer(audio.workletFrames),
+        capturedSamples: integer(audio.capturedSamples),
+        audioGaps: integer(audio.audioGaps),
+        reorderedAudioFrames: integer(audio.reorderedAudioFrames),
+        clippedRatio: finite(audio.clippedRatio),
+      },
+      providers: {
+        shruti: ["idle", "completed", "failed"].includes(providers.shruti) ? providers.shruti : "unknown",
+        geminiConfigured: providers.geminiConfigured === true,
+        geminiState: ["idle", "connecting", "ready", "closed", "error", "timeout"].includes(providers.geminiState)
+          ? providers.geminiState : "unknown",
+      },
+      latency: Object.fromEntries([
+        "recordingMs", "preprocessingMs", "decoderMs", "cactusMs", "ttftMs", "transcriptionMs",
+        "routeMs", "execMs", "firstAiTokenMs",
+      ].map((key) => [key, finite(latency[key])])),
+      privacy: "Transcript text, microphone names, vocabulary, file paths, and credentials are excluded.",
+    };
+    const filename = `lisa-voice-diagnostics-${new Date().toISOString().replace(/[:.]/gu, "-")}.json`;
+    const choice = await dialog.showSaveDialog(mainWindow, {
+      title: "Export sanitized LISA voice diagnostics",
+      defaultPath: path.join(app.getPath("documents"), filename),
+      filters: [{ name: "JSON diagnostics", extensions: ["json"] }],
+    });
+    if (choice.canceled || !choice.filePath) return { saved: false };
+    await fs.writeFile(choice.filePath, JSON.stringify(safeReport, null, 2), { encoding: "utf8", flag: "w" });
+    return { saved: true, filePath: choice.filePath };
   });
   ipcMain.handle("lisa:voice-diagnostics", async (event) => {
     checkTrustedWindow(event);
