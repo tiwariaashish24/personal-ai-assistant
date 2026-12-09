@@ -35,9 +35,13 @@ class GeminiLiveBridge {
     this.readyResolve = null;
     this.readyReject = null;
     this.readyTimer = null;
+    this.connectionGeneration = 0;
+    this.connectionAttempt = null;
     this.pendingOutputText = "";
     this.pendingInputText = "";
     this.intentionalClose = false;
+    this.functionCallResults = new Map();
+    this.activeFunctionCommands = new Map();
   }
 
   emit(event) {
@@ -56,16 +60,16 @@ class GeminiLiveBridge {
     };
   }
 
-  settleReady(error) {
+  settleReady(error, attempt = this.connectionAttempt) {
+    if (!attempt) return;
     if (this.readyTimer) {
       clearTimeout(this.readyTimer);
       this.readyTimer = null;
     }
-    if (!this.readyReject) {
-      return;
-    }
-    const resolve = this.readyResolve;
-    const reject = this.readyReject;
+    const resolve = attempt.resolve;
+    const reject = attempt.reject;
+    attempt.resolve = null;
+    attempt.reject = null;
     this.readyResolve = null;
     this.readyReject = null;
     if (error) {
@@ -85,14 +89,27 @@ class GeminiLiveBridge {
     this.close();
     this.intentionalClose = false;
     this.state = "connecting";
+    const attempt = {
+      generation: ++this.connectionGeneration,
+      session: null,
+      setupComplete: false,
+      connectResolved: false,
+      settled: false,
+      resolve: null,
+      reject: null,
+    };
+    this.connectionAttempt = attempt;
+    this.functionCallResults.clear();
     this.emit({ type: "state", state: "connecting", detail: this.model });
-    this.readyPromise = new Promise((resolve, reject) => {
+    const readiness = new Promise((resolve, reject) => {
+      attempt.resolve = resolve;
+      attempt.reject = reject;
       this.readyResolve = resolve;
       this.readyReject = reject;
       this.readyTimer = setTimeout(() => {
-        this.settleReady(new Error("Gemini Live connection timed out."));
+        this.failAttempt(attempt, new Error("Gemini Live connection timed out before setup completed."), "timeout");
       }, timeoutMs);
-      this.ai.live.connect({
+      Promise.resolve(this.ai.live.connect({
         model: this.model,
         config: {
           responseModalities: [Modality.AUDIO],
@@ -110,55 +127,82 @@ class GeminiLiveBridge {
           }] }],
         },
         callbacks: {
-          onmessage: (message) => this.handleMessage(message),
+          onmessage: (message) => this.handleMessage(message, attempt),
           onerror: (error) => {
-            if (this.intentionalClose) {
+            if (!this.isCurrentAttempt(attempt) || this.intentionalClose) {
               return;
             }
             const message = errorMessage(error?.message || error);
-            this.state = "error";
-            this.emit({ type: "error", message: `Gemini Live error: ${message}` });
-            this.emit({ type: "state", state: "error", detail: message });
-            this.settleReady(new Error(`Gemini Live error: ${message}`));
+            this.failAttempt(attempt, new Error(`Gemini Live error: ${message}`), "error");
           },
           onclose: (event) => {
-            const wasReady = this.state === "ready";
-            this.state = "closed";
-            this.session = null;
-            if (!this.intentionalClose) {
-              this.emit({
-                type: "state",
-                state: "closed",
-                detail: wasReady ? "Gemini Live session ended." : `Gemini Live closed (${event?.code ?? "?"}).`,
-              });
+            if (!this.isCurrentAttempt(attempt) || this.intentionalClose) return;
+            const detail = `Gemini Live closed (code=${event?.code ?? "?"}${event?.reason ? `, reason=${event.reason}` : ""}${event?.wasClean === false ? ", unclean" : ""}).`;
+            if (!attempt.settled) this.failAttempt(attempt, new Error(detail), "closed");
+            else {
+              this.state = "closed";
+              this.session = null;
+              this.emit({ type: "state", state: "closed", detail });
             }
-            this.settleReady(new Error("Gemini Live connection closed during setup."));
           },
         },
-      }).then((session) => {
+      })).then((session) => {
+        if (!this.isCurrentAttempt(attempt) || attempt.settled) {
+          try { session?.close?.(); } catch { /* stale connection cleanup */ }
+          return;
+        }
+        attempt.session = session;
         this.session = session;
-        this.state = "waiting-setup";
+        attempt.connectResolved = true;
+        this.completeAttemptIfReady(attempt);
       }).catch((error) => {
-        this.state = "error";
-        this.settleReady(error instanceof Error ? error : new Error(errorMessage(error)));
+        this.failAttempt(attempt, error instanceof Error ? error : new Error(errorMessage(error)), "error");
       });
     });
+    this.readyPromise = readiness;
     try {
-      return await this.readyPromise;
+      return await readiness;
     } finally {
-      this.readyPromise = null;
+      if (this.readyPromise === readiness) this.readyPromise = null;
     }
   }
 
-  handleMessage(message) {
+  isCurrentAttempt(attempt) {
+    return this.connectionAttempt === attempt && attempt.generation === this.connectionGeneration;
+  }
+
+  completeAttemptIfReady(attempt) {
+    if (!this.isCurrentAttempt(attempt) || attempt.settled || !attempt.connectResolved || !attempt.setupComplete) return;
+    attempt.settled = true;
+    clearTimeout(this.readyTimer);
+    this.readyTimer = null;
+    this.state = "ready";
+    this.emit({ type: "state", state: "ready", detail: this.model });
+    this.settleReady(undefined, attempt);
+  }
+
+  failAttempt(attempt, error, state) {
+    if (!this.isCurrentAttempt(attempt) || attempt.settled) return;
+    attempt.settled = true;
+    clearTimeout(this.readyTimer);
+    this.readyTimer = null;
+    this.state = state;
+    this.session = null;
+    try { attempt.session?.close?.(); } catch { /* failed session cleanup */ }
+    this.emit({ type: "error", message: error.message });
+    this.emit({ type: "state", state, detail: error.message });
+    this.settleReady(error, attempt);
+  }
+
+  handleMessage(message, attempt = this.connectionAttempt) {
+    if (!attempt || !this.isCurrentAttempt(attempt)) return;
     const functionCalls = message.toolCall?.functionCalls || message.tool_call?.function_calls;
     if (Array.isArray(functionCalls) && functionCalls.length > 0) {
-      void this.handleFunctionCalls(functionCalls);
+      void this.handleFunctionCalls(functionCalls, attempt);
     }
     if (message.setupComplete) {
-      this.state = "ready";
-      this.emit({ type: "state", state: "ready", detail: this.model });
-      this.settleReady();
+      attempt.setupComplete = true;
+      this.completeAttemptIfReady(attempt);
       return;
     }
     const content = message.serverContent;
@@ -209,21 +253,63 @@ class GeminiLiveBridge {
     }
   }
 
-  async handleFunctionCalls(calls) {
-    const responses = await Promise.all(calls.map(async (call) => {
-      const name = call.name || "run_desktop_command";
-      try {
-        if (name !== "run_desktop_command" || typeof call.args?.command !== "string") {
-          throw new Error("Invalid desktop command tool request.");
-        }
-        const output = await this.onFunctionCall(call.args.command);
-        return { id: call.id, name, response: { output: String(output || "Command completed.") } };
-      } catch (error) {
-        return { id: call.id, name, response: { error: errorMessage(error) } };
+  async handleFunctionCalls(calls, attempt = this.connectionAttempt) {
+    if (!this.isCurrentAttempt(attempt) || this.state !== "ready") return;
+    if (calls.some((call) => (call?.name || "run_desktop_command") === "run_desktop_command" &&
+        typeof call?.args?.command === "string" && call.args.command.trim())) {
+      this.emit({ type: "tool-call" });
+    }
+    const uniqueCalls = [];
+    const seenIds = new Set();
+    for (const call of calls) {
+      const id = call?.id;
+      if (id !== undefined && id !== null) {
+        const key = String(id);
+        if (seenIds.has(key)) continue;
+        seenIds.add(key);
       }
+      uniqueCalls.push(call);
+    }
+    const responses = await Promise.all(uniqueCalls.map(async (call) => {
+      const name = call.name || "run_desktop_command";
+      const id = call?.id === undefined || call?.id === null ? "" : String(call.id);
+      if (id && this.functionCallResults.has(id)) {
+        const cached = await this.functionCallResults.get(id);
+        return { id: call.id, name, response: cached };
+      }
+      if (name !== "run_desktop_command" || typeof call.args?.command !== "string" || !call.args.command.trim()) {
+        return { id: call.id, name, response: { error: "Invalid desktop command tool request." } };
+      }
+      const command = call.args.command.trim();
+      const commandKey = command.toLocaleLowerCase().replace(/\s+/gu, " ");
+      let operation = this.activeFunctionCommands.get(commandKey);
+      if (!operation) {
+        operation = Promise.resolve()
+          .then(() => this.onFunctionCall(command))
+          .then((output) => ({ output: String(output || "Command completed.") }))
+          .catch((error) => ({ error: errorMessage(error) }))
+          .finally(() => {
+            if (this.activeFunctionCommands.get(commandKey) === operation) {
+              this.activeFunctionCommands.delete(commandKey);
+            }
+          });
+        this.activeFunctionCommands.set(commandKey, operation);
+      }
+      if (id) {
+        this.functionCallResults.set(id, operation);
+        operation.then((result) => {
+          if (this.functionCallResults.get(id) === operation) this.functionCallResults.set(id, result);
+          while (this.functionCallResults.size > 64) {
+            this.functionCallResults.delete(this.functionCallResults.keys().next().value);
+          }
+        });
+      }
+      const response = await operation;
+      return { id: call.id, name, response };
     }));
     try {
-      this.session?.sendToolResponse({ functionResponses: responses });
+      if (!this.isCurrentAttempt(attempt) || !attempt.session || this.state !== "ready") return;
+      attempt.session.sendToolResponse({ functionResponses: responses });
     } catch (error) {
       this.emit({ type: "error", message: `Gemini tool response failed: ${errorMessage(error)}` });
     }
@@ -249,7 +335,8 @@ class GeminiLiveBridge {
         },
       });
       return true;
-    } catch {
+    } catch (error) {
+      this.emit({ type: "audio-send-failed", message: errorMessage(error) });
       return false;
     }
   }
@@ -267,10 +354,18 @@ class GeminiLiveBridge {
 
   close() {
     this.intentionalClose = true;
+    this.connectionGeneration += 1;
+    const attempt = this.connectionAttempt;
+    this.connectionAttempt = null;
+    if (attempt && !attempt.settled) {
+      attempt.settled = true;
+      this.settleReady(new Error("Gemini Live session closed."), attempt);
+    }
     const session = this.session;
     this.session = null;
     this.pendingInputText = "";
     this.pendingOutputText = "";
+    this.functionCallResults.clear();
     if (this.readyTimer) {
       clearTimeout(this.readyTimer);
       this.readyTimer = null;
@@ -283,7 +378,8 @@ class GeminiLiveBridge {
     if (this.state !== "idle") {
       this.state = "closed";
     }
-    this.settleReady(new Error("Gemini Live session closed."));
+    this.readyResolve = null;
+    this.readyReject = null;
   }
 }
 
