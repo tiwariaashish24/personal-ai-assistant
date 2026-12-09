@@ -358,6 +358,27 @@ For live verification, install Shruti, start the desktop app, grant Windows
 microphone permission, select the physical input device, then speak English,
 Hindi, and Hinglish commands. Live hardware microphone verification must be
 done on the target Windows device.
+
+### Speech recognition benchmark
+
+Create a JSON manifest with PCM WAV clips (16 kHz, mono, 16-bit) and reviewed
+reference transcripts. Paths are relative to the manifest file:
+
+```json
+{
+  "samples": [
+    { "id": "hi-001", "wav": "clips/hi-001.wav", "language": "hi", "reference": "नोटपैड खोलो" },
+    { "id": "mix-001", "wav": "clips/mix-001.wav", "language": "auto", "reference": "Chrome kholo" }
+  ]
+}
+```
+
+Run `npm run benchmark:voice -- path\to\manifest.json` from `electron`.
+The JSON report includes per-clip latency, word error rate (WER), character
+error rate (CER), and aggregate scores. Use a fixed clip set and report the
+runtime/model version when comparing changes. No benchmark audio is included
+in this repository, so no accuracy or latency result is claimed here.
+
 ## Contributors
 
 - [Ashish Kumar Tiwari](https://github.com/tiwariaashish24)
