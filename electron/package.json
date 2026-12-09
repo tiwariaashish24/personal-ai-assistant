@@ -11,7 +11,8 @@
     "start": "npm run build && electron .",
     "start:electron": "electron .",
     "install:shruti": "powershell -NoProfile -ExecutionPolicy Bypass -File .\\install-shruti.ps1",
-    "test": "node --test voice-core.test.cjs shruti-provider.test.cjs gemini-live.test.cjs voice-runtime.test.cjs voice-diagnostics.test.cjs voice-capture-worklet.test.cjs"
+    "test": "node --test voice-core.test.cjs shruti-provider.test.cjs gemini-live.test.cjs voice-runtime.test.cjs voice-diagnostics.test.cjs voice-capture-worklet.test.cjs",
+    "benchmark:voice": "node voice-benchmark.cjs"
   },
   "devDependencies": {
     "@types/node": "^22.15.30",
