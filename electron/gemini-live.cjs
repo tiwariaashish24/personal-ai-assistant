@@ -5,7 +5,7 @@ const OUTPUT_SAMPLE_RATE = 24000;
 const MAX_AUDIO_CHUNK_BYTES = 256 * 1024;
 
 const DEFAULT_SYSTEM_INSTRUCTION =
-  "You are JARVIS, a personal AI assistant. " +
+  "You are LISA, a personal AI assistant. " +
   "Respond naturally and concisely, like a helpful voice companion. " +
   "The user may speak English, Hindi, or Hinglish; reply in the same language. " +
   "Keep replies short enough to speak aloud.";
@@ -15,7 +15,7 @@ function errorMessage(error) {
 }
 
 class GeminiLiveBridge {
-  constructor({ apiKey, model, systemInstruction, onEvent = () => {} }) {
+  constructor({ apiKey, model, systemInstruction, onEvent = () => {}, onFunctionCall = async () => "" }) {
     if (!apiKey) {
       throw new Error("GEMINI_API_KEY is not configured.");
     }
@@ -23,6 +23,7 @@ class GeminiLiveBridge {
     this.model = model || "gemini-3.8-live";
     this.systemInstruction = systemInstruction || DEFAULT_SYSTEM_INSTRUCTION;
     this.onEvent = onEvent;
+    this.onFunctionCall = onFunctionCall;
     this.ai = new GoogleGenAI({
       apiKey: this.apiKey,
       httpOptions: { apiVersion: "v1beta" },
@@ -97,6 +98,15 @@ class GeminiLiveBridge {
           inputAudioTranscription: {},
           outputAudioTranscription: {},
           systemInstruction: this.systemInstruction,
+          tools: [{ functionDeclarations: [{
+            name: "run_desktop_command",
+            description: "Route a user requested desktop command to LISA. Existing Go permissions and confirmations still apply.",
+            parameters: {
+              type: "OBJECT",
+              properties: { command: { type: "STRING", description: "The user's requested desktop action." } },
+              required: ["command"],
+            },
+          }] }],
         },
         callbacks: {
           onmessage: (message) => this.handleMessage(message),
@@ -140,6 +150,10 @@ class GeminiLiveBridge {
   }
 
   handleMessage(message) {
+    const functionCalls = message.toolCall?.functionCalls || message.tool_call?.function_calls;
+    if (Array.isArray(functionCalls) && functionCalls.length > 0) {
+      void this.handleFunctionCalls(functionCalls);
+    }
     if (message.setupComplete) {
       this.state = "ready";
       this.emit({ type: "state", state: "ready", detail: this.model });
@@ -188,6 +202,26 @@ class GeminiLiveBridge {
       }
       this.emit({ type: "turn-complete" });
       this.emit({ type: "state", state: "ready", detail: "Listening" });
+    }
+  }
+
+  async handleFunctionCalls(calls) {
+    const responses = await Promise.all(calls.map(async (call) => {
+      const name = call.name || "run_desktop_command";
+      try {
+        if (name !== "run_desktop_command" || typeof call.args?.command !== "string") {
+          throw new Error("Invalid desktop command tool request.");
+        }
+        const output = await this.onFunctionCall(call.args.command);
+        return { id: call.id, name, response: { output: String(output || "Command completed.") } };
+      } catch (error) {
+        return { id: call.id, name, response: { error: errorMessage(error) } };
+      }
+    }));
+    try {
+      this.session?.sendToolResponse({ functionResponses: responses });
+    } catch (error) {
+      this.emit({ type: "error", message: `Gemini tool response failed: ${errorMessage(error)}` });
     }
   }
 
