@@ -35,31 +35,31 @@ function isMonoPcm16kWav(audio) {
     audio.readUInt32LE(40) === audio.length - 44;
 }
 
-function transcriptFromOutput(stdout) {
+function shrutiResponseFromOutput(stdout) {
   const lines = stdout.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
   for (let index = lines.length - 1; index >= 0; index -= 1) {
     try {
       const record = JSON.parse(lines[index]);
-      const transcript = record.text ?? record.transcript ?? record.response;
-      if (typeof transcript === "string") {
-        return transcript.trim();
-      }
-      if (typeof record.confirmed === "string") {
-        return record.confirmed.trim();
+      if (record && typeof record === "object" && typeof record.text === "string" &&
+          typeof record.language === "string" &&
+          (Number.isFinite(record.ttft_ms) || Number.isFinite(record.decode_tps) ||
+            (Number.isFinite(record.received) && Number.isFinite(record.pass_ms)))) {
+        return {
+          text: record.text.trim(),
+          language: record.language || "",
+          ttftMs: Number.isFinite(record.ttft_ms) ? record.ttft_ms : null,
+          decodeTps: Number.isFinite(record.decode_tps) ? record.decode_tps : null,
+        };
       }
     } catch {
-      // The Windows runner may write informational lines before its result.
+      // Ignore informational lines; only the documented Cactus JSON result is data.
     }
   }
-  // The Windows documentation shows the same CLI command but does not lock
-  // its output format across Cactus releases. Accept plain text output too.
-  const plainText = lines
-    .filter((line) => !/^language\s*:/iu.test(line))
-    .filter((line) => !/^\{.*\}$/u.test(line))
-    .join(" ")
-    .trim();
-  if (plainText) return plainText;
   throw new Error("Shruti returned no transcript. Check the Cactus runtime version and model file.");
+}
+
+function transcriptFromOutput(stdout) {
+  return shrutiResponseFromOutput(stdout).text;
 }
 
 class ShrutiProvider {
@@ -159,7 +159,7 @@ class ShrutiProvider {
       modelSha256: this.modelHash || null,
       threads: this.threads,
       timeoutMs: this.timeoutMs,
-      execution: "Cactus Windows CLI; model is loaded for each final utterance",
+      execution: "Cactus Windows CLI 4.1.0; model is loaded for each final utterance; CLI has no documented persistent-session audio API",
       last: { ...this.last },
     };
   }
@@ -187,18 +187,28 @@ class ShrutiProvider {
     }
     const scratchDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "lisa-shruti-"));
     const audioPath = path.join(scratchDirectory, `${crypto.randomUUID()}.wav`);
+    const keywordsPath = path.join(scratchDirectory, "keywords.txt");
     const startedAt = Date.now();
     try {
       await fs.writeFile(audioPath, audio, { flag: "wx", mode: 0o600 });
       const args = ["--model", this.modelPath, "--audio", audioPath, "--threads", String(this.threads)];
+      // Shruti documentation recommends auto detection for Hindi and Hinglish.
       if (language === "en") args.push("--audio-language", "en");
-      if (terms.length > 0) args.push("--audio-keywords", terms.join(", "));
-      const text = await this.runEngine(args);
+      if (terms.length > 0) {
+        await fs.writeFile(keywordsPath, `${terms.join("\n")}\n`, { flag: "wx", mode: 0o600 });
+        args.push("--audio-keywords", keywordsPath);
+      }
+      const output = await this.runEngine(args);
+      const result = typeof output === "string" ? { text: output, language: "", ttftMs: null, decodeTps: null } : output;
+      const text = result.text;
       this.last = {
         status: "completed",
         provider: "shruti",
         startedAt: new Date(startedAt).toISOString(),
         durationMs: Date.now() - startedAt,
+        ttftMs: result.ttftMs,
+        decodeTps: result.decodeTps,
+        language: result.language,
         transcriptChars: text.length,
         error: "",
       };
@@ -256,7 +266,7 @@ class ShrutiProvider {
           return;
         }
         try {
-          finish(null, transcriptFromOutput(stdout));
+          finish(null, shrutiResponseFromOutput(stdout));
         } catch (error) {
           finish(new Error(`${error.message}${stderr.trim() ? ` Runtime detail: ${stderr.trim()}` : ""}`));
         }
@@ -265,4 +275,4 @@ class ShrutiProvider {
   }
 }
 
-module.exports = { ShrutiProvider, MODEL_SHA256, isMonoPcm16kWav, transcriptFromOutput };
+module.exports = { ShrutiProvider, MODEL_SHA256, isMonoPcm16kWav, transcriptFromOutput, shrutiResponseFromOutput };
