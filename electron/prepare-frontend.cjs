@@ -5,7 +5,7 @@ const root = __dirname;
 const html = fs.readFileSync(path.join(root, "index.html"), "utf8");
 const body = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i)?.[1];
 if (body === undefined) {
-  throw new Error("Could not find the JARVIS UI body in index.html.");
+  throw new Error("Could not find the LISA UI body in index.html.");
 }
 
 const writeFile = (relativePath, contents) => {

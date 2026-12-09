@@ -48,7 +48,7 @@ void waitForRenderer()
     desktop = spawn(electron, ["."], {
       cwd: root,
       stdio: "inherit",
-      env: { ...process.env, JARVIS_RENDERER_URL: rendererUrl },
+      env: { ...process.env, LISA_RENDERER_URL: rendererUrl },
     });
     desktop.once("exit", () => stop());
   })

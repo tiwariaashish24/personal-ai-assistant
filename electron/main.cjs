@@ -5,6 +5,7 @@ const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const { VoiceRuntime } = require("./voice-runtime.cjs");
+const { ShrutiProvider } = require("./shruti-provider.cjs");
 const { GeminiLiveBridge } = require("./gemini-live.cjs");
 const voiceCore = require("./voice-core.js");
 const { appendVoiceDiagnostic } = require("./voice-diagnostics.cjs");
@@ -18,24 +19,35 @@ let pendingRequests = new Map();
 let requestSeq = 0;
 let tray;
 let voiceRuntime;
+let shrutiProvider;
 let geminiBridge;
 let geminiConnectPromise;
 let voiceAvailability = { available: false, message: "Voice runtime is not initialized." };
 let voicePreferences = { ...voiceCore.VOICE_PREFERENCE_DEFAULTS };
-let savedWhisperModel = false;
 let voiceState = "Offline";
 let voiceDetail = "";
 let restartTimer;
 let restartDelay = 1000;
 let isQuitting = false;
-app.setName("JARVIS");
+app.setName("LISA");
+function debugVoice(tag, message) {
+  if (voiceRuntime?.environment?.LISA_VOICE_DEBUG === "true") {
+    console.info(`[${tag}] ${message}`);
+  }
+}
 const sessionDataDirectory = path.join(
   process.env.LOCALAPPDATA || app.getPath("temp"),
-  "JARVIS",
+  "LISA",
   "SessionData",
 );
 fsSync.mkdirSync(sessionDataDirectory, { recursive: true });
+const diskCacheDirectory = path.join(sessionDataDirectory, "Cache");
+const gpuCacheDirectory = path.join(sessionDataDirectory, "GPUCache");
+fsSync.mkdirSync(diskCacheDirectory, { recursive: true });
+fsSync.mkdirSync(gpuCacheDirectory, { recursive: true });
 app.setPath("sessionData", sessionDataDirectory);
+app.commandLine.appendSwitch("disk-cache-dir", diskCacheDirectory);
+app.commandLine.appendSwitch("gpu-cache-dir", gpuCacheDirectory);
 const singleInstanceLock = app.requestSingleInstanceLock();
 
 if (!singleInstanceLock) {
@@ -46,7 +58,7 @@ function setVoiceState(state, detail = "") {
   voiceState = state;
   voiceDetail = detail;
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send("jarvis:voice-state", { state, detail });
+    mainWindow.webContents.send("lisa:voice-state", { state, detail });
   }
   updateTrayMenu();
 }
@@ -56,7 +68,7 @@ function updateTrayMenu() {
     return;
   }
   const menu = Menu.buildFromTemplate([
-    { label: `JARVIS — ${voiceState}`, enabled: false },
+    { label: `LISA — ${voiceState}`, enabled: false },
     ...(voiceDetail ? [{ label: voiceDetail, enabled: false }] : []),
     { type: "separator" },
     { label: "Open dashboard", click: showDashboard },
@@ -86,14 +98,14 @@ function updateTrayMenu() {
     },
     { type: "separator" },
     {
-      label: "Exit JARVIS", click: () => {
+      label: "Exit LISA", click: () => {
         isQuitting = true;
         app.quit();
       }
     },
   ]);
   tray.setContextMenu(menu);
-  tray.setToolTip(`JARVIS — ${voiceState}`);
+  tray.setToolTip(`LISA — ${voiceState}`);
 }
 
 function updateLoginStartup(openAtLogin) {
@@ -127,7 +139,7 @@ function showDashboard() {
 
 function sendVoiceAction(action) {
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send("jarvis:voice-action", action);
+    mainWindow.webContents.send("lisa:voice-action", action);
   }
 }
 
@@ -146,7 +158,7 @@ function audioBufferFromVoiceIPC(audio) {
 
 function sendGeminiEvent(event) {
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send("jarvis:gemini-event", event);
+    mainWindow.webContents.send("lisa:gemini-event", event);
   }
 }
 
@@ -177,6 +189,10 @@ function ensureGeminiBridge() {
       apiKey,
       model: model || undefined,
       onEvent: (event) => sendGeminiEvent(event),
+      onFunctionCall: async (command) => {
+        const result = await executeCommand(command, false, { spoken: true });
+        return result?.output || "Command completed.";
+      },
     });
   }
   return geminiBridge;
@@ -192,6 +208,7 @@ async function startGeminiSession() {
   geminiConnectPromise = (async () => {
     const bridge = ensureGeminiBridge();
     const status = await bridge.connect();
+    debugVoice("GEMINI", `Connected using ${status.model || "configured model"}`);
     return { ok: true, ...status };
   })().finally(() => {
     geminiConnectPromise = null;
@@ -230,10 +247,9 @@ async function loadVoicePreferences() {
   try {
     const saved = JSON.parse(await fs.readFile(preferencesPath(), "utf8"));
     voicePreferences = voiceCore.normalizeVoicePreferences(saved);
-    savedWhisperModel = saved.whisperModel === "base" || saved.whisperModel === "small";
   } catch (error) {
     if (error.code !== "ENOENT") {
-      console.error(`Could not load JARVIS preferences: ${error.message}`);
+      console.error(`Could not load LISA preferences: ${error.message}`);
     }
   }
 }
@@ -243,9 +259,9 @@ async function saveVoicePreferences({ strict = false } = {}) {
     await fs.mkdir(app.getPath("userData"), { recursive: true });
     await fs.writeFile(preferencesPath(), JSON.stringify(voicePreferences, null, 2), { mode: 0o600 });
   } catch (error) {
-    console.error(`Could not save JARVIS preferences: ${error.message}`);
+    console.error(`Could not save LISA preferences: ${error.message}`);
     if (strict) {
-      throw new Error(`Could not save JARVIS preferences: ${error.message}`);
+      throw new Error(`Could not save LISA preferences: ${error.message}`);
     }
   }
   updateTrayMenu();
@@ -254,9 +270,6 @@ async function saveVoicePreferences({ strict = false } = {}) {
 async function updateVoiceSetting(key, value) {
   const previous = voicePreferences;
   const next = voiceCore.updateVoicePreference(previous, key, value);
-  if (key === "whisperModel") {
-    await voiceRuntime.selectModel(value);
-  }
   if (key === "startAtLogin") {
     updateLoginStartup(value);
   }
@@ -268,9 +281,6 @@ async function updateVoiceSetting(key, value) {
     await saveVoicePreferences({ strict: true });
   } catch (error) {
     voicePreferences = previous;
-    if (key === "whisperModel") {
-      await voiceRuntime.selectModel(previous.whisperModel);
-    }
     if (key === "startAtLogin") {
       updateLoginStartup(previous.startAtLogin);
     }
@@ -304,24 +314,21 @@ async function transcribeAudio(event, audio, language) {
   checkTrustedWindow(event);
   const startedAt = Date.now();
   try {
-    const transcript = await voiceRuntime.transcribe(
+    const transcript = await shrutiProvider.transcribe(
       audio,
       language,
       voicePreferences.transcriptionVocabulary,
     );
     const terminalTranscript = voiceCore.sanitizeTranscript(transcript);
-    if (process.env.JARVIS_VOICE_DEBUG === "true") {
-      console.info(`[JARVIS raw transcript] ${terminalTranscript || "(empty)"}`);
+    if (voiceRuntime?.environment?.LISA_VOICE_DEBUG === "true") {
+      console.info(`[SHRUTI FINAL] ${terminalTranscript || "(empty)"}`);
     }
-    if (terminalTranscript) {
-      console.info(`[JARVIS transcript] ${terminalTranscript}`);
-    }
-    const last = voiceRuntime.whisperLast || {};
+    const last = shrutiProvider.last || {};
     return {
       text: transcript || "",
       totalMs: Date.now() - startedAt,
       decodeMs: Number.isFinite(last.durationMs) ? last.durationMs : null,
-      fallbackReason: last.fallbackReason || "",
+      provider: "shruti",
     };
   } catch (error) {
     setVoiceState("Error", error.message);
@@ -343,6 +350,7 @@ async function speakText(event, text, options = {}) {
     voiceRuntime.setTtsEnabled(true);
   }
   try {
+    debugVoice("TTS", "Speaking");
     await voiceRuntime.speak(text);
   } finally {
     if (!prevTts && voicePreferences.communicationMode !== "two-way") {
@@ -377,7 +385,7 @@ function resolvePrebuiltBackend() {
   if (!app.isPackaged) {
     return "";
   }
-  const exeName = process.platform === "win32" ? "jarvis.exe" : "jarvis";
+  const exeName = process.platform === "win32" ? "lisa.exe" : "lisa";
   const exePath = path.join(backendDirectory, exeName);
   return fsSync.existsSync(exePath) ? exePath : "";
 }
@@ -396,7 +404,7 @@ function resolveGoExecutable() {
     candidates.push(
       path.join(programFiles, "Go", "bin", "go.exe"),
       path.join(programFilesX86, "Go", "bin", "go.exe"),
-      path.join(localAppData, "JARVIS", "go", "bin", "go.exe"),
+      path.join(localAppData, "LISA", "go", "bin", "go.exe"),
       path.join(userProfile, "sdk", "go", "bin", "go.exe"),
     );
   }
@@ -420,7 +428,7 @@ function startAssistant() {
   const prebuiltExe = resolvePrebuiltBackend();
   const goExecutable = prebuiltExe ? "" : resolveGoExecutable();
   if (!prebuiltExe && !goExecutable) {
-    const error = new Error("Go is not installed and jarvis.exe was not found.");
+    const error = new Error("Go is not installed and lisa.exe was not found.");
     rejectPendingRequests(`Could not start the Go assistant: ${error.message}`);
     setVoiceState("Error", `Go assistant failed to start: ${error.message}`);
     scheduleAssistantRestart();
@@ -430,7 +438,7 @@ function startAssistant() {
   const spawnCmd = prebuiltExe || goExecutable;
   const spawnArgs = prebuiltExe
     ? ["-stdio", "-workspace", workspaceDirectory]
-    : ["run", "./cmd/jarvis", "-stdio", "-workspace", workspaceDirectory];
+    : ["run", "./cmd/lisa", "-stdio", "-workspace", workspaceDirectory];
   const goBin = goExecutable ? path.dirname(goExecutable) : "";
   const child = spawn(
     spawnCmd,
@@ -461,7 +469,7 @@ function startAssistant() {
     }
     if (response.event === "task_update") {
       if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send("jarvis:task-event", response.data);
+        mainWindow.webContents.send("lisa:task-event", response.data);
       }
       return;
     }
@@ -498,7 +506,7 @@ function startAssistant() {
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (message) => {
     backendStderr = (backendStderr + message).slice(-500);
-    console.error(`[JARVIS backend] ${message.trimEnd()}`);
+    console.error(`[LISA backend] ${message.trimEnd()}`);
   });
   child.on("error", (error) => {
     if (assistantProcess === child) {
@@ -550,33 +558,27 @@ async function executeCommand(command, stream = false, options = {}) {
   if (typeof stream !== "boolean") {
     throw new Error("The streaming option must be a boolean.");
   }
-  if (options?.spoken === true) {
-    console.info(`[JARVIS accepted command] ${voiceCore.sanitizeTranscript(command)}`);
-  }
+  if (options?.spoken === true) debugVoice("COMMAND", voiceCore.sanitizeTranscript(command));
   let result;
   try {
     result = await sendAssistantRequest(
       { command, stream, skipDedup: Boolean(options?.skipDedup) },
       stream ? (delta) => {
         if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send("jarvis:assistant-delta", { delta });
+          mainWindow.webContents.send("lisa:assistant-delta", { delta });
         }
       } : undefined,
     );
   } catch (error) {
-    if (options?.spoken === true) {
-      console.error(`[JARVIS execution result] failed: ${voiceCore.sanitizeTranscript(error.message)}`);
-    }
+    if (options?.spoken === true) debugVoice("GO", `Command failed: ${voiceCore.sanitizeTranscript(error.message)}`);
     throw error;
   }
-  if (options?.spoken === true) {
-    console.info(`[JARVIS execution result] ${voiceCore.sanitizeTranscript(result.output || result.error || "completed")}`);
-  }
+  if (options?.spoken === true) debugVoice("GO", "Command executed successfully");
   if (!result.confirmation) {
     return result;
   }
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send("jarvis:task-event", {
+    mainWindow.webContents.send("lisa:task-event", {
       id: `confirm-${Date.now()}`,
       command: result.confirmation,
       status: "permission_required",
@@ -584,9 +586,9 @@ async function executeCommand(command, stream = false, options = {}) {
   }
   const confirmation = await dialog.showMessageBox(mainWindow, {
     type: "warning",
-    title: "Confirm JARVIS action",
+    title: "Confirm LISA action",
     message: result.confirmation,
-    detail: "JARVIS will only perform the action described above after you approve it.",
+    detail: "LISA will only perform the action described above after you approve it.",
     buttons: ["Cancel", "Confirm"],
     defaultId: 0,
     cancelId: 0,
@@ -706,37 +708,37 @@ async function getPerformanceDiagnostics() {
 }
 
 function registerIPC() {
-  ipcMain.handle("jarvis:execute", (event, command, stream, options) => {
+  ipcMain.handle("lisa:execute", (event, command, stream, options) => {
     if (!isTrustedWindow(event)) {
       throw new Error("Untrusted command request.");
     }
     return executeCommand(command, stream, options);
   });
-  ipcMain.handle("jarvis:cancel-all", (event) => {
+  ipcMain.handle("lisa:cancel-all", (event) => {
     if (!isTrustedWindow(event)) {
       throw new Error("Untrusted cancel request.");
     }
     return sendAssistantRequest({ command: "cancel all", cancelAll: true });
   });
-  ipcMain.handle("jarvis:clear-conversation", (event) => {
+  ipcMain.handle("lisa:clear-conversation", (event) => {
     if (!isTrustedWindow(event)) {
       throw new Error("Untrusted conversation request.");
     }
     return sendAssistantRequest({ clearConversation: true });
   });
-  ipcMain.handle("jarvis:workspace", (event) => {
+  ipcMain.handle("lisa:workspace", (event) => {
     if (!isTrustedWindow(event)) {
       throw new Error("Untrusted workspace request.");
     }
     return workspaceDirectory;
   });
-  ipcMain.handle("jarvis:integrations", async (event) => {
+  ipcMain.handle("lisa:integrations", async (event) => {
     if (!isTrustedWindow(event)) {
       throw new Error("Untrusted integrations request.");
     }
     return sendAssistantRequest({ command: "integrations" });
   });
-  ipcMain.handle("jarvis:window-mode", (event, mode) => {
+  ipcMain.handle("lisa:window-mode", (event, mode) => {
     if (!isTrustedWindow(event)) {
       throw new Error("Untrusted window request.");
     }
@@ -758,12 +760,12 @@ function registerIPC() {
     }
     return { mode };
   });
-  ipcMain.handle("jarvis:choose-workspace", async (event) => {
+  ipcMain.handle("lisa:choose-workspace", async (event) => {
     if (!isTrustedWindow(event)) {
       throw new Error("Untrusted workspace request.");
     }
     const result = await dialog.showOpenDialog(mainWindow, {
-      title: "Choose JARVIS workspace",
+      title: "Choose LISA workspace",
       properties: ["openDirectory", "createDirectory"],
     });
     if (result.canceled || result.filePaths.length === 0) {
@@ -779,51 +781,51 @@ function registerIPC() {
     }
     return workspaceDirectory;
   });
-  ipcMain.handle("jarvis:voice-settings", async (event) => {
+  ipcMain.handle("lisa:voice-settings", async (event) => {
     checkTrustedWindow(event);
     return {
       ...voicePreferences,
       state: voiceState,
       detail: voiceDetail,
-      runtime: await voiceRuntime.diagnostics(),
+      runtime: await shrutiProvider.diagnostics(),
+      speechRuntime: await voiceRuntime.diagnostics(),
       diagnosticLogPath: voiceDiagnosticsPath(),
-      whisperModels: await voiceRuntime.modelAvailability(),
-      hinglishLanguage: voiceRuntime.hinglishLanguage,
       gemini: geminiStatus(),
+      voiceDebug: voiceRuntime?.environment?.LISA_VOICE_DEBUG === "true",
     };
   });
-  ipcMain.handle("jarvis:voice-setting", async (event, key, value) => {
+  ipcMain.handle("lisa:voice-setting", async (event, key, value) => {
     checkTrustedWindow(event);
     const updated = await updateVoiceSetting(key, value);
-    if (key === "voiceEngine" && value === "offline") {
+    if (key === "voiceEngine" && value !== "auto") {
       stopGeminiSession();
     }
     return {
       ...updated,
-      runtime: await voiceRuntime.diagnostics(),
-      whisperModels: await voiceRuntime.modelAvailability(),
-      hinglishLanguage: voiceRuntime.hinglishLanguage,
+      runtime: await shrutiProvider.diagnostics(),
+      speechRuntime: await voiceRuntime.diagnostics(),
       gemini: geminiStatus(),
+      voiceDebug: voiceRuntime?.environment?.LISA_VOICE_DEBUG === "true",
     };
   });
-  ipcMain.handle("jarvis:voice-control", async (event, action) => {
+  ipcMain.handle("lisa:voice-control", async (event, action) => {
     checkTrustedWindow(event);
     await setVoicePreference(action);
     sendVoiceAction(action);
     return { ...voicePreferences };
   });
-  ipcMain.handle("jarvis:voice-transcribe", transcribeAudio);
-  ipcMain.handle("jarvis:voice-speak", speakText);
-  ipcMain.handle("jarvis:gemini-start", async (event) => {
+  ipcMain.handle("lisa:voice-transcribe", transcribeAudio);
+  ipcMain.handle("lisa:voice-speak", speakText);
+  ipcMain.handle("lisa:gemini-start", async (event) => {
     checkTrustedWindow(event);
     return startGeminiSession();
   });
-  ipcMain.handle("jarvis:gemini-stop", (event) => {
+  ipcMain.handle("lisa:gemini-stop", (event) => {
     checkTrustedWindow(event);
     stopGeminiSession();
     return { ok: true };
   });
-  ipcMain.on("jarvis:gemini-audio", (event, audio) => {
+  ipcMain.on("lisa:gemini-audio", (event, audio) => {
     if (!isTrustedWindow(event) || !geminiBridge) {
       return;
     }
@@ -832,45 +834,45 @@ function registerIPC() {
       geminiBridge.sendAudio(buffer);
     }
   });
-  ipcMain.handle("jarvis:voice-diagnostic-log", writeVoiceDiagnostic);
-  ipcMain.handle("jarvis:voice-interrupt", (event) => {
+  ipcMain.handle("lisa:voice-diagnostic-log", writeVoiceDiagnostic);
+  ipcMain.handle("lisa:voice-interrupt", (event) => {
     checkTrustedWindow(event);
     return voiceRuntime.interrupt();
   });
-  ipcMain.handle("jarvis:media-duck", (event) => {
+  ipcMain.handle("lisa:media-duck", (event) => {
     checkTrustedWindow(event);
     return sendAssistantRequest({ command: "media duck", skipDedup: true });
   });
-  ipcMain.handle("jarvis:media-restore", (event) => {
+  ipcMain.handle("lisa:media-restore", (event) => {
     checkTrustedWindow(event);
     return sendAssistantRequest({ command: "media restore", skipDedup: true });
   });
-  ipcMain.handle("jarvis:media-state", (event) => {
+  ipcMain.handle("lisa:media-state", (event) => {
     checkTrustedWindow(event);
     return sendAssistantRequest({ command: "media status", skipDedup: true });
   });
-  ipcMain.handle("jarvis:ai-status", async (event) => {
+  ipcMain.handle("lisa:ai-status", async (event) => {
     checkTrustedWindow(event);
     const result = await sendAssistantRequest({ command: "ai status", skipDedup: true });
     return result?.data?.ai || { available: false, message: result?.output || "AI status unavailable." };
   });
-  ipcMain.handle("jarvis:tasks", async (event) => {
+  ipcMain.handle("lisa:tasks", async (event) => {
     checkTrustedWindow(event);
     return sendAssistantRequest({ command: "tasks" });
   });
-  ipcMain.handle("jarvis:notifications", async (event) => {
+  ipcMain.handle("lisa:notifications", async (event) => {
     checkTrustedWindow(event);
     return sendAssistantRequest({ command: "notifications" });
   });
-  ipcMain.handle("jarvis:diagnostics", async (event) => {
+  ipcMain.handle("lisa:diagnostics", async (event) => {
     checkTrustedWindow(event);
     return getPerformanceDiagnostics();
   });
-  ipcMain.handle("jarvis:voice-diagnostics", async (event) => {
+  ipcMain.handle("lisa:voice-diagnostics", async (event) => {
     checkTrustedWindow(event);
     return {
       voice: { state: voiceState, detail: voiceDetail },
-      runtime: voiceRuntime ? await voiceRuntime.diagnostics() : { available: false, message: "Voice runtime is not initialized." },
+      runtime: shrutiProvider ? await shrutiProvider.diagnostics() : { available: false, message: "Shruti provider is not initialized." },
       backend: {
         connected: Boolean(assistantProcess),
         pid: assistantProcess?.pid || null,
@@ -878,7 +880,7 @@ function registerIPC() {
       },
     };
   });
-  ipcMain.on("jarvis:voice-state", (event, update) => {
+  ipcMain.on("lisa:voice-state", (event, update) => {
     if (!mainWindow || event.sender !== mainWindow.webContents ||
       !update || typeof update.state !== "string") {
       return;
@@ -903,7 +905,7 @@ function createWindow() {
     show: false,
     backgroundColor: "#080d19",
     autoHideMenuBar: true,
-    title: "JARVIS",
+    title: "LISA",
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
@@ -914,8 +916,8 @@ function createWindow() {
   });
 
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  if (process.env.JARVIS_RENDERER_URL) {
-    mainWindow.loadURL(process.env.JARVIS_RENDERER_URL);
+  if (process.env.LISA_RENDERER_URL) {
+    mainWindow.loadURL(process.env.LISA_RENDERER_URL);
   } else {
     mainWindow.loadFile(path.join(__dirname, "out", "index.html"));
   }
@@ -931,7 +933,7 @@ function createWindow() {
     }
   });
   mainWindow.on("show", () => {
-    mainWindow.webContents.send("jarvis:voice-state", { state: voiceState, detail: voiceDetail });
+    mainWindow.webContents.send("lisa:voice-state", { state: voiceState, detail: voiceDetail });
   });
   mainWindow.on("closed", () => {
     mainWindow = undefined;
@@ -942,59 +944,30 @@ if (singleInstanceLock) {
   app.on("second-instance", () => showDashboard());
   app.whenReady().then(async () => {
     await loadVoicePreferences();
-    workspaceDirectory = path.join(app.getPath("documents"), "JARVIS");
+    workspaceDirectory = path.join(app.getPath("documents"), "LISA");
     await fs.mkdir(workspaceDirectory, { recursive: true });
 
-    // The Whisper runtime may live in userData or in the legacy %APPDATA%\JARVIS\voice
-    // directory used by install-whisper.ps1; probe both before falling back.
-    const voiceCandidates = [
-      path.resolve(__dirname, "..", "whisper", "Release"),
-      path.join(app.getPath("userData"), "voice"),
-      path.join(app.getPath("appData"), "JARVIS", "voice"),
-    ];
-    let resolvedVoiceDirectory = voiceCandidates[0];
-    for (const candidate of voiceCandidates) {
-      try {
-        await fs.access(path.join(candidate, process.platform === "win32" ? "whisper-cli.exe" : "whisper-cli"));
-        resolvedVoiceDirectory = candidate;
-        break;
-      } catch { }
-    }
     voiceRuntime = new VoiceRuntime({
-      voiceDirectory: resolvedVoiceDirectory,
-      keepModelLoaded: true,
       ttsEnabled: voicePreferences.communicationMode === "two-way",
       onState: (state) => {
-        const nextState = !voiceAvailability.available ? "Offline"
+        const onlineAvailable = voicePreferences.voiceEngine !== "offline" &&
+          geminiBridge?.status.state === "ready";
+        const nextState = !voiceAvailability.available && !onlineAvailable ? "Offline"
           : voicePreferences.listeningEnabled && !voicePreferences.muted ? "Listening" : "Sleep";
         setVoiceState(nextState);
       },
     });
-    await voiceRuntime.initialize([
+    const voiceConfigPaths = [
       path.resolve(__dirname, "..", ".env"),
       path.join(__dirname, ".env"),
+    ];
+    const voiceDirectory = path.join(app.getPath("appData"), "LISA", "voice");
+    shrutiProvider = new ShrutiProvider({ voiceDirectory });
+    await Promise.all([
+      voiceRuntime.initialize(voiceConfigPaths),
+      shrutiProvider.initialize(voiceConfigPaths),
     ]);
-    if (savedWhisperModel) {
-      try {
-        await voiceRuntime.selectModel(voicePreferences.whisperModel);
-      } catch (error) {
-        const fallback = voicePreferences.whisperModel === "small" ? "base" : "small";
-        try {
-          await voiceRuntime.selectModel(fallback);
-          console.error(error.message);
-          voicePreferences.whisperModel = fallback;
-        } catch (fallbackError) {
-          console.error(error.message);
-          console.error(fallbackError.message);
-          voicePreferences.whisperModel = voiceRuntime.selectedModel;
-          setVoiceState("Error", error.message);
-        }
-      }
-    } else {
-      voicePreferences.whisperModel = voiceRuntime.selectedModel;
-    }
-    void voiceRuntime.prewarmWhisper();
-    voiceAvailability = await voiceRuntime.availability();
+    voiceAvailability = await shrutiProvider.availability();
     if (!voiceAvailability.available) {
       setVoiceState("Offline", voiceAvailability.message);
     }
@@ -1022,8 +995,8 @@ if (singleInstanceLock) {
     startAssistant();
     app.on("activate", showDashboard);
   }).catch((error) => {
-    setVoiceState("Error", `JARVIS could not initialize: ${error.message}`);
-    dialog.showErrorBox("JARVIS startup failed", error.message);
+    setVoiceState("Error", `LISA could not initialize: ${error.message}`);
+    dialog.showErrorBox("LISA startup failed", error.message);
   });
 
   app.on("before-quit", () => {
@@ -1032,7 +1005,7 @@ if (singleInstanceLock) {
       clearTimeout(restartTimer);
       restartTimer = undefined;
     }
-    rejectPendingRequests("JARVIS is exiting.");
+    rejectPendingRequests("LISA is exiting.");
     if (geminiBridge) {
       stopGeminiSession();
     }

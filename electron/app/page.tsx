@@ -37,7 +37,7 @@ function loadLegacyScripts() {
 export default function Home() {
   useEffect(() => {
     void loadLegacyScripts().catch((error: unknown) => {
-      console.error("JARVIS UI initialization failed:", error);
+      console.error("LISA UI initialization failed:", error);
       document.body.dataset.voiceState = "Error";
     });
   }, []);

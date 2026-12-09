@@ -6,7 +6,7 @@
     <meta
       http-equiv="Content-Security-Policy"
       content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https: http://127.0.0.1:7485; img-src 'self' data: blob:" />
-    <title>JARVIS Voice Assistant</title>
+    <title>LISA Voice Assistant</title>
     <link rel="stylesheet" href="styles.css" />
     <script src="voice-core.js" defer></script>
     <script src="renderer.js" defer></script>
@@ -16,7 +16,7 @@
   </head>
   <body>
     <main class="app-shell hud-shell">
-      <section class="assistant-panel hud-center" aria-label="JARVIS visualizer">
+      <section class="assistant-panel hud-center" aria-label="LISA visualizer">
         <div class="orb-wrap" aria-hidden="true">
           <div id="fx-orb"></div>
         </div>
@@ -42,7 +42,7 @@
                 id="command-input"
                 type="text"
                 autocomplete="off"
-                placeholder="Ask JARVIS anything or type a command…" />
+                placeholder="Ask LISA anything or type a command…" />
               <button type="submit">Send</button>
             </form>
             <p class="examples">
@@ -63,7 +63,7 @@
                 type="button">Clear</button>
             </div>
             <div id="conversation" class="conversation" aria-live="polite">
-              <p class="empty-state">Your recent commands and JARVIS responses will
+              <p class="empty-state">Your recent commands and LISA responses will
                 appear here.</p>
             </div>
           </section>
@@ -91,14 +91,9 @@
               </select>
               <label for="voice-engine">Voice engine</label>
               <select id="voice-engine">
-                <option value="auto" selected>Auto (Gemini Live online, Whisper offline)</option>
-                <option value="offline">Offline (Whisper + local AI)</option>
-                <option value="gemini">Gemini Live (online voice)</option>
-              </select>
-              <label for="whisper-model">Whisper model</label>
-              <select id="whisper-model">
-                <option value="base">Whisper Base</option>
-                <option value="small">Whisper Small</option>
+                <option value="auto" selected>Auto (Gemini Live, then Shruti offline)</option>
+                <option value="online">Online (Gemini Live only)</option>
+                <option value="offline">Offline (Shruti + local AI)</option>
               </select>
               <label for="transcription-vocabulary">Personal transcription vocabulary</label>
               <input id="transcription-vocabulary" type="text" maxlength="256"
@@ -143,7 +138,7 @@
               <input id="proactive-cooldown" type="number" min="1" max="1440"
                 value="30" />
             </div>
-            <p id="microphone-privacy" class="hint">With the Auto or Gemini Live engine, microphone audio streams to Google's Gemini Live API. With the Offline engine, microphone and transcription run locally. Vocabulary terms are sent only to the local Whisper model and are hints, not guaranteed corrections.</p>
+            <p id="microphone-privacy" class="hint">Online mode sends microphone audio to Google's Gemini Live API. Auto uses Gemini Live when available and switches to Shruti offline speech recognition otherwise. Offline mode keeps microphone audio on this device. Vocabulary terms are used as local Shruti keyword hints.</p>
             <p class="hint">Dictation stays in preview until you stop, review or edit the text, and press Send. Maximum continuous dictation: 15 minutes.</p>
           </div>
         </div>
@@ -195,7 +190,7 @@
             <div class="footer-identity">
               <span class="brand-mark" aria-hidden="true">J</span>
               <div>
-                <h1 id="assistant-title">JARVIS</h1>
+                <h1 id="assistant-title">LISA</h1>
                 <p id="status" class="status" role="status"
                   aria-live="polite">Offline</p>
               </div>
