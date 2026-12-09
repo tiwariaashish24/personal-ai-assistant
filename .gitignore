@@ -19,3 +19,5 @@ electron/_smoke-electron.cjs
 
 # Dependencies
 node_modules/
+/backend/jarvis.exe
+/backend/lisa.exe
