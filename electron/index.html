@@ -171,7 +171,17 @@
             <div class="diagnostics-actions">
               <button id="diagnostics-button" class="workspace-button"
                 type="button">Measure latency</button>
+              <button id="test-microphone-button" class="workspace-button" type="button">Test microphone</button>
+              <button id="record-five-seconds-button" class="workspace-button" type="button">Record five seconds</button>
+              <button id="play-recording-button" class="workspace-button" type="button" disabled>Play recording</button>
+              <button id="transcribe-recording-button" class="workspace-button" type="button" disabled>Transcribe with Shruti</button>
+              <button id="test-gemini-button" class="workspace-button" type="button">Test Gemini connection</button>
+              <button id="test-gemini-audio-button" class="workspace-button" type="button">Test Gemini audio transport</button>
+              <button id="test-speaker-button" class="workspace-button" type="button">Test speaker</button>
+              <button id="test-voice-pipeline-button" class="workspace-button" type="button">Test complete voice pipeline</button>
+              <button id="export-voice-diagnostics-button" class="workspace-button" type="button">Export sanitized diagnostics</button>
             </div>
+            <pre id="manual-diagnostic-output" class="diagnostics-output" aria-live="polite">Microphone diagnostics have not run.</pre>
             <pre id="diagnostics-output"
               class="diagnostics-output">Diagnostics run only when requested.</pre>
             <pre id="latency-output"
