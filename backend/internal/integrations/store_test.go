@@ -6,7 +6,7 @@ import (
 )
 
 func TestIntegrationPermissionsAndAuditPersist(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "jarvis.db")
+	path := filepath.Join(t.TempDir(), "lisa.db")
 	store, err := OpenStore(path)
 	if err != nil {
 		t.Fatal(err)
@@ -111,7 +111,7 @@ func TestIntegrationAuditMustBeFinalizedOnce(t *testing.T) {
 }
 
 func TestEmergencyStopPersistsAndDefaultsOff(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "jarvis.db")
+	path := filepath.Join(t.TempDir(), "lisa.db")
 	store, err := OpenStore(path)
 	if err != nil {
 		t.Fatal(err)

@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	keyringService = "JARVIS.integrations"
+	keyringService = "LISA.integrations"
 	googleProfile  = "https://gmail.googleapis.com/gmail/v1/users/me/profile"
 )
 
@@ -258,7 +258,7 @@ func (m *Manager) GoogleConfigured() bool {
 
 func (m *Manager) GoogleSetupStatus() string {
 	if !m.GoogleConfigured() {
-		return "Google OAuth is not configured. Set JARVIS_GOOGLE_CLIENT_ID; see backend/README.md."
+		return "Google OAuth is not configured. Set LISA_GOOGLE_CLIENT_ID; see backend/README.md."
 	}
 	return "Google OAuth client ID is configured."
 }
@@ -275,7 +275,7 @@ func (m *Manager) Connect(ctx context.Context, provider string, openBrowser func
 		return Account{}, errors.New("communication emergency stop is active; reconnect is disabled")
 	}
 	if strings.TrimSpace(m.google.ClientID) == "" {
-		return Account{}, errors.New("JARVIS_GOOGLE_CLIENT_ID is required; run configure google for setup instructions")
+		return Account{}, errors.New("LISA_GOOGLE_CLIENT_ID is required; run configure google for setup instructions")
 	}
 	if openBrowser == nil {
 		return Account{}, errors.New("browser opener is required")
@@ -310,7 +310,7 @@ func (m *Manager) Connect(ctx context.Context, provider string, openBrowser func
 			}
 			query := request.URL.Query()
 			if subtle.ConstantTimeCompare([]byte(query.Get("state")), []byte(state)) != 1 {
-				http.Error(writer, "OAuth state validation failed. Return to JARVIS and try connecting again.", http.StatusBadRequest)
+				http.Error(writer, "OAuth state validation failed. Return to LISA and try connecting again.", http.StatusBadRequest)
 				return
 			}
 			if providerError := query.Get("error"); providerError != "" {
@@ -328,7 +328,7 @@ func (m *Manager) Connect(ctx context.Context, provider string, openBrowser func
 			}
 			once.Do(func() { result <- callbackResult{code: code} })
 			writer.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			fmt.Fprintln(writer, "Google authorization was received. Return to JARVIS to finish connecting.")
+			fmt.Fprintln(writer, "Google authorization was received. Return to LISA to finish connecting.")
 		}),
 	}
 	serveErr := make(chan error, 1)
@@ -374,7 +374,7 @@ func (m *Manager) Connect(ctx context.Context, provider string, openBrowser func
 		return Account{}, fmt.Errorf("exchange Google authorization code: %w", err)
 	}
 	if token.RefreshToken == "" {
-		return Account{}, errors.New("Google did not return a refresh token; remove JARVIS from your Google account permissions and connect again")
+		return Account{}, errors.New("Google did not return a refresh token; remove LISA from your Google account permissions and connect again")
 	}
 	httpClient := oauth2.NewClient(ctx, oauthConfig.TokenSource(ctx, token))
 	email, err := m.googleEmail(ctx, httpClient)

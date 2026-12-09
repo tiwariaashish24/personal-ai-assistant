@@ -33,7 +33,7 @@ func TestGmailSearchSendAndArchiveUseGoogleAPI(t *testing.T) {
 				"internalDate":"1735689600000",
 				"payload":{"mimeType":"text/plain","headers":[
 					{"name":"From","value":"Alice <alice@example.com>"},
-					{"name":"To","value":"Jarvis <jarvis@example.com>"},
+					{"name":"To","value":"Lisa <lisa@example.com>"},
 					{"name":"Subject","value":"Greetings"}
 				],"body":{"data":%q}}
 			}`, body)))
@@ -153,7 +153,7 @@ func TestGmailReplyForwardTrashAndAttachmentDownload(t *testing.T) {
 				"payload":{"mimeType":"text/plain","headers":[
 					{"name":"From","value":"Alice <alice@example.com>"},
 					{"name":"Reply-To","value":"Alice <reply@example.com>"},
-					{"name":"To","value":"Jarvis <jarvis@example.com>"},
+					{"name":"To","value":"Lisa <lisa@example.com>"},
 					{"name":"Subject","value":"Project update"},
 					{"name":"Message-ID","value":"<original@example.com>"},
 					{"name":"References","value":"<older@example.com>"}
@@ -215,8 +215,8 @@ func TestGmailReplyForwardTrashAndAttachmentDownload(t *testing.T) {
 }
 
 func TestExtractTextUsesHTMLBodyAndEmailHeadersAreSanitized(t *testing.T) {
-	encoded := base64.RawURLEncoding.EncodeToString([]byte("<p>Hello <b>JARVIS</b></p>"))
-	if got := extractText(nil, "text/html", encoded); got != "Hello  JARVIS" {
+	encoded := base64.RawURLEncoding.EncodeToString([]byte("<p>Hello <b>LISA</b></p>"))
+	if got := extractText(nil, "text/html", encoded); got != "Hello  LISA" {
 		t.Fatalf("HTML text = %q", got)
 	}
 	headers := []struct {
@@ -236,7 +236,7 @@ func TestExtractTextUsesHTMLBodyAndEmailHeadersAreSanitized(t *testing.T) {
 
 func newGoogleTestManager(t *testing.T, baseURL string) *Manager {
 	t.Helper()
-	store, err := OpenStore(filepath.Join(t.TempDir(), "jarvis.db"))
+	store, err := OpenStore(filepath.Join(t.TempDir(), "lisa.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

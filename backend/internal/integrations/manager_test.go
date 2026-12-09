@@ -72,7 +72,7 @@ func TestGoogleOAuthCallbackStoresAccountAndRefreshesTokens(t *testing.T) {
 				t.Errorf("profile request authorization = %q", request.Header.Get("Authorization"))
 			}
 			writer.Header().Set("Content-Type", "application/json")
-			_, _ = writer.Write([]byte(`{"emailAddress":"Jarvis.User@example.com","messagesTotal":12,"threadsTotal":9}`))
+			_, _ = writer.Write([]byte(`{"emailAddress":"Lisa.User@example.com","messagesTotal":12,"threadsTotal":9}`))
 		case "/calendar/v3/calendars/primary/events":
 			writer.Header().Set("Content-Type", "application/json")
 			_, _ = writer.Write([]byte(`{"items":[]}`))
@@ -82,7 +82,7 @@ func TestGoogleOAuthCallbackStoresAccountAndRefreshesTokens(t *testing.T) {
 	}))
 	defer server.Close()
 
-	store, err := OpenStore(filepath.Join(t.TempDir(), "jarvis.db"))
+	store, err := OpenStore(filepath.Join(t.TempDir(), "lisa.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestGoogleOAuthCallbackStoresAccountAndRefreshesTokens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if account.Email != "jarvis.user@example.com" {
+	if account.Email != "lisa.user@example.com" {
 		t.Fatalf("account email = %q", account.Email)
 	}
 
