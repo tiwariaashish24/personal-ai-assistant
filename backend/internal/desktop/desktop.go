@@ -244,7 +244,7 @@ type powershellRunner struct {
 
 func (r *powershellRunner) scriptPath() (string, error) {
 	r.once.Do(func() {
-		dir := filepath.Join(os.TempDir(), "jarvis-desktop")
+		dir := filepath.Join(os.TempDir(), "lisa-desktop")
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			r.err = fmt.Errorf("create desktop helper directory: %w", err)
 			return
@@ -280,7 +280,7 @@ func (r *powershellRunner) Run(ctx context.Context, app App, action string, para
 		"-App", string(app),
 		"-Action", action,
 	)
-	cmd.Env = append(os.Environ(), "JARVIS_UIA_PARAMS="+string(encoded))
+	cmd.Env = append(os.Environ(), "LISA_UIA_PARAMS="+string(encoded))
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

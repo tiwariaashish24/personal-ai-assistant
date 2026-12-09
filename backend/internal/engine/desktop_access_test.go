@@ -22,7 +22,7 @@ func TestPersistentDesktopPermissionsAndFileTerminalTools(t *testing.T) {
 
 	// 2. Test advanced file operations (copy, move, search).
 	src := filepath.Join(root, "note.txt")
-	if err := os.WriteFile(src, []byte("hello jarvis"), 0644); err != nil {
+	if err := os.WriteFile(src, []byte("hello lisa"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	out, err := assistant.runAITool("copy file", "manage_files_advanced", json.RawMessage(`{"action":"copy","source":"note.txt","destination":"sub/note-copy.txt"}`))
@@ -41,12 +41,12 @@ func TestPersistentDesktopPermissionsAndFileTerminalTools(t *testing.T) {
 	}
 
 	// 3. Test terminal command execution and permission enforcement.
-	out, err = assistant.runAITool("run command", "run_terminal_command", json.RawMessage(`{"command":"Write-Output 'jarvis-ok'"}`))
+	out, err = assistant.runAITool("run command", "run_terminal_command", json.RawMessage(`{"command":"Write-Output 'lisa-ok'"}`))
 	if err != nil {
 		t.Fatalf("run_terminal_command failed: %v", err)
 	}
-	if !strings.Contains(out, "jarvis-ok") {
-		t.Fatalf("expected jarvis-ok, got %q", out)
+	if !strings.Contains(out, "lisa-ok") {
+		t.Fatalf("expected lisa-ok, got %q", out)
 	}
 
 	if _, err := assistant.Execute("permission set terminal_command * deny"); err != nil {

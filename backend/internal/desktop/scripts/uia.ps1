@@ -1,7 +1,7 @@
-# JARVIS desktop automation helper.
+# LISA desktop automation helper.
 # Driven by Go via: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass
 #   -File uia.ps1 -App whatsapp|outlook -Action <action>
-# Parameters are passed as a JSON object in the JARVIS_UIA_PARAMS env var.
+# Parameters are passed as a JSON object in the LISA_UIA_PARAMS env var.
 # Always prints exactly one JSON object on stdout: { ok, error?, ...data }.
 
 param(
@@ -33,15 +33,15 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 
-public static class JarvisMouse {
+public static class LisaMouse {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, IntPtr extra);
   public static void Click(int x, int y) {
-    JarvisWin32.MouseClick(x, y, false, false);
+    LisaWin32.MouseClick(x, y, false, false);
   }
 }
 
-public static class JarvisWin32 {
+public static class LisaWin32 {
   [StructLayout(LayoutKind.Sequential)]
   public struct POINT {
     public int X;
@@ -128,7 +128,7 @@ public static class JarvisWin32 {
   public const uint MOUSEEVENTF_ABSOLUTE = 0x8000;
   public const uint WM_CLOSE = 0x0010;
 
-  static JarvisWin32() {
+  static LisaWin32() {
     try { SetProcessDPIAware(); } catch {}
   }
 
@@ -155,7 +155,7 @@ public static class JarvisWin32 {
   }
 
   public static void MouseClick(int x, int y, bool rightClick, bool doubleClick) {
-    JarvisMouse.SetCursorPos(x, y);
+    LisaMouse.SetCursorPos(x, y);
     System.Threading.Thread.Sleep(45);
     uint down = rightClick ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_LEFTDOWN;
     uint up = rightClick ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_LEFTUP;
@@ -316,9 +316,9 @@ public static class JarvisWin32 {
 }
 "@
 
-$win32CacheDir = Join-Path $env:TEMP 'jarvis-desktop'
+$win32CacheDir = Join-Path $env:TEMP 'lisa-desktop'
 if (-not (Test-Path $win32CacheDir)) { New-Item -ItemType Directory -Path $win32CacheDir -Force | Out-Null }
-$win32Dll = Join-Path $win32CacheDir 'JarvisWin32_v4.dll'
+$win32Dll = Join-Path $win32CacheDir 'LisaWin32_v4.dll'
 if (Test-Path $win32Dll) {
   try {
     Add-Type -Path $win32Dll
@@ -339,8 +339,8 @@ $TS = [System.Windows.Automation.TreeScope]
 $CT = [System.Windows.Automation.ControlType]
 
 $script:Params = @{}
-if ($env:JARVIS_UIA_PARAMS) {
-  try { $script:Params = $env:JARVIS_UIA_PARAMS | ConvertFrom-Json } catch { $script:Params = @{} }
+if ($env:LISA_UIA_PARAMS) {
+  try { $script:Params = $env:LISA_UIA_PARAMS | ConvertFrom-Json } catch { $script:Params = @{} }
 }
 
 function Get-Param($name, $default = $null) {
@@ -417,7 +417,7 @@ function Invoke-Element($el) {
   $rect = Get-Rect $el
   if ($rect -and $rect.Width -gt 0 -and $rect.Height -gt 0) {
     try {
-      [JarvisMouse]::Click([int]($rect.X + $rect.Width / 2), [int]($rect.Y + $rect.Height / 2))
+      [LisaMouse]::Click([int]($rect.X + $rect.Width / 2), [int]($rect.Y + $rect.Height / 2))
       return $true
     } catch {}
   }
@@ -580,14 +580,14 @@ function Open-WhatsAppChat($contact) {
   }
   try {
     $hwnd = [IntPtr][int64]$win.Current.NativeWindowHandle
-    if ($hwnd -ne [IntPtr]::Zero) { [void][JarvisWin32]::ForceForeground($hwnd) }
+    if ($hwnd -ne [IntPtr]::Zero) { [void][LisaWin32]::ForceForeground($hwnd) }
   } catch {}
   Start-Sleep -Milliseconds 180
 
   $box = Find-ChatSearchBox $win
   if (-not $box) {
     # Ctrl+F focuses search bar in WhatsApp Desktop (both UWP and WebView2 builds)
-    [JarvisWin32]::SendKeyCombo(@(0x11, 0x46))
+    [LisaWin32]::SendKeyCombo(@(0x11, 0x46))
     Start-Sleep -Milliseconds 300
     $box = Find-ChatSearchBox $win
   }
@@ -595,9 +595,9 @@ function Open-WhatsAppChat($contact) {
     try { $box.SetFocus() } catch { [void](Invoke-Element $box) }
     Start-Sleep -Milliseconds 150
   }
-  [JarvisWin32]::SendKeyCombo(@(0x11, 0x41)) # Ctrl+A
+  [LisaWin32]::SendKeyCombo(@(0x11, 0x41)) # Ctrl+A
   Start-Sleep -Milliseconds 60
-  [JarvisWin32]::SendUnicodeText($contact)
+  [LisaWin32]::SendUnicodeText($contact)
   Start-Sleep -Milliseconds 1000
 
   # Find matching chat row in left-side chat list and click/invoke it
@@ -623,9 +623,9 @@ function Open-WhatsAppChat($contact) {
     } catch {}
   }
   if (-not $clickedRow) {
-    [JarvisWin32]::SendKeyCombo(@(0x28)) # Down
+    [LisaWin32]::SendKeyCombo(@(0x28)) # Down
     Start-Sleep -Milliseconds 120
-    [JarvisWin32]::SendKeyCombo(@(0x0D)) # Enter
+    [LisaWin32]::SendKeyCombo(@(0x0D)) # Enter
   }
   Start-Sleep -Milliseconds 500
   $msgBox = Find-MessageBox $win
@@ -957,7 +957,7 @@ function Get-OpenWindowsList {
   foreach ($p in (Get-Process -ErrorAction SilentlyContinue)) {
     $procs[$p.Id] = $p.ProcessName
   }
-  foreach ($w in ([JarvisWin32]::ListOpenWindows())) {
+  foreach ($w in ([LisaWin32]::ListOpenWindows())) {
     $pname = if ($procs.ContainsKey([int]$w.pid)) { $procs[[int]$w.pid] } else { "" }
     [void]$list.Add(@{
       hwnd       = $w.hwnd
@@ -976,8 +976,8 @@ function Get-OpenWindowsList {
         pid        = [int64]$p.Id
         process    = $p.ProcessName
         title      = $p.MainWindowTitle
-        minimized  = [JarvisWin32]::IsIconic($p.MainWindowHandle)
-        foreground = ($p.MainWindowHandle -eq [JarvisWin32]::GetForegroundWindow())
+        minimized  = [LisaWin32]::IsIconic($p.MainWindowHandle)
+        foreground = ($p.MainWindowHandle -eq [LisaWin32]::GetForegroundWindow())
         rect       = @{ x = 0; y = 0; width = 0; height = 0 }
       })
     }
@@ -987,7 +987,7 @@ function Get-OpenWindowsList {
 
 function Find-TargetWindowHandle($target) {
   if ([string]::IsNullOrWhiteSpace($target) -or $target -eq 'foreground' -or $target -eq 'active') {
-    $fg = [JarvisWin32]::GetForegroundWindow()
+    $fg = [LisaWin32]::GetForegroundWindow()
     if ($fg -ne [IntPtr]::Zero) {
       $wins = Get-OpenWindowsList | Where-Object { $_.hwnd -eq [int64]$fg }
       if ($wins) { return $wins[0] }
@@ -1170,7 +1170,7 @@ function Restore-AppFromTrayOrWindow($target, $appId, $execPath, $procName) {
   $win = Find-TargetWindowHandle $target
   if (-not $win -and $procName) { $win = Find-TargetWindowHandle $procName }
   if ($win) {
-    [void][JarvisWin32]::ForceForeground([IntPtr][int64]$win.hwnd)
+    [void][LisaWin32]::ForceForeground([IntPtr][int64]$win.hwnd)
     return $win
   }
   # Check taskbar tray / overflow icons if matching target
@@ -1194,7 +1194,7 @@ function Restore-AppFromTrayOrWindow($target, $appId, $execPath, $procName) {
     $win = Find-TargetWindowHandle $target
     if (-not $win -and $procName) { $win = Find-TargetWindowHandle $procName }
     if ($win) {
-      [void][JarvisWin32]::ForceForeground([IntPtr][int64]$win.hwnd)
+      [void][LisaWin32]::ForceForeground([IntPtr][int64]$win.hwnd)
       return $win
     }
   }
@@ -1246,7 +1246,7 @@ function Ensure-GenericAppReady {
       $win = Find-TargetWindowHandle $target
       if (-not $win -and $procName) { $win = Find-TargetWindowHandle $procName }
       if ($win) {
-        [void][JarvisWin32]::ForceForeground([IntPtr][int64]$win.hwnd)
+        [void][LisaWin32]::ForceForeground([IntPtr][int64]$win.hwnd)
         break
       }
     }
@@ -1259,12 +1259,12 @@ function Invoke-WindowAction($action, $target) {
   if (-not $win) { throw "No open window matching '$target'" }
   $hwnd = [IntPtr][int64]$win.hwnd
   switch ($action) {
-    'focus'    { [void][JarvisWin32]::ForceForeground($hwnd) }
-    'restore'  { [void][JarvisWin32]::ShowWindow($hwnd, 9); [void][JarvisWin32]::ForceForeground($hwnd) }
-    'minimize' { [void][JarvisWin32]::ShowWindow($hwnd, 6) }
-    'maximize' { [void][JarvisWin32]::ShowWindow($hwnd, 3); [void][JarvisWin32]::ForceForeground($hwnd) }
+    'focus'    { [void][LisaWin32]::ForceForeground($hwnd) }
+    'restore'  { [void][LisaWin32]::ShowWindow($hwnd, 9); [void][LisaWin32]::ForceForeground($hwnd) }
+    'minimize' { [void][LisaWin32]::ShowWindow($hwnd, 6) }
+    'maximize' { [void][LisaWin32]::ShowWindow($hwnd, 3); [void][LisaWin32]::ForceForeground($hwnd) }
     'close'    {
-      [void][JarvisWin32]::PostMessage($hwnd, [JarvisWin32]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+      [void][LisaWin32]::PostMessage($hwnd, [LisaWin32]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
       Start-Sleep -Milliseconds 250
     }
     'restart'  {
@@ -1390,7 +1390,7 @@ function Invoke-GenericClick {
 
   $winInfo = Find-TargetWindowHandle $targetWin
   if (-not $winInfo) { throw "No active or matching window found" }
-  [void][JarvisWin32]::ForceForeground([IntPtr][int64]$winInfo.hwnd)
+  [void][LisaWin32]::ForceForeground([IntPtr][int64]$winInfo.hwnd)
   Start-Sleep -Milliseconds 100
 
   $aeWin = Get-AutomationWindowForHandle $winInfo
@@ -1420,7 +1420,7 @@ function Invoke-GenericClick {
     if ($chosen) {
       $rect = Get-Rect $chosen
       if ($rect -and $rect.Width -gt 0 -and $rect.Height -gt 0) {
-        [JarvisWin32]::MouseClick([int]($rect.X + $rect.Width / 2), [int]($rect.Y + $rect.Height / 2), $rightClick, $doubleClick)
+        [LisaWin32]::MouseClick([int]($rect.X + $rect.Width / 2), [int]($rect.Y + $rect.Height / 2), $rightClick, $doubleClick)
         return @{ method = 'uia_mouse'; clicked = [string]$chosen.Current.Name }
       }
       if (-not $rightClick -and (Invoke-Element $chosen)) {
@@ -1435,7 +1435,7 @@ function Invoke-GenericClick {
     $esc = [regex]::Escape($name)
     foreach ($line in $ocrRes.lines) {
       if ($line.text -match "(?i)$esc") {
-        [JarvisWin32]::MouseClick([int]($line.x + $line.width / 2), [int]($line.y + $line.height / 2), $rightClick, $doubleClick)
+        [LisaWin32]::MouseClick([int]($line.x + $line.width / 2), [int]($line.y + $line.height / 2), $rightClick, $doubleClick)
         return @{ method = 'ocr'; clicked = $line.text }
       }
     }
@@ -1453,7 +1453,7 @@ function Invoke-GenericType {
   if ($targetWin) {
     $winInfo = Find-TargetWindowHandle $targetWin
     if (-not $winInfo) { throw "No open window matching '$targetWin'" }
-    [void][JarvisWin32]::ForceForeground([IntPtr][int64]$winInfo.hwnd)
+    [void][LisaWin32]::ForceForeground([IntPtr][int64]$winInfo.hwnd)
     Start-Sleep -Milliseconds 120
     if ($elementName) {
       $aeWin = Get-AutomationWindowForHandle $winInfo
@@ -1464,10 +1464,10 @@ function Invoke-GenericType {
       Start-Sleep -Milliseconds 100
     }
   }
-  [JarvisWin32]::SendUnicodeText($text)
+  [LisaWin32]::SendUnicodeText($text)
   if ($submit) {
     Start-Sleep -Milliseconds 60
-    [JarvisWin32]::SendKeyCombo(@(0x0D))
+    [LisaWin32]::SendKeyCombo(@(0x0D))
   }
   return @{ typed = $text.Length }
 }
@@ -1479,10 +1479,10 @@ function Invoke-GenericScroll {
   if ($amount -lt 1) { $amount = 5 }
   if ($targetWin) {
     $winInfo = Find-TargetWindowHandle $targetWin
-    if ($winInfo) { [void][JarvisWin32]::ForceForeground([IntPtr][int64]$winInfo.hwnd); Start-Sleep -Milliseconds 80 }
+    if ($winInfo) { [void][LisaWin32]::ForceForeground([IntPtr][int64]$winInfo.hwnd); Start-Sleep -Milliseconds 80 }
   }
   $delta = if ($direction -eq 'up') { 120 * $amount } else { -120 * $amount }
-  [JarvisWin32]::MouseWheel($delta)
+  [LisaWin32]::MouseWheel($delta)
   return @{ scrolled = $direction; amount = $amount }
 }
 
@@ -1491,12 +1491,12 @@ function Invoke-MouseMove {
   $y = [int](Get-Param 'y' 0)
   $relative = [bool](Get-Param 'relative' $false)
   if ($relative) {
-    $point = [JarvisWin32]::GetMousePosition()
+    $point = [LisaWin32]::GetMousePosition()
     $x = $point.X + $x
     $y = $point.Y + $y
   }
-  [JarvisWin32]::MouseMove($x, $y)
-  $point = [JarvisWin32]::GetMousePosition()
+  [LisaWin32]::MouseMove($x, $y)
+  $point = [LisaWin32]::GetMousePosition()
   return @{ x = $point.X; y = $point.Y }
 }
 
@@ -1506,8 +1506,8 @@ function Invoke-MouseClick {
   $button = ([string](Get-Param 'button' 'left')).ToLowerInvariant()
   if ($button -notin @('left', 'right', 'middle')) { throw "Unsupported mouse button '$button'" }
   $doubleClick = [bool](Get-Param 'doubleClick' $false)
-  [JarvisWin32]::MouseClickButton($x, $y, $button, $doubleClick)
-  $point = [JarvisWin32]::GetMousePosition()
+  [LisaWin32]::MouseClickButton($x, $y, $button, $doubleClick)
+  $point = [LisaWin32]::GetMousePosition()
   return @{ x = $point.X; y = $point.Y; button = $button }
 }
 
@@ -1516,8 +1516,8 @@ function Invoke-MouseDrag {
   $fromY = [int](Get-Param 'fromY' 0)
   $toX = [int](Get-Param 'toX' 0)
   $toY = [int](Get-Param 'toY' 0)
-  [JarvisWin32]::MouseDrag($fromX, $fromY, $toX, $toY)
-  $point = [JarvisWin32]::GetMousePosition()
+  [LisaWin32]::MouseDrag($fromX, $fromY, $toX, $toY)
+  $point = [LisaWin32]::GetMousePosition()
   return @{ x = $point.X; y = $point.Y }
 }
 
@@ -1526,10 +1526,10 @@ function Invoke-MouseScroll {
   $amount = [int](Get-Param 'amount' 5)
   if ($amount -lt 1) { $amount = 5 }
   switch ($direction) {
-    'up' { [JarvisWin32]::MouseWheel(120 * $amount) }
-    'down' { [JarvisWin32]::MouseWheel(-120 * $amount) }
-    'left' { [JarvisWin32]::MouseHorizontalWheel(-120 * $amount) }
-    'right' { [JarvisWin32]::MouseHorizontalWheel(120 * $amount) }
+    'up' { [LisaWin32]::MouseWheel(120 * $amount) }
+    'down' { [LisaWin32]::MouseWheel(-120 * $amount) }
+    'left' { [LisaWin32]::MouseHorizontalWheel(-120 * $amount) }
+    'right' { [LisaWin32]::MouseHorizontalWheel(120 * $amount) }
     default { throw "Unsupported mouse scroll direction '$direction'" }
   }
   return @{ scrolled = $direction; amount = $amount }
@@ -1871,7 +1871,7 @@ try {
         $winTarget = [string](Get-Param 'window')
         if ($winTarget) {
           $winInfo = Find-TargetWindowHandle $winTarget
-          if ($winInfo) { [void][JarvisWin32]::ForceForeground([IntPtr][int64]$winInfo.hwnd); Start-Sleep -Milliseconds 80 }
+          if ($winInfo) { [void][LisaWin32]::ForceForeground([IntPtr][int64]$winInfo.hwnd); Start-Sleep -Milliseconds 80 }
         }
         $keysParam = Get-Param 'keys'
         $vkList = New-Object System.Collections.ArrayList
@@ -1887,7 +1887,7 @@ try {
           }
         }
         if ($vkList.Count -eq 0) { throw "No valid virtual keys supplied" }
-        [JarvisWin32]::SendKeyCombo($vkList.ToArray([uint16]))
+        [LisaWin32]::SendKeyCombo($vkList.ToArray([uint16]))
         $script:Response.pressed = $true
       }
       'scroll' {

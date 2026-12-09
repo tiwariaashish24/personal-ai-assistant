@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"jarvis/internal/desktop"
+	"lisa/internal/desktop"
 )
 
 func (e *Engine) runUIAutomateTool(arguments json.RawMessage) (string, error) {

@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"jarvis/internal/permissions"
+	"lisa/internal/permissions"
 )
 
 func TestDiscoveryIndexFuzzyMatchAndPersistence(t *testing.T) {
