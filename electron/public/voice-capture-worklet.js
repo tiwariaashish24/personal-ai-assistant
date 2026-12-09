@@ -14,12 +14,21 @@ class LisaCaptureProcessor extends AudioWorkletProcessor {
   }
 
   process(inputs, outputs) {
-    const input = inputs[0] && inputs[0][0];
-    if (input && input.length > 0) {
+    const channels = inputs[0];
+    const frameCount = channels && channels[0] ? channels[0].length : 0;
+    if (frameCount > 0) {
       let inputOffset = 0;
-      while (inputOffset < input.length) {
-        const copyLength = Math.min(input.length - inputOffset, this.chunkSize - this.bufferedSamples);
-        this.buffer.set(input.subarray(inputOffset, inputOffset + copyLength), this.bufferedSamples);
+      while (inputOffset < frameCount) {
+        const copyLength = Math.min(frameCount - inputOffset, this.chunkSize - this.bufferedSamples);
+        if (channels.length === 1) {
+          this.buffer.set(channels[0].subarray(inputOffset, inputOffset + copyLength), this.bufferedSamples);
+        } else {
+          for (let frame = 0; frame < copyLength; frame += 1) {
+            let sum = 0;
+            for (const channel of channels) sum += channel[inputOffset + frame] || 0;
+            this.buffer[this.bufferedSamples + frame] = sum / channels.length;
+          }
+        }
         this.bufferedSamples += copyLength;
         inputOffset += copyLength;
         if (this.bufferedSamples === this.chunkSize) {

@@ -51,3 +51,18 @@ test("AudioWorklet batches ordered samples, flushes its tail, and keeps output s
   assert.deepEqual(Array.from(messages[2].data.samples), Array.from(input.slice(40)));
   assert.equal(messages[2].data.sampleOffset, 40);
 });
+
+test("AudioWorklet downmixes all negotiated input channels to mono", async () => {
+  const source = await fs.readFile(path.join(__dirname, "voice-capture-worklet.js"), "utf8");
+  const messages = [];
+  let Processor;
+  vm.runInNewContext(source, {
+    sampleRate: 1000,
+    AudioWorkletProcessor: class { constructor() { this.port = { onmessage: null, postMessage: (data) => messages.push(data) }; } },
+    Float32Array,
+    registerProcessor(_name, processor) { Processor = processor; },
+  });
+  const processor = new Processor();
+  processor.process([[new Float32Array(20).fill(0.4), new Float32Array(20).fill(-0.2)]], [[new Float32Array(20)]]);
+  assert.ok(Array.from(messages[0].samples).every((sample) => Math.abs(sample - 0.1) < 1e-6));
+});
