@@ -13,7 +13,7 @@
     muted: false,
     // Keep command recognition active by default; clap-gated standby is opt-in.
     requireClapWake: false,
-    communicationMode: "one-way",
+    communicationMode: "two-way",
     voiceEngine: "auto",
     duckAudioOnVoice: true,
     microphoneDeviceId: "",
@@ -424,6 +424,10 @@
 
   function shouldRestoreListeningStatus({ listening, voiceState, processing, failed }) {
     return listening && voiceState !== "Speaking" && !processing && !failed;
+  }
+
+  function isAssistantAudioPlaying({ ttsSpeaking, providerLive, voiceState }) {
+    return Boolean(ttsSpeaking || (providerLive && voiceState === "Speaking"));
   }
 
   function enqueueRecoverableTask(queue, task, onError = () => {}) {
@@ -1172,6 +1176,7 @@
     resumeAudioContext,
     shouldAcceptHandsFreeCommand,
     shouldRestoreListeningStatus,
+    isAssistantAudioPlaying,
     enqueueRecoverableTask,
     getCaptureRecoveryPlan,
     getCaptureRecoveryDelay,

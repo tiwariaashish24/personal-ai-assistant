@@ -521,7 +521,7 @@ test("dual communication mode, audio ducking preference, conversational detectio
   } = require("./voice-core.js");
 
   const defaults = normalizeVoicePreferences({});
-  assert.equal(defaults.communicationMode, "one-way");
+  assert.equal(defaults.communicationMode, "two-way");
   assert.equal(defaults.duckAudioOnVoice, true);
 
   const twoWay = updateVoicePreference(defaults, "communicationMode", "two-way");
@@ -626,6 +626,13 @@ test("adaptive VAD detects speech around the reported -53 dBFS microphone level"
   segmenter.push(quietSpeech);
   segmenter.push(quietSpeech);
   assert.equal(segmenter.active, true);
+});
+
+test("assistant interruption recognizes Gemini playback while local TTS is idle", () => {
+  const { isAssistantAudioPlaying } = require("./voice-core.js");
+  assert.equal(isAssistantAudioPlaying({ ttsSpeaking: false, providerLive: true, voiceState: "Speaking" }), true);
+  assert.equal(isAssistantAudioPlaying({ ttsSpeaking: false, providerLive: true, voiceState: "Listening" }), false);
+  assert.equal(isAssistantAudioPlaying({ ttsSpeaking: true, providerLive: false, voiceState: "Speaking" }), true);
 });
 
 test("adaptive VAD has a lower release threshold to avoid speech-boundary chatter", () => {
