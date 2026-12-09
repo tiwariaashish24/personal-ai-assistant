@@ -137,12 +137,22 @@ LISA_SHRUTI_TIMEOUT_SECONDS=120
 LISA_SAPI_VOICE=
 GEMINI_API_KEY=
 GEMINI_LIVE_MODEL=gemini-3.8-live
-LISA_VOICE_DEBUG=true
+LISA_VOICE_DEBUG=1
 ```
 
-Cactus loads Shruti for each utterance on Windows. The official Windows CLI
-documentation covers file transcription; streaming on Windows is not confirmed,
-so continuous listening uses adaptive local VAD and submits a final utterance.
+Cactus loads Shruti for each final utterance through the Windows CLI. The
+installed Cactus 4.1.0 runner advertises `--audio-stream` for incremental
+decoding from a WAV file; that is not a persistent microphone session. Its
+`--audio-keywords` option takes a temporary file with one term per line. The
+LISA provider accepts Cactus JSON result records only, so CLI status text cannot
+be mistaken for a spoken command. A local silence probe returned JSON on stdout
+and no stderr.
+
+The Cactus native C API is the documented route for retaining a model handle,
+but the current Windows installer ships only `cactus.exe` and `shruti.cact`;
+LISA does not yet bundle or bind the native library. Model load time therefore
+remains part of per-utterance CLI latency. The diagnostics panel reports total
+Cactus process time and the runner's first-token/decode metrics when present.
 
 ## AI provider configuration
 
@@ -353,6 +363,19 @@ Run the Electron voice tests:
 cd electron
 npm test
 ```
+
+To print recognized Shruti/Gemini transcripts and spoken command dispatches in
+the PowerShell terminal, set `LISA_VOICE_DEBUG=1` (or `true`) in the project `.env` and
+restart LISA. It is off by default so private speech is not written to the
+terminal. Renderer `console.info` messages may instead appear in Electron
+DevTools.
+
+The Diagnostics tab shares LISA's one microphone stream for its microphone
+check and five-second recording. The recording bypasses VAD and wake gates,
+can be played back, and can be transcribed by Shruti without sending the result
+to command execution. Gemini's audio transport probe sends only 100 ms of
+silence. Exported diagnostic JSON excludes transcript text, device names,
+vocabulary, file paths, and credentials.
 
 For live verification, install Shruti, start the desktop app, grant Windows
 microphone permission, select the physical input device, then speak English,
