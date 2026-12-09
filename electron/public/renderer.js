@@ -25,6 +25,16 @@ const integrationsList = document.querySelector("#integrations-list");
 const backgroundTasks = document.querySelector("#background-tasks");
 const diagnosticsOutput = document.querySelector("#diagnostics-output");
 const diagnosticsButton = document.querySelector("#diagnostics-button");
+const manualDiagnosticOutput = document.querySelector("#manual-diagnostic-output");
+const testMicrophoneButton = document.querySelector("#test-microphone-button");
+const recordFiveSecondsButton = document.querySelector("#record-five-seconds-button");
+const playRecordingButton = document.querySelector("#play-recording-button");
+const transcribeRecordingButton = document.querySelector("#transcribe-recording-button");
+const testGeminiButton = document.querySelector("#test-gemini-button");
+const testGeminiAudioButton = document.querySelector("#test-gemini-audio-button");
+const testSpeakerButton = document.querySelector("#test-speaker-button");
+const testVoicePipelineButton = document.querySelector("#test-voice-pipeline-button");
+const exportVoiceDiagnosticsButton = document.querySelector("#export-voice-diagnostics-button");
 const latencyOutput = document.querySelector("#latency-output");
 const pipelineOutput = document.querySelector("#voice-pipeline-status");
 const rawTranscriptOutput = document.querySelector("#raw-transcript");
@@ -55,6 +65,8 @@ let processing = false;
 let activeExecutions = 0;
 let streamingMessage;
 let transcriptionQueue = Promise.resolve();
+let queuedTranscriptionCount = 0;
+const MAX_QUEUED_TRANSCRIPTIONS = 4;
 let lastAcceptedTranscript = "";
 let lastAcceptedTranscriptAt = 0;
 let inputLevelUpdatedAt = 0;
@@ -65,6 +77,9 @@ const latencyMetrics = {
   recordingMs: null,
   preprocessingMs: null,
   decoderMs: null,
+  cactusMs: null,
+  ttftMs: null,
+  decodeTps: null,
   transcriptionMs: null,
   routeMs: null,
   execMs: null,
@@ -103,6 +118,9 @@ let captureRetryCount = 0;
 let captureRecoveryTimer;
 let captureHealthyTimer;
 let captureTrackMuteTimer;
+let diagnosticRecording;
+let diagnosticAudio;
+let diagnosticPlayback = false;
 let commandExecutionKeys = new Set();
 let manualDictation = false;
 let dictationFinalizing = false;
@@ -122,9 +140,18 @@ let clapWakeActive = false;
 let standbyRequiresClap = false;
 let visualizerPhaseTimer;
 let geminiLive = false;
+let geminiConnecting = false;
+let geminiActivationPending = false;
+let geminiConnectGeneration = -1;
 let geminiResampler;
 let geminiPcmPending = [];
 let geminiPcmPendingCount = 0;
+let pendingGeminiAudioBuffer;
+let geminiTurnAudioBuffer;
+let geminiTurnUserTranscriptSeen = false;
+let geminiTurnToolCallSeen = false;
+let geminiBufferDroppedSamples = 0;
+let geminiBufferDropLogAt = 0;
 let geminiPlaybackContext;
 let geminiPlaybackSources = new Set();
 let geminiPlaybackNextTime = 0;
@@ -138,6 +165,7 @@ const DICTATION_OVERLAP_MS = 1_500;
 const DICTATION_PREVIEW_WINDOW_MS = 8_000;
 const DICTATION_PREVIEW_INTERVAL_MS = 6_000;
 const MAX_DICTATION_MS = 15 * 60_000;
+const MAX_PENDING_GEMINI_SECONDS = 8;
 const pipelineDiagnostics = {
   microphone: "starting",
   audioContext: "not initialized",
@@ -251,6 +279,10 @@ function setVoiceState(state, detail = "") {
       ? isWakeSessionActive()
         ? geminiLive
           ? "Gemini Live voice session is active; audio streams to Google."
+          : geminiConnecting && voiceSettings?.voiceEngine === "online"
+            ? "Online mode is connecting to Gemini Live; microphone audio is buffered locally for up to 8 seconds."
+            : geminiConnecting
+              ? "Shruti remains active while Gemini Live connects; Auto mode switches after the current offline utterance."
           : "Continuous offline speech recognition is active; supported commands run locally."
         : "Standby: microphone monitors for a double-clap wake; speech commands are not transcribed."
       : "Listening is paused; the microphone is off.";
@@ -412,9 +444,7 @@ async function restoreMediaAfterVoice() {
 }
 
 function doubleClapWakeRequired() {
-  return voiceSettings?.requireClapWake !== false ||
-    standbyRequiresClap ||
-    activeMediaState.playing;
+  return voiceSettings?.requireClapWake === true || standbyRequiresClap;
 }
 
 function isWakeSessionActive() {
@@ -439,6 +469,7 @@ async function speak(text, options = {}) {
   if (listening) {
     setVoiceState("Speaking");
   }
+  debugVoice("TTS", "Starting assistant speech output");
   try {
     await window.lisa.speak(spokenText, options);
   } catch (error) {
@@ -446,7 +477,8 @@ async function speak(text, options = {}) {
   } finally {
     speaking = false;
     speechEndedAt = Date.now();
-    postSpeechCooldownUntil = speechEndedAt + 700;
+    postSpeechCooldownUntil = speechEndedAt + 220;
+    debugVoice("VOICE", "Listening resumed after assistant speech");
     if (listening && voiceState !== "Error") {
       setVoiceState(activeExecutions > 0 ? "Executing" : "Listening");
     }
@@ -465,15 +497,17 @@ async function interruptCurrentSpeech() {
     if (geminiLive) {
       // Keep the Live session open so detected user audio can interrupt its response.
       flushGeminiPlayback();
+      debugVoice("GEMINI", "Assistant response playback interrupted by user speech");
     } else if (window.lisa?.interruptSpeech) {
       await window.lisa.interruptSpeech();
+      debugVoice("TTS", "Windows SAPI speech interrupted by user speech");
     }
   } catch {
     // Ignore interrupt error when speech has already completed.
   } finally {
     speaking = false;
     speechEndedAt = Date.now();
-    postSpeechCooldownUntil = speechEndedAt + 350;
+    postSpeechCooldownUntil = speechEndedAt + 120;
   }
 }
 
@@ -745,8 +779,10 @@ function renderLatencyMetrics() {
   latencyOutput.textContent = [
     `Recording duration: ${format(latencyMetrics.recordingMs)}`,
     `Audio preprocessing: ${format(latencyMetrics.preprocessingMs)}`,
-    `Shruti inference: ${format(latencyMetrics.decoderMs)}`,
-    `Speech transcription: ${format(latencyMetrics.transcriptionMs)}`,
+    `Cactus process (model load + inference): ${format(latencyMetrics.cactusMs)}`,
+    `Shruti time to first token: ${format(latencyMetrics.ttftMs)}`,
+    `Shruti decode speed: ${latencyMetrics.decodeTps === null ? "not reported" : `${latencyMetrics.decodeTps} tokens/s`}`,
+    `Speech transcription wall time: ${format(latencyMetrics.transcriptionMs)}`,
     `Command routing: ${format(latencyMetrics.routeMs)}`,
     `Command execution: ${format(latencyMetrics.execMs)}`,
     `First AI text token: ${format(latencyMetrics.firstAiTokenMs)}`,
@@ -857,6 +893,264 @@ async function persistVoiceSetting(key, value) {
   }
 }
 
+async function ensureDiagnosticCapture() {
+  if (!listening) {
+    if (muted || !voiceSettings?.listeningEnabled) {
+      throw new Error("Turn on listening and unmute the microphone before recording diagnostics.");
+    }
+    await startCapture();
+  }
+  if (!listening || !audioContext || !audioNode || !mediaStream) {
+    throw new Error("Microphone capture is not ready. Check microphone permission and the selected input device.");
+  }
+  return mediaStream.getAudioTracks()[0];
+}
+
+function currentMicrophoneDiagnostic() {
+  const track = mediaStream?.getAudioTracks()[0];
+  if (!track) throw new Error("No active microphone track was found.");
+  const settings = track.getSettings?.() || {};
+  if (track.readyState !== "live" || track.muted) {
+    throw new Error(track.muted ? "The microphone track is muted by Windows." : "The microphone track is no longer live.");
+  }
+  return {
+    name: track.label || "System default input",
+    state: track.readyState,
+    sampleRate: settings.sampleRate || audioContext?.sampleRate || null,
+    channels: settings.channelCount || null,
+    echoCancellation: settings.echoCancellation ?? "unknown",
+    noiseSuppression: settings.noiseSuppression ?? "unknown",
+    autoGainControl: settings.autoGainControl ?? "unknown",
+  };
+}
+
+function acceptDiagnosticFrame(samples) {
+  const recording = diagnosticRecording;
+  if (!recording) return;
+  const count = Math.min(samples.length, recording.targetSamples - recording.sampleCount);
+  if (count > 0) {
+    recording.chunks.push(samples.subarray(0, count));
+    recording.sampleCount += count;
+  }
+  const now = Date.now();
+  if (now - recording.lastUpdateAt >= 200) {
+    recording.lastUpdateAt = now;
+    const seconds = recording.sampleCount / recording.sampleRate;
+    recordFiveSecondsButton.textContent = `Recording ${seconds.toFixed(1)} / 5.0 s`;
+  }
+  if (recording.sampleCount < recording.targetSamples) return;
+
+  window.clearTimeout(recording.timeout);
+  diagnosticRecording = undefined;
+  const samplesOut = new Float32Array(recording.targetSamples);
+  let offset = 0;
+  for (const chunk of recording.chunks) {
+    const length = Math.min(chunk.length, samplesOut.length - offset);
+    samplesOut.set(chunk.subarray(0, length), offset);
+    offset += length;
+    if (offset === samplesOut.length) break;
+  }
+  diagnosticAudio = { samples: samplesOut, sampleRate: recording.sampleRate, capturedAt: new Date().toISOString() };
+  playRecordingButton.disabled = false;
+  transcribeRecordingButton.disabled = false;
+  recordFiveSecondsButton.disabled = false;
+  const stats = voiceCore.analyzeAudio(samplesOut);
+  manualDiagnosticOutput.textContent = [
+    "Captured exactly 5.00 seconds from the shared microphone stream.",
+    `AudioContext sample rate: ${recording.sampleRate} Hz; samples: ${samplesOut.length.toLocaleString()}`,
+    `Input RMS: ${stats.rms.toFixed(4)} (${stats.decibels.toFixed(1)} dBFS); peak: ${stats.peak.toFixed(4)}`,
+    "VAD and wake-word gates were bypassed. This diagnostic recording is not dispatched as a command.",
+  ].join("\n");
+  recordFiveSecondsButton.textContent = "Record five seconds";
+  recording.resolve(diagnosticAudio);
+}
+
+function recordDiagnosticAudio() {
+  if (diagnosticRecording) throw new Error("A diagnostic recording is already running.");
+  if (manualDictation || dictationFinalizing) throw new Error("Stop manual dictation before starting the microphone diagnostic.");
+  if (speaking || voiceState === "Speaking") throw new Error("Wait for LISA to finish speaking before recording the microphone diagnostic.");
+  return ensureDiagnosticCapture().then(() => new Promise((resolve, reject) => {
+    const sampleRate = audioContext.sampleRate;
+    const recording = {
+      sampleRate,
+      targetSamples: Math.round(sampleRate * 5),
+      sampleCount: 0,
+      chunks: [],
+      lastUpdateAt: 0,
+      resolve,
+      reject,
+      timeout: undefined,
+    };
+    diagnosticRecording = recording;
+    recordFiveSecondsButton.disabled = true;
+    playRecordingButton.disabled = true;
+    transcribeRecordingButton.disabled = true;
+    recordFiveSecondsButton.textContent = "Recording 0.0 / 5.0 s";
+    manualDiagnosticOutput.textContent = "Recording five seconds from the shared microphone. Speak a short test phrase; commands are not executed.";
+    recording.timeout = window.setTimeout(() => {
+      if (diagnosticRecording !== recording) return;
+      diagnosticRecording = undefined;
+      recordFiveSecondsButton.disabled = false;
+      recordFiveSecondsButton.textContent = "Record five seconds";
+      reject(new Error("The microphone stopped delivering audio before the five-second recording completed."));
+    }, 8000);
+  }));
+}
+
+async function transcribeDiagnosticAudio(recording = diagnosticAudio) {
+  if (!recording?.samples?.length) throw new Error("Record five seconds before running the Shruti diagnostic.");
+  const startedAt = Date.now();
+  const mono16k = voiceCore.resampleTo16k(recording.samples, recording.sampleRate);
+  const prepared = voiceCore.prepareSpeechAudio(mono16k, voiceCore.TARGET_SAMPLE_RATE, { amplifyQuiet: true });
+  const wav = voiceCore.encodeWav(prepared, voiceCore.TARGET_SAMPLE_RATE);
+  const result = await window.lisa.transcribeAudio(wav, transcriptionLanguage());
+  const text = typeof result === "string" ? result : result?.text || "";
+  const elapsed = result?.totalMs ?? Date.now() - startedAt;
+  showRawTranscript(text);
+  if (recognizedTranscriptEl) recognizedTranscriptEl.textContent = text || "No words detected in the diagnostic recording.";
+  manualDiagnosticOutput.textContent = [
+    `Shruti diagnostic completed in ${elapsed} ms${Number.isFinite(result?.ttftMs) ? ` (first token ${result.ttftMs} ms)` : ""}.`,
+    `16 kHz mono PCM16 WAV: ${wav.byteLength.toLocaleString()} bytes.`,
+    `Transcript preview only: ${text || "(no words recognized)"}`,
+    "This transcript was not routed to command execution.",
+  ].join("\n");
+  return text;
+}
+
+async function runMicrophoneDiagnostic() {
+  await ensureDiagnosticCapture();
+  const report = currentMicrophoneDiagnostic();
+  updatePipelineDiagnostic(
+    "microphone",
+    `diagnostic passed: ${report.name}; ${report.sampleRate || "unknown"} Hz, ${report.channels || "unknown"} channel(s); EC=${report.echoCancellation}, NS=${report.noiseSuppression}, AGC=${report.autoGainControl}`,
+  );
+  manualDiagnosticOutput.textContent = [
+    "Microphone track is live and delivering to the active AudioWorklet.",
+    `Input: ${report.name}`,
+    `Negotiated settings: ${report.sampleRate || "unknown"} Hz, ${report.channels || "unknown"} channel(s).`,
+    `Echo cancellation: ${report.echoCancellation}; noise suppression: ${report.noiseSuppression}; automatic gain: ${report.autoGainControl}.`,
+    `AudioWorklet frames received: ${audioFramesReceived}; sample count: ${capturedSamples.toLocaleString()}.`,
+  ].join("\n");
+  return report;
+}
+
+async function playDiagnosticRecording() {
+  if (!diagnosticAudio?.samples?.length) throw new Error("Record five seconds before playback.");
+  if (!audioContext || audioContext.state === "closed") throw new Error("The shared audio output is unavailable. Resume microphone capture first.");
+  await voiceCore.resumeAudioContext(audioContext);
+  const buffer = audioContext.createBuffer(1, diagnosticAudio.samples.length, diagnosticAudio.sampleRate);
+  buffer.copyToChannel(diagnosticAudio.samples, 0);
+  const source = audioContext.createBufferSource();
+  source.buffer = buffer;
+  source.connect(audioContext.destination);
+  diagnosticPlayback = true;
+  segmenter?.reset();
+  manualDiagnosticOutput.textContent = "Playing the captured recording through the selected speaker output.";
+  try {
+    await new Promise((resolve, reject) => {
+      source.onended = resolve;
+      try { source.start(); } catch (error) { reject(error); }
+    });
+  } finally {
+    window.setTimeout(() => { diagnosticPlayback = false; }, 700);
+  }
+  return true;
+}
+
+async function testGeminiConnection() {
+  const result = await window.lisa.geminiStart();
+  if (!result?.ok) throw new Error(result?.message || "Gemini Live is not configured or disabled by the selected engine.");
+  manualDiagnosticOutput.textContent = `Gemini Live connection passed (${result.model || "configured model"}). Setup completed; the main voice mode was not changed.`;
+  return result;
+}
+
+async function testGeminiAudioTransport() {
+  await testGeminiConnection();
+  const silence = new Float32Array(1600); // 100 ms, mono, 16 kHz: no speech or command content.
+  const probe = await window.lisa.geminiAudioProbe(voiceCore.encodePcm16(silence));
+  manualDiagnosticOutput.textContent = `Gemini Live accepted ${probe.bytes} bytes of 16 kHz mono PCM16 silence. This verifies transport acceptance only, not speech recognition.`;
+  return probe;
+}
+
+async function testSpeakerOutput() {
+  let context = audioContext;
+  const ownsContext = !context || context.state === "closed";
+  if (ownsContext) context = new AudioContext();
+  await voiceCore.resumeAudioContext(context);
+  const oscillator = context.createOscillator();
+  const gain = context.createGain();
+  oscillator.type = "sine";
+  oscillator.frequency.value = 660;
+  gain.gain.value = 0.04;
+  oscillator.connect(gain);
+  gain.connect(context.destination);
+  if (listening) {
+    diagnosticPlayback = true;
+    segmenter?.reset();
+  }
+  manualDiagnosticOutput.textContent = "Playing a short test tone through the current Windows speaker output.";
+  try {
+    await new Promise((resolve, reject) => {
+      oscillator.onended = resolve;
+      try {
+        oscillator.start();
+        oscillator.stop(context.currentTime + 0.45);
+      } catch (error) { reject(error); }
+    });
+  } finally {
+    oscillator.disconnect();
+    gain.disconnect();
+    if (listening) window.setTimeout(() => { diagnosticPlayback = false; }, 700);
+    if (ownsContext) await context.close();
+  }
+  manualDiagnosticOutput.textContent = "Speaker test tone finished. Confirm that it was audible from the selected Windows output.";
+}
+
+async function testCompleteVoicePipeline() {
+  await runMicrophoneDiagnostic();
+  const recording = await recordDiagnosticAudio();
+  return transcribeDiagnosticAudio(recording);
+}
+
+async function exportSanitizedVoiceDiagnostics() {
+  const track = mediaStream?.getAudioTracks()[0];
+  const actual = track?.getSettings?.() || {};
+  const safe = {
+    exportedAt: new Date().toISOString(),
+    voiceState,
+    listening,
+    communicationMode: voiceSettings?.communicationMode || "unknown",
+    voiceEngine: voiceSettings?.voiceEngine || "unknown",
+    microphone: {
+      active: Boolean(track && track.readyState === "live"),
+      muted: Boolean(track?.muted),
+      sampleRate: actual.sampleRate || audioContext?.sampleRate || null,
+      channelCount: actual.channelCount || null,
+      echoCancellation: actual.echoCancellation ?? null,
+      noiseSuppression: actual.noiseSuppression ?? null,
+      autoGainControl: actual.autoGainControl ?? null,
+    },
+    audio: {
+      workletFrames: audioFramesReceived,
+      capturedSamples,
+      audioGaps,
+      reorderedAudioFrames,
+      clippedRatio: analyzedAudioSamples ? clippedSamples / analyzedAudioSamples : null,
+    },
+    providers: {
+      shruti: voiceSettings?.runtime?.last?.status || "unknown",
+      geminiConfigured: Boolean(voiceSettings?.gemini?.configured),
+      geminiState: voiceSettings?.gemini?.state || "unknown",
+    },
+    latency: { ...latencyMetrics },
+    privacy: "Transcript text, microphone names, vocabulary, file paths, and credentials are excluded.",
+  };
+  const result = await window.lisa.exportVoiceDiagnostics(safe);
+  manualDiagnosticOutput.textContent = result?.saved
+    ? `Exported sanitized voice diagnostics to ${result.filePath}. Transcript text, microphone names, vocabulary, and credentials were excluded.`
+    : "Voice diagnostics export cancelled.";
+}
+
 async function runPerformanceDiagnostics() {
   diagnosticsButton.disabled = true;
   diagnosticsOutput.textContent = "Measuring system usage…";
@@ -885,6 +1179,15 @@ async function runPerformanceDiagnostics() {
 }
 
 async function stopCapture(nextState = "Sleep", detail = "") {
+  if (diagnosticRecording) {
+    const recording = diagnosticRecording;
+    diagnosticRecording = undefined;
+    window.clearTimeout(recording.timeout);
+    recordFiveSecondsButton.disabled = false;
+    recordFiveSecondsButton.textContent = "Record five seconds";
+    recording.reject(new Error("Microphone capture stopped before the diagnostic recording completed."));
+  }
+  diagnosticPlayback = false;
   window.clearTimeout(captureRecoveryTimer);
   captureRecoveryTimer = undefined;
   window.clearTimeout(captureHealthyTimer);
@@ -1046,11 +1349,11 @@ function scheduleCaptureRecovery({ trackEnded = false, workletTimeout = false, d
 
 function geminiEngineWanted() {
   const engine = voiceSettings?.voiceEngine || "auto";
-  if (engine === "online") return true;
-  if (engine === "offline" || geminiBroken) {
-    return false;
-  }
-  return engine === "auto" && voiceSettings?.gemini?.configured === true;
+  return voiceCore.shouldUseGemini(
+    engine,
+    voiceSettings?.gemini?.configured === true,
+    geminiBroken,
+  );
 }
 
 function scheduleGeminiRetry() {
@@ -1062,17 +1365,188 @@ function scheduleGeminiRetry() {
     geminiRetryTimer = undefined;
     if (muted || !voiceSettings?.listeningEnabled || voiceSettings?.voiceEngine !== "auto") return;
     geminiBroken = false;
-    geminiFailures = 0;
-    if (listening) await stopCapture("Sleep", "Switching back to Gemini Live.");
-    await startCapture();
+    if (listening && audioContext) {
+      void connectGeminiInBackground(captureGeneration, audioContext);
+    } else {
+      geminiFailures = 0;
+      await startCapture();
+    }
   }, delay);
 }
 
 function resetGeminiStreamState() {
   geminiLive = false;
+  geminiConnecting = false;
+  geminiActivationPending = false;
+  geminiConnectGeneration = -1;
   geminiResampler = undefined;
   geminiPcmPending = [];
   geminiPcmPendingCount = 0;
+  pendingGeminiAudioBuffer?.clear();
+  pendingGeminiAudioBuffer = undefined;
+  geminiTurnAudioBuffer?.clear();
+  geminiTurnAudioBuffer = undefined;
+  geminiTurnUserTranscriptSeen = false;
+  geminiTurnToolCallSeen = false;
+  geminiBufferDroppedSamples = 0;
+  geminiBufferDropLogAt = 0;
+}
+
+function rememberGeminiTurnAudio(input) {
+  if (!(input instanceof Float32Array) || input.length === 0 || !audioContext) return;
+  const maximumSamples = Math.round(audioContext.sampleRate * MAX_PENDING_GEMINI_SECONDS);
+  if (!geminiTurnAudioBuffer || geminiTurnAudioBuffer.maximumSamples !== maximumSamples) {
+    geminiTurnAudioBuffer = new voiceCore.BoundedAudioFrameBuffer(maximumSamples);
+  }
+  const queued = geminiTurnAudioBuffer.push(input);
+  if (queued.droppedSamples > 0 && Date.now() - geminiBufferDropLogAt >= 1000) {
+    geminiBufferDropLogAt = Date.now();
+    debugVoice("BUFFER", `Gemini fallback turn buffer full; discarded ${Math.round(queued.droppedSamples * 1000 / audioContext.sampleRate)} ms of oldest audio`);
+  }
+}
+
+function recoverGeminiTurnWithShruti(buffered, sampleRate) {
+  if (!segmenter || !Array.isArray(buffered?.frames) || buffered.frames.length === 0) return 0;
+  segmenter.reset();
+  const utterances = [];
+  for (const frame of buffered.frames) {
+    const utterance = segmenter.push(frame);
+    if (utterance) utterances.push(utterance);
+  }
+  const tail = segmenter.finish();
+  if (tail) utterances.push(tail);
+  segmenter.reset();
+  if (utterances.length === 0) {
+    debugVoice("BUFFER", "Gemini fallback buffer contained no VAD-qualified speech");
+    updatePipelineDiagnostic("vad", "Gemini failed; buffered audio contained no VAD-qualified speech");
+    return 0;
+  }
+  segmentCapturedNearAssistantSpeech = speaking || Date.now() - speechEndedAt < 3000;
+  debugVoice("BUFFER", `Recovered ${utterances.length} VAD-qualified utterance(s) for single-provider Shruti fallback`);
+  updatePipelineDiagnostic("gemini", `session failed; routing ${utterances.length} uncommitted buffered utterance(s) to Shruti once`);
+  for (const utterance of utterances) queueTranscription(utterance, sampleRate);
+  return utterances.length;
+}
+
+function queuePendingGeminiAudio(input) {
+  if (!(input instanceof Float32Array) || input.length === 0 || !audioContext) return;
+  const maximumSamples = Math.round(audioContext.sampleRate * MAX_PENDING_GEMINI_SECONDS);
+  if (!pendingGeminiAudioBuffer || pendingGeminiAudioBuffer.maximumSamples !== maximumSamples) {
+    pendingGeminiAudioBuffer = new voiceCore.BoundedAudioFrameBuffer(maximumSamples);
+  }
+  const queued = pendingGeminiAudioBuffer.push(input);
+  if (queued.droppedSamples > 0) {
+    geminiBufferDroppedSamples += queued.droppedSamples;
+    if (Date.now() - geminiBufferDropLogAt >= 1000) {
+      geminiBufferDropLogAt = Date.now();
+      const droppedMs = Math.round(geminiBufferDroppedSamples * 1000 / audioContext.sampleRate);
+      updatePipelineDiagnostic("gemini", `connection delayed; discarded ${droppedMs} ms of oldest audio after the ${MAX_PENDING_GEMINI_SECONDS} second buffer filled`);
+      debugVoice("BUFFER", `Gemini setup buffer full; ${droppedMs} ms oldest audio discarded`);
+    }
+  }
+}
+
+function flushPendingGeminiAudio() {
+  if (!geminiResampler || !pendingGeminiAudioBuffer?.sampleCount) return;
+  const queued = pendingGeminiAudioBuffer.drain();
+  const bufferedSamples = queued.sampleCount;
+  for (const chunk of queued.frames) streamGeminiAudio(chunk);
+  flushGeminiAudio();
+  debugVoice("BUFFER", `Forwarded ${((bufferedSamples / audioContext.sampleRate) || 0).toFixed(2)} seconds of buffered audio to Gemini Live`);
+}
+
+function activateGeminiSession(session, generation, context) {
+  if (generation !== captureGeneration || audioContext !== context || !listening || muted) {
+    return false;
+  }
+  if (voiceSettings?.voiceEngine === "auto" &&
+      (segmenter?.active || queuedTranscriptionCount > 0 || activeExecutions > 0)) {
+    geminiActivationPending = true;
+    updatePipelineDiagnostic("gemini", "connected; waiting for the current Shruti utterance and command to finish before switching providers");
+    return false;
+  }
+  geminiActivationPending = false;
+  geminiConnecting = false;
+  geminiLive = true;
+  geminiFailures = 0;
+  geminiBroken = false;
+  geminiRetryDelay = 5000;
+  window.clearTimeout(geminiRetryTimer);
+  geminiRetryTimer = undefined;
+  geminiResampler = new voiceCore.StreamingResampler(
+    context.sampleRate,
+    voiceCore.TARGET_SAMPLE_RATE,
+  );
+  flushPendingGeminiAudio();
+  updatePipelineDiagnostic("gemini", `live session ready (${session?.model || "gemini-live"})`);
+  debugVoice("PROVIDER", `Gemini Live connected (${session?.model || "configured model"})`);
+  return true;
+}
+
+function tryActivatePendingGemini() {
+  if (!geminiActivationPending || !listening || !audioContext ||
+      segmenter?.active || queuedTranscriptionCount > 0 || activeExecutions > 0) {
+    return;
+  }
+  // The session was already negotiated. The next captured frame starts the
+  // live stream after the active offline utterance has been consumed.
+  const context = audioContext;
+  geminiActivationPending = false;
+  geminiConnecting = false;
+  geminiLive = true;
+  geminiResampler = new voiceCore.StreamingResampler(context.sampleRate, voiceCore.TARGET_SAMPLE_RATE);
+  flushPendingGeminiAudio();
+  updatePipelineDiagnostic("gemini", "live session ready; switched providers after the offline utterance completed");
+}
+
+async function connectGeminiInBackground(generation, context) {
+  if (geminiConnectGeneration === generation || geminiLive || !listening || generation !== captureGeneration) return;
+  geminiConnectGeneration = generation;
+  geminiConnecting = true;
+  updatePipelineDiagnostic("gemini", "microphone is active; connecting Gemini Live in the background");
+  try {
+    const session = await window.lisa.geminiStart();
+    if (generation !== captureGeneration || audioContext !== context || !listening || muted ||
+        !voiceSettings?.listeningEnabled) {
+      await window.lisa.geminiStop().catch(() => {});
+      return;
+    }
+    if (!session?.ok) throw new Error(session?.message || "Gemini Live is unavailable.");
+    geminiFailures = 0;
+    geminiBroken = false;
+    activateGeminiSession(session, generation, context);
+  } catch (error) {
+    if (generation !== captureGeneration || !listening) return;
+    geminiConnecting = false;
+    const pendingSeconds = audioContext && (pendingGeminiAudioBuffer?.sampleCount || 0) > 0
+      ? (pendingGeminiAudioBuffer?.sampleCount || 0) / audioContext.sampleRate
+      : 0;
+    geminiFailures += 1;
+    geminiBroken = geminiFailures >= 2;
+    updatePipelineDiagnostic(
+      "gemini",
+      `connect failed: ${error.message}${voiceSettings?.voiceEngine === "online" ? "" : "; Shruti offline remains active"}`,
+    );
+    debugVoice("PROVIDER", `Gemini Live failed: ${error.message}`);
+    if (voiceSettings?.voiceEngine === "online") {
+      if (pendingSeconds > 0) {
+        const message = `Gemini Live failed after buffering ${pendingSeconds.toFixed(1)} seconds of audio. Online mode cannot transcribe offline: ${error.message}`;
+        debugVoice("BUFFER", `${pendingSeconds.toFixed(1)} seconds of buffered audio expired with surfaced provider failure`);
+        await stopCapture("Error", message);
+        setVoiceState("Error", message);
+      } else {
+        await stopCapture("Error", `Gemini Live unavailable: ${error.message}`);
+        setVoiceState("Error", `Gemini Live unavailable: ${error.message}`);
+      }
+    } else if (!voiceSettings?.runtime?.available) {
+      await stopCapture("Error", "Gemini Live failed and Shruti offline is unavailable.");
+      setVoiceState("Error", "Gemini Live failed and Shruti offline is unavailable.");
+    } else {
+      scheduleGeminiRetry();
+    }
+  } finally {
+    if (geminiConnectGeneration === generation) geminiConnectGeneration = -1;
+  }
 }
 
 function flushGeminiAudio() {
@@ -1087,7 +1561,14 @@ function flushGeminiAudio() {
   }
   geminiPcmPending = [];
   geminiPcmPendingCount = 0;
-  window.lisa.geminiAudio(voiceCore.encodePcm16(merged));
+  const encoded = voiceCore.encodePcm16(merged);
+  try {
+    window.lisa.geminiAudio(encoded);
+  } catch (error) {
+    updatePipelineDiagnostic("gemini", `could not queue ${encoded.byteLength} bytes of PCM16 audio: ${error.message}`);
+    debugVoice("GEMINI", `Audio IPC send failed: ${error.message}`);
+    if (geminiLive) void handleGeminiFailure(error.message);
+  }
 }
 
 function streamGeminiAudio(input) {
@@ -1199,6 +1680,7 @@ function handleGeminiEvent(event) {
         commandBadge.classList.toggle("is-detected", !event.final);
       }
       if (event.final) {
+        geminiTurnUserTranscriptSeen = true;
         showRawTranscript(text);
         if (recognizedTranscriptEl) {
           recognizedTranscriptEl.textContent = text;
@@ -1226,6 +1708,9 @@ function handleGeminiEvent(event) {
       break;
     }
     case "turn-complete": {
+      geminiTurnAudioBuffer?.clear();
+      geminiTurnUserTranscriptSeen = false;
+      geminiTurnToolCallSeen = false;
       const backlogMs = geminiPlaybackContext && geminiPlaybackContext.state !== "closed"
         ? Math.max(0, (geminiPlaybackNextTime - geminiPlaybackContext.currentTime) * 1000)
         : 0;
@@ -1253,36 +1738,65 @@ function handleGeminiEvent(event) {
         void handleGeminiFailure(event.message || "Gemini Live error.");
       }
       break;
+    case "audio-send-failed":
+      updatePipelineDiagnostic("gemini", `audio frame rejected: ${event.message || "unknown error"}`);
+      if (geminiLive) {
+        void handleGeminiFailure(event.message || "Gemini Live rejected microphone audio.");
+      }
+      break;
+    case "tool-call":
+      geminiTurnToolCallSeen = true;
+      updatePipelineDiagnostic("gemini", "desktop tool call routed through the Go backend and existing permission checks");
+      break;
     default:
       break;
   }
 }
 
 async function handleGeminiFailure(message) {
+  const uncommittedAudioSeconds = audioContext && geminiTurnAudioBuffer?.sampleCount
+    ? geminiTurnAudioBuffer.sampleCount / audioContext.sampleRate
+    : 0;
+  const canRecoverBufferedTurn = voiceSettings?.voiceEngine === "auto" &&
+    voiceSettings?.runtime?.available && !geminiTurnUserTranscriptSeen && !geminiTurnToolCallSeen;
+  const bufferedTurn = canRecoverBufferedTurn ? geminiTurnAudioBuffer?.drain() : null;
   geminiLive = false;
-  resetGeminiStreamState();
+  geminiConnecting = false;
+  geminiActivationPending = false;
+  geminiResampler = undefined;
+  geminiPcmPending = [];
+  geminiPcmPendingCount = 0;
+  geminiTurnAudioBuffer?.clear();
+  geminiTurnAudioBuffer = undefined;
+  geminiTurnUserTranscriptSeen = false;
+  geminiTurnToolCallSeen = false;
   geminiFailures += 1;
   geminiBroken = geminiFailures >= 2;
   updatePipelineDiagnostic("gemini", `session failed: ${message}`);
   debugVoice("PROVIDER", `Gemini Live disconnected: ${message}`);
   flushGeminiPlayback();
-  const wasListening = listening;
-  if (wasListening) {
-    await stopCapture("Sleep", "");
-  }
   if (voiceSettings?.voiceEngine === "online") {
-    setVoiceState("Error", `Gemini Live unavailable: ${message}`);
+    const detail = uncommittedAudioSeconds > 0
+      ? `Gemini Live unavailable: ${message}. ${uncommittedAudioSeconds.toFixed(1)} seconds of the current turn could not be replayed in Online mode.`
+      : `Gemini Live unavailable: ${message}`;
+    if (listening) await stopCapture("Error", detail);
+    setVoiceState("Error", detail);
     return;
   }
-  if (voiceSettings?.listeningEnabled && !muted) {
-    if (geminiBroken && !voiceSettings?.runtime?.available) {
-      setVoiceState("Offline", "Gemini Live failed and Shruti offline is unavailable.");
-      return;
+  if (listening && voiceSettings?.runtime?.available) {
+    if (bufferedTurn?.sampleCount > 0 && audioContext) {
+      recoverGeminiTurnWithShruti(bufferedTurn, audioContext.sampleRate);
+    } else {
+      segmenter?.reset();
     }
+    updatePipelineDiagnostic("vad", "Gemini disconnected; continuing with local Shruti recognition");
+    setVoiceState("Listening", "Gemini Live disconnected. Shruti offline is still listening.");
+    scheduleGeminiRetry();
+  } else if (voiceSettings?.listeningEnabled && !muted && voiceSettings?.runtime?.available) {
     await startCapture();
     scheduleGeminiRetry();
-  } else if (!wasListening) {
-    setVoiceState("Sleep", `Gemini Live unavailable: ${message}`);
+  } else {
+    setVoiceState("Error", "Gemini Live failed and Shruti offline is unavailable.");
   }
 }
 
@@ -1301,6 +1815,7 @@ async function startCapture() {
     return;
   }
   const preferGemini = geminiEngineWanted();
+  debugVoice("PROVIDER", `Selected ${preferGemini ? "Gemini Live" : "Shruti offline"} for ${voiceSettings?.voiceEngine || "auto"} mode`);
   const shrutiReady = voiceSettings?.runtime?.available === true;
   if (!preferGemini && !shrutiReady) {
     updatePipelineDiagnostic("shruti", voiceSettings?.runtime?.message || "Offline runtime unavailable");
@@ -1329,6 +1844,7 @@ async function startCapture() {
       clippedSamples = 0;
       analyzedAudioSamples = 0;
       resetGeminiStreamState();
+      geminiConnecting = preferGemini;
       updatePipelineDiagnostic("audioGaps", "none detected");
       updatePipelineDiagnostic("audioFrameOrder", "in order");
       updatePipelineDiagnostic("clipping", "0.00%");
@@ -1384,7 +1900,7 @@ async function startCapture() {
       const inputName = microphoneTrack?.label || "default input";
       updatePipelineDiagnostic(
         "microphone",
-        `access granted: ${inputName}${inputSampleRate ? ` (${inputSampleRate} Hz)` : ""}; EC=${inputSettings.echoCancellation ?? "unknown"}, NS=${inputSettings.noiseSuppression ?? "unknown"}, AGC=${inputSettings.autoGainControl ?? "unknown"}`,
+        `access granted: ${inputName}; channels=${inputSettings.channelCount ?? "unknown"}; ${inputSampleRate || "unknown"} Hz; EC=${inputSettings.echoCancellation ?? "unknown"}, NS=${inputSettings.noiseSuppression ?? "unknown"}, AGC=${inputSettings.autoGainControl ?? "unknown"}`,
       );
       debugVoice("MIC", `Microphone connected: ${inputName}${inputSampleRate ? ` (${inputSampleRate} Hz)` : ""}`);
       microphoneTrack?.addEventListener("mute", () => {
@@ -1434,42 +1950,6 @@ async function startCapture() {
       if (generation !== captureGeneration || muted || !voiceSettings?.listeningEnabled) {
         await stopCapture("Sleep", muted ? "Microphone is muted." : "Listening is paused.");
         return;
-      }
-      if (preferGemini) {
-        updatePipelineDiagnostic("gemini", "connecting to Gemini Live…");
-        try {
-          const session = await window.lisa.geminiStart();
-          if (generation !== captureGeneration || muted || !voiceSettings?.listeningEnabled) {
-            await window.lisa.geminiStop().catch(() => { });
-            await stopCapture("Sleep", muted ? "Microphone is muted." : "Listening is paused.");
-            return;
-          }
-          if (!session?.ok) {
-            throw new Error(session?.message || "Gemini Live is unavailable.");
-          }
-          geminiLive = true;
-          geminiFailures = 0;
-          geminiBroken = false;
-          geminiRetryDelay = 5000;
-          window.clearTimeout(geminiRetryTimer);
-          geminiRetryTimer = undefined;
-          geminiResampler = new voiceCore.StreamingResampler(
-            context.sampleRate,
-            voiceCore.TARGET_SAMPLE_RATE,
-          );
-          updatePipelineDiagnostic("gemini", `live session ready (${session.model || "gemini-live"})`);
-          debugVoice("PROVIDER", `Gemini Live connected (${session.model || "configured model"})`);
-        } catch (error) {
-          geminiLive = false;
-          geminiFailures += 1;
-          geminiBroken = geminiFailures >= 2;
-          updatePipelineDiagnostic("gemini", `connect failed: ${error.message}; using Shruti offline`);
-          debugVoice("PROVIDER", `Gemini Live failed: ${error.message}; selecting Shruti offline`);
-          if (voiceSettings?.voiceEngine === "online" || !shrutiReady) {
-            throw error;
-          }
-          scheduleGeminiRetry();
-        }
       }
       audioSource = audioContext.createMediaStreamSource(mediaStream);
       audioNode = new AudioWorkletNode(audioContext, "lisa-capture", {
@@ -1559,6 +2039,18 @@ async function startCapture() {
           inputLevelUpdatedAt = now;
           updateInputLevel(input);
         }
+        if (diagnosticPlayback) {
+          segmenter.reset();
+          doubleClapDetector?.reset();
+          return;
+        }
+        if (diagnosticRecording) {
+          acceptDiagnosticFrame(input);
+          segmenter.reset();
+          doubleClapDetector?.reset();
+          updatePipelineDiagnostic("vad", "manual five-second diagnostic recording; VAD and command routing bypassed");
+          return;
+        }
         if (speaking || voiceState === "Speaking") {
           if (!bargeInRequested && bargeInDetector?.push(input)) {
             bargeInRequested = true;
@@ -1566,7 +2058,10 @@ async function startCapture() {
               reportVoiceError("speech", new Error(`Could not interrupt speech: ${error.message}`));
             });
           }
-          if (geminiLive && bargeInRequested) streamGeminiAudio(input);
+          if (geminiLive && bargeInRequested) {
+            rememberGeminiTurnAudio(input);
+            streamGeminiAudio(input);
+          }
           // Do not accumulate LISA's own speaker output into the VAD segmenter.
           segmenter.reset();
           document.body.classList.remove("is-user-speaking");
@@ -1608,6 +2103,19 @@ async function startCapture() {
           );
           return;
         }
+        if (voiceSettings?.voiceEngine === "online" && !geminiLive) {
+          segmenter.reset();
+          if (geminiConnecting) {
+            queuePendingGeminiAudio(input);
+            updatePipelineDiagnostic(
+              "gemini",
+              `connecting; buffering ${(((pendingGeminiAudioBuffer?.sampleCount || 0) / context.sampleRate) || 0).toFixed(1)} seconds of microphone audio (bounded to ${MAX_PENDING_GEMINI_SECONDS} seconds)`,
+            );
+          } else {
+            updatePipelineDiagnostic("vad", "online provider unavailable");
+          }
+          return;
+        }
         bargeInDetector?.reset();
         bargeInRequested = false;
         if (Date.now() < postSpeechCooldownUntil) {
@@ -1616,16 +2124,25 @@ async function startCapture() {
           return;
         }
         if (geminiLive) {
+          rememberGeminiTurnAudio(input);
           streamGeminiAudio(input);
           return;
         }
         const segmentWasActive = segmenter.active;
         const utterance = segmenter.push(input);
+        if (segmentWasActive && !segmenter.active) {
+          const finish = segmenter.lastFinish;
+          if (utterance) {
+            debugVoice("VAD", `Speech end; ${finish?.voicedSamples || utterance.length} voiced samples accepted`);
+          } else {
+            debugVoice("VAD", `Speech rejected: ${finish?.reason || "utterance did not meet the minimum duration"} (${finish?.voicedSamples || 0} voiced samples)`);
+          }
+        }
         if (!segmentWasActive && segmenter.active) {
           segmentCapturedNearAssistantSpeech = speaking || voiceState === "Speaking" ||
             (speechEndedAt > 0 && now - speechEndedAt < 3000);
           void duckMediaForVoice();
-          debugVoice("VAD", `Speech detected at RMS ${segmenter.threshold.toFixed(4)}`);
+          debugVoice("VAD", `Speech start; adaptive threshold ${segmenter.threshold.toFixed(4)} RMS`);
         }
         document.body.classList.toggle("is-user-speaking", segmenter.active);
         if (segmenter.active) {
@@ -1656,6 +2173,7 @@ async function startCapture() {
           }
           queueTranscription(utterance, context.sampleRate);
         }
+        tryActivatePendingGemini();
       };
       audioSource.connect(audioNode);
       audioNode.connect(mutedOutput);
@@ -1694,6 +2212,10 @@ async function startCapture() {
         return;
       }
       updatePipelineDiagnostic("audioWorklet", `receiving microphone frames (${audioFramesReceived} received)`);
+      debugVoice("VOICE", "Listening resumed; AudioWorklet has delivered the first microphone frame");
+      if (preferGemini) {
+        void connectGeminiInBackground(generation, context);
+      }
       setVoiceState(
         "Listening",
         isWakeSessionActive()
@@ -1703,7 +2225,10 @@ async function startCapture() {
     } catch (error) {
       failed = true;
       window.clearTimeout(frameTimeout);
-      await stopCapture("Error", `Could not start voice capture: ${error.message}`);
+      const microphoneDetail = failureStage === "microphone"
+        ? voiceCore.microphoneErrorHint(error)
+        : error.message;
+      await stopCapture("Error", `Could not start voice capture: ${microphoneDetail}`);
       reportVoiceError(failureStage, error);
       const unavailable =
         /NotFoundError|NotReadableError|OverconstrainedError|device/i.test(error.message);
@@ -1722,8 +2247,9 @@ async function startCapture() {
 }
 
 function updateSessionDiagnostic() {
+  const mode = voiceSettings?.communicationMode === "two-way" ? "two-way conversation" : "one-way commands";
   const status = listening
-    ? `continuous one-way listening (${activeExecutions > 0 ? `${activeExecutions} executing` : "ready"})`
+    ? `continuous ${mode} (${activeExecutions > 0 ? `${activeExecutions} executing` : "ready"})`
     : "paused";
   updatePipelineDiagnostic("session", status);
 }
@@ -1783,16 +2309,20 @@ async function triggerEmergencyStop(reasonText = "stop") {
 }
 
 function queueTranscription(samples, sampleRate) {
+  if (queuedTranscriptionCount >= MAX_QUEUED_TRANSCRIPTIONS) {
+    updatePipelineDiagnostic("transcription", `backlog full (${MAX_QUEUED_TRANSCRIPTIONS}); utterance dropped to keep audio memory bounded`);
+    if (commandBadge) commandBadge.textContent = "Recognition busy; please repeat";
+    return;
+  }
+  queuedTranscriptionCount += 1;
   const processUtterance = async () => {
-    if (!listening) {
-      return;
-    }
     let failed = false;
-    const durationSeconds = samples.length / sampleRate;
-    latencyMetrics.recordingMs = durationSeconds * 1000;
-    updatePipelineDiagnostic("transcription", `encoding ${durationSeconds.toFixed(2)} second utterance`);
-    const preprocessingStartedAt = Date.now();
     try {
+      if (!listening) return;
+      const durationSeconds = samples.length / sampleRate;
+      latencyMetrics.recordingMs = durationSeconds * 1000;
+      updatePipelineDiagnostic("transcription", `encoding ${durationSeconds.toFixed(2)} second utterance`);
+      const preprocessingStartedAt = Date.now();
       const mono16k = voiceCore.resampleTo16k(samples, sampleRate);
       const prepared = voiceCore.prepareSpeechAudio(
         mono16k,
@@ -1801,6 +2331,7 @@ function queueTranscription(samples, sampleRate) {
       );
       const wav = voiceCore.encodeWav(prepared, voiceCore.TARGET_SAMPLE_RATE);
       latencyMetrics.preprocessingMs = Date.now() - preprocessingStartedAt;
+      debugVoice("BUFFER", `${durationSeconds.toFixed(2)} seconds encoded as ${wav.byteLength} byte 16 kHz mono PCM16 WAV`);
       updatePipelineDiagnostic(
         "shruti",
         `${sampleRate} Hz → 16000 Hz; ${wav.byteLength} byte WAV`,
@@ -1810,9 +2341,13 @@ function queueTranscription(samples, sampleRate) {
       const result = await window.lisa.transcribeAudio(wav, transcriptionLanguage());
       const transcript = typeof result === "string" ? result : result?.text || "";
       latencyMetrics.transcriptionMs = result?.totalMs ?? Date.now() - requestStartedAt;
-      latencyMetrics.decoderMs = Number.isFinite(result?.decodeMs) ? result.decodeMs : null;
+      latencyMetrics.decoderMs = null;
+      latencyMetrics.cactusMs = Number.isFinite(result?.cactusMs) ? result.cactusMs : null;
+      latencyMetrics.ttftMs = Number.isFinite(result?.ttftMs) ? result.ttftMs : null;
+      latencyMetrics.decodeTps = Number.isFinite(result?.decodeTps) ? result.decodeTps : null;
       renderLatencyMetrics();
-      debugVoice("SHRUTI FINAL", transcript || "(empty transcript)");
+      debugVoice("SHRUTI", `transcription completed in ${result?.totalMs ?? Date.now() - requestStartedAt} ms`);
+      debugVoice("TRANSCRIPT", transcript || "(empty transcript)");
       showRawTranscript(transcript);
       if (recognizedTranscriptEl) {
         recognizedTranscriptEl.textContent = transcript || "No words detected in the last recording.";
@@ -1830,6 +2365,7 @@ function queueTranscription(samples, sampleRate) {
       );
       const transcriptValid = voiceCore.isValidTranscript(transcript);
       if (!transcriptValid) {
+        debugVoice("VAD", "utterance rejected: transcript was empty, invalid, or hallucinated");
         updatePipelineDiagnostic("wakeWord", "transcript rejected as empty, invalid, or hallucinated");
         if (activeExecutions === 0) {
           restoreMediaUnlessAwaitingCommand();
@@ -1838,6 +2374,7 @@ function queueTranscription(samples, sampleRate) {
       }
       if ((segmentCapturedNearAssistantSpeech || Date.now() - speechEndedAt < 3000) &&
         voiceCore.resemblesEcho(transcript, lastSpokenText)) {
+        debugVoice("VAD", "utterance rejected as assistant speech echo");
         updatePipelineDiagnostic("wakeWord", "self-speech echo rejected");
         if (activeExecutions === 0) {
           restoreMediaUnlessAwaitingCommand();
@@ -1845,6 +2382,7 @@ function queueTranscription(samples, sampleRate) {
         return;
       }
       if (voiceCore.resemblesPlayingMedia(transcript, activeMediaState.session)) {
+        debugVoice("VAD", "utterance rejected as matching background media metadata");
         updatePipelineDiagnostic("wakeWord", "background media lyrics/audio filtered");
         if (activeExecutions === 0) {
           restoreMediaUnlessAwaitingCommand();
@@ -1858,6 +2396,7 @@ function queueTranscription(samples, sampleRate) {
         now - lastAcceptedTranscriptAt,
         2500,
       )) {
+        debugVoice("VAD", "duplicate transcript rejected");
         updatePipelineDiagnostic("transcription", "duplicate transcript suppressed");
         if (activeExecutions === 0) {
           restoreMediaUnlessAwaitingCommand();
@@ -1867,13 +2406,16 @@ function queueTranscription(samples, sampleRate) {
       if (await handleTranscript(transcript)) {
         lastAcceptedTranscript = transcript;
         lastAcceptedTranscriptAt = now;
-      } else if (activeExecutions === 0) {
-        restoreMediaUnlessAwaitingCommand();
+      } else {
+        debugVoice("VAD", "transcript rejected by wake-word or command acceptance policy");
+        if (activeExecutions === 0) restoreMediaUnlessAwaitingCommand();
       }
     } catch (error) {
       failed = true;
       reportVoiceError("transcription", error);
     } finally {
+      queuedTranscriptionCount = Math.max(0, queuedTranscriptionCount - 1);
+      tryActivatePendingGemini();
       if (listening) {
         setVoiceState(
           activeExecutions > 0 ? "Executing" : "Listening",
@@ -2260,7 +2802,7 @@ async function executeCommand(command, spoken = true, originalTranscript = comma
       voiceCore.isConversationalPrompt(trimmed)
     );
     if (shouldSpeak && reply) {
-      void speak(reply, { conversational: voiceCore.isConversationalPrompt(trimmed) });
+      await speak(reply, { conversational: voiceCore.isConversationalPrompt(trimmed) });
     }
   } catch (error) {
     updatePipelineDiagnostic("ai", "request failed; see backend error");
@@ -2284,6 +2826,7 @@ async function executeCommand(command, spoken = true, originalTranscript = comma
     if (activeExecutions === 0) {
       void restoreMediaAfterVoice();
     }
+    tryActivatePendingGemini();
     if (listening && voiceState !== "Error") {
       setVoiceState(activeExecutions > 0 ? "Executing" : "Listening");
     }
@@ -2513,6 +3056,42 @@ document.querySelector("#proactive-cooldown").addEventListener("change", (event)
 });
 diagnosticsButton.addEventListener("click", () => {
   void runPerformanceDiagnostics();
+});
+function runManualDiagnosticAction(button, action) {
+  if (!button || button.disabled) return;
+  button.disabled = true;
+  void Promise.resolve().then(action).catch((error) => {
+    manualDiagnosticOutput.textContent = `Diagnostic failed: ${error.message}`;
+  }).finally(() => {
+    button.disabled = false;
+  });
+}
+testMicrophoneButton?.addEventListener("click", () => {
+  runManualDiagnosticAction(testMicrophoneButton, runMicrophoneDiagnostic);
+});
+recordFiveSecondsButton?.addEventListener("click", () => {
+  runManualDiagnosticAction(recordFiveSecondsButton, recordDiagnosticAudio);
+});
+playRecordingButton?.addEventListener("click", () => {
+  runManualDiagnosticAction(playRecordingButton, playDiagnosticRecording);
+});
+transcribeRecordingButton?.addEventListener("click", () => {
+  runManualDiagnosticAction(transcribeRecordingButton, () => transcribeDiagnosticAudio());
+});
+testGeminiButton?.addEventListener("click", () => {
+  runManualDiagnosticAction(testGeminiButton, testGeminiConnection);
+});
+testGeminiAudioButton?.addEventListener("click", () => {
+  runManualDiagnosticAction(testGeminiAudioButton, testGeminiAudioTransport);
+});
+testSpeakerButton?.addEventListener("click", () => {
+  runManualDiagnosticAction(testSpeakerButton, testSpeakerOutput);
+});
+testVoicePipelineButton?.addEventListener("click", () => {
+  runManualDiagnosticAction(testVoicePipelineButton, testCompleteVoicePipeline);
+});
+exportVoiceDiagnosticsButton?.addEventListener("click", () => {
+  runManualDiagnosticAction(exportVoiceDiagnosticsButton, exportSanitizedVoiceDiagnostics);
 });
 document.querySelector("#refresh-integrations").addEventListener("click", () => {
   void loadIntegrations();

@@ -14,6 +14,7 @@
     // Keep command recognition active by default; clap-gated standby is opt-in.
     requireClapWake: false,
     communicationMode: "two-way",
+    communicationModeExplicit: false,
     voiceEngine: "auto",
     duckAudioOnVoice: true,
     microphoneDeviceId: "",
@@ -145,7 +146,7 @@
   function normalizeVoicePreferences(saved = {}) {
     const preferences = { ...VOICE_PREFERENCE_DEFAULTS };
     for (const key of ["startAtLogin", "listeningEnabled", "muted", "requireClapWake", "duckAudioOnVoice", "proactiveSuggestionsEnabled",
-      "doNotDisturb", "announceTaskCompletions", "announceReminders", "announceMessages"]) {
+      "doNotDisturb", "announceTaskCompletions", "announceReminders", "announceMessages", "communicationModeExplicit"]) {
       if (typeof saved[key] === "boolean") {
         preferences[key] = saved[key];
       }
@@ -153,7 +154,8 @@
     if (typeof saved.requireClapWake !== "boolean" && saved.requireWakeWord === true) {
       preferences.requireClapWake = true;
     }
-    if (saved.communicationMode === "one-way" || saved.communicationMode === "two-way") {
+    if (saved.communicationModeExplicit === true &&
+      (saved.communicationMode === "one-way" || saved.communicationMode === "two-way")) {
       preferences.communicationMode = saved.communicationMode;
     }
     if (saved.voiceEngine === "auto" || saved.voiceEngine === "offline" || saved.voiceEngine === "online") {
@@ -192,7 +194,11 @@
     if (!Object.hasOwn(VOICE_PREFERENCE_DEFAULTS, key)) {
       throw new Error("Unsupported LISA voice preference.");
     }
-    const next = normalizeVoicePreferences({ ...current, [key]: value });
+    const next = normalizeVoicePreferences({
+      ...current,
+      [key]: value,
+      ...(key === "communicationMode" ? { communicationModeExplicit: true } : {}),
+    });
     if (next[key] !== value) {
       throw new Error(`Invalid value for LISA preference ${key}.`);
     }
@@ -430,6 +436,11 @@
     return Boolean(ttsSpeaking || (providerLive && voiceState === "Speaking"));
   }
 
+  function shouldUseGemini(engine, configured, failed = false) {
+    if (engine === "online") return true;
+    return engine === "auto" && configured === true && failed !== true;
+  }
+
   function enqueueRecoverableTask(queue, task, onError = () => {}) {
     if (typeof task !== "function" || typeof onError !== "function") {
       throw new TypeError("queue task and error handler must be functions");
@@ -460,6 +471,23 @@
   function getCaptureRecoveryDelay(attempt, initialDelayMs = 500, maximumDelayMs = 15000) {
     const safeAttempt = Math.max(1, Math.floor(Number(attempt) || 1));
     return Math.min(maximumDelayMs, initialDelayMs * (2 ** (safeAttempt - 1)));
+  }
+
+  function microphoneErrorHint(error) {
+    const name = String(error?.name || "");
+    if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+      return "Microphone permission was denied. Allow microphone access for LISA in Windows Privacy settings and restart listening.";
+    }
+    if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+      return "No microphone was found. Connect an input device or select an available microphone.";
+    }
+    if (name === "NotReadableError" || name === "TrackStartError") {
+      return "The microphone is busy or unavailable. Close other apps using it, then retry.";
+    }
+    if (name === "OverconstrainedError" || name === "ConstraintNotSatisfiedError") {
+      return "The selected microphone cannot satisfy the requested audio settings. Select System default or another device.";
+    }
+    return error?.message || "Microphone capture could not start.";
   }
 
   class StreamingSpeechQueue {
@@ -690,34 +718,42 @@
     return wake.activated ? wake.command : String(value || "").trim();
   }
 
+  const RESAMPLE_RADIUS = 12;
+
+  function bandlimitedSample(input, position, cutoff, radius = RESAMPLE_RADIUS) {
+    const center = Math.floor(position);
+    let weighted = 0;
+    let weightSum = 0;
+    for (let index = center - radius + 1; index <= center + radius; index += 1) {
+      if (index < 0 || index >= input.length) continue;
+      const distance = position - index;
+      const scaledDistance = distance * cutoff;
+      const sinc = Math.abs(scaledDistance) < 1e-8
+        ? 1
+        : Math.sin(Math.PI * scaledDistance) / (Math.PI * scaledDistance);
+      const windowPosition = distance / radius;
+      if (Math.abs(windowPosition) >= 1) continue;
+      const window = 0.5 + 0.5 * Math.cos(Math.PI * windowPosition);
+      const weight = cutoff * sinc * window;
+      weighted += input[index] * weight;
+      weightSum += weight;
+    }
+    return weightSum ? weighted / weightSum : 0;
+  }
+
   function resampleTo16k(input, inputRate) {
-    if (!(input instanceof Float32Array) || inputRate <= 0) {
+    if (!(input instanceof Float32Array) || !Number.isFinite(inputRate) || inputRate <= 0) {
       throw new TypeError("audio samples and a positive sample rate are required");
     }
-    if (inputRate === TARGET_SAMPLE_RATE) {
-      return input.slice();
-    }
-    const outputLength = Math.max(1, Math.floor(input.length * TARGET_SAMPLE_RATE / inputRate));
+    if (inputRate === TARGET_SAMPLE_RATE) return input.slice();
+    const outputLength = Math.floor(input.length * TARGET_SAMPLE_RATE / inputRate);
+    if (outputLength === 0) return new Float32Array(0);
     const output = new Float32Array(outputLength);
     const scale = inputRate / TARGET_SAMPLE_RATE;
-    if (scale > 1.25) {
-      for (let index = 0; index < outputLength; index += 1) {
-        const start = Math.floor(index * scale);
-        const end = Math.min(input.length, Math.max(start + 1, Math.floor((index + 1) * scale)));
-        let sum = 0;
-        for (let i = start; i < end; i += 1) {
-          sum += input[i];
-        }
-        output[index] = sum / (end - start);
-      }
-      return output;
-    }
+    const cutoff = Math.min(1, TARGET_SAMPLE_RATE / inputRate);
+    const radius = Math.ceil(RESAMPLE_RADIUS / cutoff);
     for (let index = 0; index < outputLength; index += 1) {
-      const position = index * scale;
-      const before = Math.floor(position);
-      const after = Math.min(before + 1, input.length - 1);
-      const fraction = position - before;
-      output[index] = input[before] * (1 - fraction) + input[after] * fraction;
+      output[index] = bandlimitedSample(input, index * scale, cutoff, radius);
     }
     return output;
   }
@@ -757,6 +793,8 @@
       this.inputRate = inputRate;
       this.outputRate = outputRate;
       this.step = inputRate / outputRate;
+      this.cutoff = Math.min(1, outputRate / inputRate);
+      this.radius = Math.ceil(RESAMPLE_RADIUS / this.cutoff);
       this.buffer = [];
       this.buffered = 0;
       this.readIndex = 0;
@@ -766,17 +804,11 @@
       if (!(input instanceof Float32Array) || input.length === 0) {
         return new Float32Array(0);
       }
-      for (const sample of input) {
-        this.buffer.push(sample);
-      }
+      this.buffer.push(...input);
       this.buffered += input.length;
       const output = [];
-      while (this.readIndex + 1 < this.buffered) {
-        const before = Math.floor(this.readIndex);
-        const fraction = this.readIndex - before;
-        const first = this.buffer[before];
-        const second = this.buffer[before + 1];
-        output.push(first * (1 - fraction) + second * fraction);
+      while (this.readIndex + this.radius < this.buffered) {
+        output.push(bandlimitedSample(this.buffer, this.readIndex, this.cutoff, this.radius));
         this.readIndex += this.step;
       }
       this.compact();
@@ -787,7 +819,7 @@
       if (this.buffered === 0) {
         return;
       }
-      const keepFrom = Math.max(0, Math.min(this.buffered - 2, Math.floor(this.readIndex) - 1));
+      const keepFrom = Math.max(0, Math.min(this.buffered - 2, Math.floor(this.readIndex) - this.radius));
       if (keepFrom <= 0) {
         return;
       }
@@ -799,17 +831,60 @@
     flush() {
       const output = [];
       while (this.readIndex < this.buffered) {
-        const before = Math.min(Math.floor(this.readIndex), this.buffered - 1);
-        const fraction = Math.min(1, this.readIndex - before);
-        const first = this.buffer[before];
-        const second = this.buffer[Math.min(before + 1, this.buffered - 1)];
-        output.push(first * (1 - fraction) + second * fraction);
+        output.push(bandlimitedSample(this.buffer, this.readIndex, this.cutoff, this.radius));
         this.readIndex += this.step;
       }
       this.buffer = [];
       this.buffered = 0;
       this.readIndex = 0;
       return Float32Array.from(output);
+    }
+  }
+
+  class BoundedAudioFrameBuffer {
+    constructor(maximumSamples) {
+      if (!Number.isSafeInteger(maximumSamples) || maximumSamples < 1) {
+        throw new TypeError("a positive maximum sample count is required");
+      }
+      this.maximumSamples = maximumSamples;
+      this.frames = [];
+      this.sampleCount = 0;
+    }
+
+    push(samples) {
+      if (!(samples instanceof Float32Array)) {
+        throw new TypeError("audio frames must be Float32Array samples");
+      }
+      if (samples.length === 0) return { droppedSamples: 0, sampleCount: this.sampleCount };
+      this.frames.push(samples);
+      this.sampleCount += samples.length;
+      let droppedSamples = 0;
+      while (this.sampleCount > this.maximumSamples && this.frames.length > 0) {
+        const excess = this.sampleCount - this.maximumSamples;
+        const first = this.frames[0];
+        if (first.length <= excess) {
+          this.frames.shift();
+          this.sampleCount -= first.length;
+          droppedSamples += first.length;
+        } else {
+          this.frames[0] = first.subarray(excess);
+          this.sampleCount -= excess;
+          droppedSamples += excess;
+        }
+      }
+      return { droppedSamples, sampleCount: this.sampleCount };
+    }
+
+    drain() {
+      const result = { frames: this.frames, sampleCount: this.sampleCount };
+      this.frames = [];
+      this.sampleCount = 0;
+      return result;
+    }
+
+    clear() {
+      this.frames = [];
+      this.sampleCount = 0;
     }
   }
 
@@ -1001,7 +1076,9 @@
 
     finish() {
       let result = null;
-      if (this.voicedSamples >= this.minimumSamples) {
+      const durationSamples = this.frameLength;
+      const voicedSamples = this.voicedSamples;
+      if (voicedSamples >= this.minimumSamples) {
         result = new Float32Array(this.frameLength);
         let offset = 0;
         for (const frame of this.frames) {
@@ -1010,6 +1087,12 @@
         }
       }
       this.reset();
+      this.lastFinish = {
+        accepted: result !== null,
+        reason: result ? "minimum speech duration satisfied" : "voiced duration below minimum",
+        durationSamples,
+        voicedSamples,
+      };
       return result;
     }
   }
@@ -1144,6 +1227,7 @@
   return {
     TARGET_SAMPLE_RATE,
     DoubleClapDetector,
+    BoundedAudioFrameBuffer,
     VOICE_PREFERENCE_DEFAULTS,
     StreamingResampler,
     StreamingSpeechQueue,
@@ -1176,10 +1260,12 @@
     resumeAudioContext,
     shouldAcceptHandsFreeCommand,
     shouldRestoreListeningStatus,
+    shouldUseGemini,
     isAssistantAudioPlaying,
     enqueueRecoverableTask,
     getCaptureRecoveryPlan,
     getCaptureRecoveryDelay,
+    microphoneErrorHint,
     shouldSpeakProactive,
     updateVoicePreference,
   };

@@ -47,11 +47,13 @@ npm run install:shruti
 
 The installer stores `cactus.exe` and `shruti.cact` in
 `%APPDATA%\LISA\voice`. Cactus 4.1.0 on Windows is documented for
-file based inference; it reloads the model per final utterance. Windows CLI
-streaming is not documented, so partial previews are limited to manual
-Dictation and Gemini Live. Shruti supports Hindi, English and Hinglish with
-automatic language detection; choose English only for speech that is entirely
-English. Keyword hints are sent to the local CLI only.
+file based inference; LISA launches it for each final utterance. The installed
+runner's `--audio-stream` option incrementally decodes a WAV file, but does not
+provide a persistent microphone session. The Cactus C API supports a loaded
+model handle, but the current Windows package does not bundle or bind that
+library. Shruti supports Hindi, English and Hinglish with automatic language
+detection; choose English only for speech that is entirely English. Keyword
+hints are written to a temporary one-term-per-line file for the local CLI.
 
 Select **Auto**, **Online**, or **Offline** in Voice settings. Auto uses Gemini
 Live when configured and falls back to local Shruti; Online requires Gemini
@@ -67,6 +69,13 @@ control, reports AudioWorklet frames and sample rate, uses adaptive VAD, and
 retries a disconnected device. Captured speech is held in memory and temporary
 WAV files are deleted after inference. Windows microphone privacy settings
 must allow desktop applications.
+Online mode buffers microphone frames locally for up to eight seconds while
+Gemini Live connects and reports if an explicit Online session fails. Auto mode
+continues with Shruti during connection and sends an uncommitted, VAD-qualified
+audio turn to Shruti once if a live session fails. The Diagnostics tab offers
+microphone, five-second record/playback, Shruti, Gemini transport, speaker,
+complete-pipeline, and sanitized export checks. The five-second test never
+dispatches the transcript as a command.
 **Voice and communication settings** persist in local preferences. Quiet hours,
 do-not-disturb, and task announcement options only affect presentation and
 speech output; permissions and sensitive action confirmations remain in the Go
