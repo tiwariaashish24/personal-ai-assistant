@@ -6,9 +6,10 @@ const MAX_AUDIO_CHUNK_BYTES = 256 * 1024;
 
 const DEFAULT_SYSTEM_INSTRUCTION =
   "You are LISA, a personal AI assistant. " +
-  "Respond naturally and concisely, like a helpful voice companion. " +
+  "Respond naturally and concisely in an ongoing voice conversation. " +
+  "Remember the conversation context within this Live session and understand follow-up questions without requiring the user to repeat context. " +
   "The user may speak English, Hindi, or Hinglish; reply in the same language. " +
-  "Keep replies short enough to speak aloud.";
+  "Keep replies short enough to speak aloud. Use the desktop command tool only when the user asks for a desktop action.";
 
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error);
@@ -189,6 +190,9 @@ class GeminiLiveBridge {
       this.emit({ type: "assistant-transcript", text: this.pendingOutputText, final: false });
     }
     if (content.interrupted) {
+      // Discard the abandoned assistant turn so its partial transcript cannot
+      // be joined to the next response. Keep any pending user transcript.
+      this.pendingOutputText = "";
       this.emit({ type: "interrupted" });
     }
     if (content.turnComplete) {
@@ -265,6 +269,8 @@ class GeminiLiveBridge {
     this.intentionalClose = true;
     const session = this.session;
     this.session = null;
+    this.pendingInputText = "";
+    this.pendingOutputText = "";
     if (this.readyTimer) {
       clearTimeout(this.readyTimer);
       this.readyTimer = null;
