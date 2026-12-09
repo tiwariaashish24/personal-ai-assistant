@@ -1,4 +1,4 @@
-class JarvisCaptureProcessor extends AudioWorkletProcessor {
+class LisaCaptureProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
     this.chunkSize = Math.max(1, Math.round(sampleRate * 0.02));
@@ -54,4 +54,4 @@ class JarvisCaptureProcessor extends AudioWorkletProcessor {
   }
 }
 
-registerProcessor("jarvis-capture", JarvisCaptureProcessor);
+registerProcessor("lisa-capture", LisaCaptureProcessor);

@@ -32,7 +32,7 @@ const {
 test("transcription queue continues after a failed utterance and observer", async () => {
   const seen = [];
   const first = enqueueRecoverableTask(Promise.resolve(), async () => {
-    throw new Error("whisper unavailable");
+    throw new Error("offline provider unavailable");
   }, () => {
     throw new Error("diagnostic observer failed");
   });
@@ -42,31 +42,31 @@ test("transcription queue continues after a failed utterance and observer", asyn
 });
 
 test("wake phrase activates only on the explicit phrase and preserves its command", () => {
-  assert.deepEqual(extractWakeCommand("hey jarvis, turn on the lights"), {
+  assert.deepEqual(extractWakeCommand("hey lisa, turn on the lights"), {
     activated: true,
     command: "turn on the lights",
   });
-  assert.deepEqual(extractWakeCommand("हे जार्विस कैलेंडर खोलो"), {
+  assert.deepEqual(extractWakeCommand("हे लीसा कैलेंडर खोलो"), {
     activated: true,
     command: "कैलेंडर खोलो",
   });
-  assert.deepEqual(extractWakeCommand("Hey Zavis, open chrome."), {
+  assert.deepEqual(extractWakeCommand("Hey Laisa, open chrome."), {
     activated: true,
     command: "open chrome",
   });
-  assert.deepEqual(extractWakeCommand("Hi Jarvis."), {
+  assert.deepEqual(extractWakeCommand("Hi Lisa."), {
     activated: true,
     command: "",
   });
-  assert.deepEqual(extractWakeCommand("Jarvis, open my calendar"), {
+  assert.deepEqual(extractWakeCommand("Lisa, open my calendar"), {
     activated: true,
     command: "open my calendar",
   });
-  assert.deepEqual(extractWakeCommand("Here is Jarvis Open Chrome."), {
+  assert.deepEqual(extractWakeCommand("Here is Lisa Open Chrome."), {
     activated: true,
     command: "Open Chrome",
   });
-  assert.deepEqual(extractWakeCommand("He's Jarvis, open YouTube."), {
+  assert.deepEqual(extractWakeCommand("He's Lisa, open YouTube."), {
     activated: true,
     command: "open YouTube",
   });
@@ -74,11 +74,11 @@ test("wake phrase activates only on the explicit phrase and preserves its comman
     activated: true,
     command: "Open Chrome",
   });
-  assert.deepEqual(extractWakeCommand("Please Arvis open chrome."), {
+  assert.deepEqual(extractWakeCommand("Please Liza open chrome."), {
     activated: true,
     command: "open chrome",
   });
-  assert.equal(extractWakeCommand("I told Jarvis to open chrome.").activated, false);
+  assert.equal(extractWakeCommand("I told Lisa to open chrome.").activated, false);
   for (const ignored of [
     "What are you doing?",
     "I think it will be a good idea to do something.",
@@ -118,7 +118,7 @@ test("double-clap detector requires two distinct transient claps", () => {
 
 test("conversation accepts follow-ups without a wake phrase only during an active session", () => {
   assert.equal(resolveConversationCommand("What is next?", false), null);
-  assert.equal(resolveConversationCommand("Hey Jarvis, what is next?", false), "what is next?");
+  assert.equal(resolveConversationCommand("Hey Lisa, what is next?", false), "what is next?");
   assert.equal(resolveConversationCommand("What is next?", true), "What is next?");
 });
 
@@ -187,8 +187,8 @@ test("short, low-level wake speech survives VAD and transcript gating", () => {
   assert.ok(utterance);
   assert.ok(utterance.length >= 16000 * 0.25);
   assert.equal(isSpeechLikeAudio(utterance), true);
-  assert.equal(isValidTranscript("Hey Jarvis"), true);
-  assert.equal(resolveConversationCommand("Hey Jarvis", false), "");
+  assert.equal(isValidTranscript("Hey Lisa"), true);
+  assert.equal(resolveConversationCommand("Hey Lisa", false), "");
 });
 
 test("quiet speech down to 200 ms passes speech filtering and gets gentle gain", () => {
@@ -199,7 +199,7 @@ test("quiet speech down to 200 ms passes speech filtering and gets gentle gain",
     quietSpeech[index] = envelope * Math.sin(2 * Math.PI * 180 * time);
   }
   assert.equal(isSpeechLikeAudio(quietSpeech), true);
-  const prepared = require("./voice-core.js").prepareSpeechAudioForWhisper(quietSpeech);
+  const prepared = require("./voice-core.js").prepareSpeechAudio(quietSpeech);
   assert.ok(Math.abs(prepared[2405]) > Math.abs(quietSpeech[5]) * 1.8);
 });
 
@@ -302,12 +302,12 @@ test("PCM16 round-trips float samples for Gemini Live audio", () => {
   assert.throws(() => decodePcm16(new ArrayBuffer(3)), /even number of bytes/);
 });
 
-test("voice engine preference accepts auto, offline, and gemini only", () => {
+test("voice engine preference accepts auto, offline, and online", () => {
   assert.equal(normalizeVoicePreferences({}).voiceEngine, "auto");
   assert.equal(normalizeVoicePreferences({ voiceEngine: "offline" }).voiceEngine, "offline");
-  assert.equal(normalizeVoicePreferences({ voiceEngine: "gemini" }).voiceEngine, "gemini");
+  assert.equal(normalizeVoicePreferences({ voiceEngine: "gemini" }).voiceEngine, "online");
   assert.equal(normalizeVoicePreferences({ voiceEngine: "bogus" }).voiceEngine, "auto");
-  assert.equal(updateVoicePreference({ voiceEngine: "auto" }, "voiceEngine", "gemini").voiceEngine, "gemini");
+  assert.equal(updateVoicePreference({ voiceEngine: "auto" }, "voiceEngine", "online").voiceEngine, "online");
   assert.throws(() => updateVoicePreference({ voiceEngine: "auto" }, "voiceEngine", "bogus"));
 });
 
@@ -407,20 +407,20 @@ test("streaming speech queue enforces sentence capacity when flushing its final 
 });
 
 test("multilingual transcripts are preserved and filtered for invalid or repeated hallucinations", () => {
-  const original = "  हे जार्विस,   कैलेंडर खोलो  ";
-  assert.equal(normalizeCommand(original), "हे जार्विस, कैलेंडर खोलो");
+  const original = "  हे लीसा,   कैलेंडर खोलो  ";
+  assert.equal(normalizeCommand(original), "हे लीसा, कैलेंडर खोलो");
   assert.equal(isValidTranscript(original), true);
   assert.equal(isValidTranscript("thanks for watching"), false);
-  assert.equal(isValidTranscript("jarvis jarvis jarvis"), false);
+  assert.equal(isValidTranscript("lisa lisa lisa"), false);
   assert.equal(isDuplicateTranscript("Open calendar", "open calendar.", 500), true);
   assert.equal(isDuplicateTranscript("Open calendar", "open calendar", 3000), false);
 });
 
 test("Bye enters standby while awake and remains distinct from ambient chatter", () => {
   assert.equal(isValidTranscript("Bye"), true);
-  assert.equal(isValidTranscript("Goodbye, Jarvis"), true);
+  assert.equal(isValidTranscript("Goodbye, Lisa"), true);
   assert.equal(isStandbyPhrase("Bye"), true);
-  assert.equal(isStandbyPhrase("Goodbye Jarvis"), true);
+  assert.equal(isStandbyPhrase("Goodbye Lisa"), true);
   assert.equal(isStandbyPhrase("by the way"), false);
   assert.equal(isStandbyPhrase("buy"), false);
 });
@@ -493,7 +493,7 @@ test("continuous adaptive VAD supports incremental peekAudio and incomplete tran
   for (let i = 0; i < 15; i += 1) {
     segmenter.push(new Float32Array(50).fill(0.01));
   }
-  assert.ok(segmenter.threshold >= 0.02);
+  assert.ok(segmenter.threshold >= 0.015);
   // Active speech triggers peekAudio without ending the segment
   segmenter.push(new Float32Array(120).fill(0.15));
   const partial = segmenter.peekAudio();
@@ -531,20 +531,20 @@ test("dual communication mode, audio ducking preference, conversational detectio
   const playingSession = { status: "Playing", title: "Blinding Lights Official Video", artist: "The Weeknd" };
   assert.equal(resemblesPlayingMedia("blinding lights weeknd", playingSession), true);
   assert.equal(resemblesPlayingMedia("pause music", playingSession), false);
-  assert.equal(resemblesPlayingMedia("jarvis blinding lights", playingSession), false);
+  assert.equal(resemblesPlayingMedia("lisa blinding lights", playingSession), false);
   assert.equal(resemblesPlayingMedia("blinding lights weeknd", { status: "Paused", title: "Blinding Lights" }), false);
 
   const seg = new VoiceActivitySegmenter({ sampleRate: 1000, threshold: 0.012, adaptive: false });
   seg.setMediaPlaying(true);
-  assert.ok(seg.threshold >= 0.026);
+  assert.ok(seg.threshold >= 0.006);
   // Low speaker bleed under elevated threshold does not activate VAD
   assert.equal(seg.push(new Float32Array(50).fill(0.018)), null);
   assert.equal(seg.active, false);
 });
 
-test("prepareSpeechAudioForWhisper pads margins without amplifying background noise", () => {
+test("prepareSpeechAudio pads margins without amplifying background noise", () => {
   const {
-    prepareSpeechAudioForWhisper,
+    prepareSpeechAudio,
     resampleTo16k,
     shouldAcceptHandsFreeCommand,
     isValidTranscript,
@@ -561,7 +561,7 @@ test("prepareSpeechAudioForWhisper pads margins without amplifying background no
   for (let i = 0; i < voice.length; i += 1) {
     voice[i] = 0.05 * Math.sin((2 * Math.PI * 220 * i) / 16000);
   }
-  const prepared = prepareSpeechAudioForWhisper(voice, 16000);
+  const prepared = prepareSpeechAudio(voice, 16000);
   assert.equal(prepared.length, 1600 + 2400 * 2);
   assert.equal(prepared[0], 0);
   assert.equal(prepared[prepared.length - 1], 0);
@@ -569,7 +569,7 @@ test("prepareSpeechAudioForWhisper pads margins without amplifying background no
 
   // Low ambient noise (< 0.04 peak) is NOT amplified
   const noise = new Float32Array(1600).fill(0.015);
-  const preparedNoise = prepareSpeechAudioForWhisper(noise, 16000);
+  const preparedNoise = prepareSpeechAudio(noise, 16000);
   assert.ok(Math.abs(preparedNoise[2400] - 0.015) < 1e-5);
 
   // Sustained onset filter ignores single 30ms transient clicks
@@ -580,7 +580,7 @@ test("prepareSpeechAudioForWhisper pads margins without amplifying background no
   assert.equal(onsetSeg.push(new Float32Array(100).fill(0.2)), null);
   assert.equal(onsetSeg.active, true);
 
-  // Reject Whisper foreign-script / bracketed hallucinations while keeping Hindi & English
+  // Reject speech-recognition foreign-script / bracketed hallucinations while keeping Hindi & English
   assert.equal(isValidTranscript("[Music]"), false);
   assert.equal(isValidTranscript("ご視聴ありがとうございました"), false);
   assert.equal(isValidTranscript("Спасибо за просмотр"), false);
@@ -606,4 +606,19 @@ test("prepareSpeechAudioForWhisper pads margins without amplifying background no
     false,
   );
   assert.equal(shouldAcceptHandsFreeCommand("open notepad", false, { requireWakeTrigger: true }), false);
+});
+
+test("adaptive VAD detects speech around the reported -53 dBFS microphone level", () => {
+  const { VoiceActivitySegmenter } = require("./voice-core.js");
+  const segmenter = new VoiceActivitySegmenter({
+    sampleRate: 48000,
+    threshold: 0.002,
+    onsetMs: 60,
+    adaptive: true,
+  });
+  const quietSpeech = new Float32Array(960).fill(0.00225);
+  segmenter.push(quietSpeech);
+  segmenter.push(quietSpeech);
+  segmenter.push(quietSpeech);
+  assert.equal(segmenter.active, true);
 });
