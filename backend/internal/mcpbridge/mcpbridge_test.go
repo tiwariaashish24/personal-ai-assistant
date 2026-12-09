@@ -47,12 +47,12 @@ func TestBuiltinMCPLifecycleAndDynamicToolDiscovery(t *testing.T) {
 		t.Fatalf("expected dynamically registered tool echo_ping, got %+v", tools)
 	}
 
-	out, err := hub.CallTool(ctx, "echo_ping", json.RawMessage(`{"text":"jarvis"}`))
+	out, err := hub.CallTool(ctx, "echo_ping", json.RawMessage(`{"text":"lisa"}`))
 	if err != nil {
 		t.Fatalf("CallTool failed: %v", err)
 	}
-	if out != "pong:jarvis" {
-		t.Fatalf("CallTool = %q, want pong:jarvis", out)
+	if out != "pong:lisa" {
+		t.Fatalf("CallTool = %q, want pong:lisa", out)
 	}
 
 	if _, err := hub.CallTool(ctx, "missing_tool", json.RawMessage(`{}`)); err == nil || !strings.Contains(strings.ToLower(err.Error()), "unknown") {
@@ -61,8 +61,8 @@ func TestBuiltinMCPLifecycleAndDynamicToolDiscovery(t *testing.T) {
 }
 
 func TestBrowserURLValidation(t *testing.T) {
-	valid, err := validateBrowserURL("https://example.com/path?q=jarvis")
-	if err != nil || valid != "https://example.com/path?q=jarvis" {
+	valid, err := validateBrowserURL("https://example.com/path?q=lisa")
+	if err != nil || valid != "https://example.com/path?q=lisa" {
 		t.Fatalf("valid URL = %q, err=%v", valid, err)
 	}
 	for _, raw := range []string{"file:///C:/Windows", "javascript:alert(1)", "ftp://example.com", "/relative"} {

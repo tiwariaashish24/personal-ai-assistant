@@ -1,5 +1,5 @@
 // Package mcpbridge connects the official Go MCP SDK (modelcontextprotocol/go-sdk)
-// to both JARVIS's built-in desktop tools (via in-memory MCP transport) and
+// to both LISA's built-in desktop tools (via in-memory MCP transport) and
 // external MCP servers such as @playwright/mcp (via CommandTransport).
 package mcpbridge
 
@@ -53,14 +53,14 @@ type Hub struct {
 }
 
 func NewHub(repoOrWorkspaceDir string) (*Hub, error) {
-	srv := mcp.NewServer(&mcp.Implementation{Name: "jarvis-desktop-mcp", Version: "1.0.0"}, nil)
-	cli := mcp.NewClient(&mcp.Implementation{Name: "jarvis-engine-client", Version: "1.0.0"}, nil)
+	srv := mcp.NewServer(&mcp.Implementation{Name: "lisa-desktop-mcp", Version: "1.0.0"}, nil)
+	cli := mcp.NewClient(&mcp.Implementation{Name: "lisa-engine-client", Version: "1.0.0"}, nil)
 	h := &Hub{
 		server:    srv,
 		client:    cli,
 		pwCLIPath: findPlaywrightMCPCLI(repoOrWorkspaceDir),
-		pwBrowser: envOrDefault("JARVIS_PLAYWRIGHT_BROWSER", "chrome"),
-		pwProfile: envOrDefault("JARVIS_PLAYWRIGHT_PROFILE", filepath.Join(os.TempDir(), "jarvis-playwright-profile")),
+		pwBrowser: envOrDefault("LISA_PLAYWRIGHT_BROWSER", "chrome"),
+		pwProfile: envOrDefault("LISA_PLAYWRIGHT_PROFILE", filepath.Join(os.TempDir(), "lisa-playwright-profile")),
 	}
 	return h, nil
 }
@@ -186,7 +186,7 @@ func (h *Hub) EnsurePlaywright(ctx context.Context) (*mcp.ClientSession, error) 
 
 	_ = os.MkdirAll(h.pwProfile, 0700)
 	args := []string{h.pwCLIPath, "--user-data-dir", h.pwProfile}
-	if strings.EqualFold(os.Getenv("JARVIS_PLAYWRIGHT_HEADLESS"), "1") {
+	if strings.EqualFold(os.Getenv("LISA_PLAYWRIGHT_HEADLESS"), "1") {
 		args = append(args, "--headless")
 	} else if h.pwBrowser != "" && h.pwBrowser != "default" {
 		args = append(args, "--browser", h.pwBrowser)
@@ -196,7 +196,7 @@ func (h *Hub) EnsurePlaywright(ctx context.Context) (*mcp.ClientSession, error) 
 	connectCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	sess, err := h.client.Connect(connectCtx, transport, nil)
-	if err != nil && h.pwBrowser != "chromium" && !strings.EqualFold(os.Getenv("JARVIS_PLAYWRIGHT_HEADLESS"), "1") {
+	if err != nil && h.pwBrowser != "chromium" && !strings.EqualFold(os.Getenv("LISA_PLAYWRIGHT_HEADLESS"), "1") {
 		// Retry with Playwright's bundled chromium if channel binary (chrome/msedge) fails
 		retryArgs := []string{h.pwCLIPath, "--user-data-dir", h.pwProfile, "--browser", "chromium"}
 		cmd2 := exec.Command("node", retryArgs...)

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"jarvis/internal/desktop"
+	"lisa/internal/desktop"
 )
 
 type recordedRunner struct {
@@ -307,7 +307,7 @@ func TestNaturalVoiceCleanupAndWhatsAppHinglish(t *testing.T) {
 		return nil
 	}
 
-	if got := cleanVoiceCommand("Hey Jarvis, can you please open whats app please?"); got != "open whatsapp" {
+	if got := cleanVoiceCommand("Hey Lisa, can you please open whats app please?"); got != "open whatsapp" {
 		t.Fatalf("cleanVoiceCommand = %q, want %q", got, "open whatsapp")
 	}
 
