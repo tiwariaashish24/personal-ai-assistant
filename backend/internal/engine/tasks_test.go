@@ -118,7 +118,7 @@ func TestReminderCommandCreatesCancelableTask(t *testing.T) {
 
 func TestReminderPersistsAcrossEngineRestart(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("JARVIS_DB_PATH", filepath.Join(t.TempDir(), "jarvis.db"))
+	t.Setenv("LISA_DB_PATH", filepath.Join(t.TempDir(), "lisa.db"))
 
 	first, err := New(root)
 	if err != nil {

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"jarvis/internal/desktop"
+	"lisa/internal/desktop"
 )
 
 func TestSchedulerParallelExecutionAndDuplicatePrevention(t *testing.T) {
@@ -199,8 +199,8 @@ func TestContextualCommandsUndoAndIncompleteGate(t *testing.T) {
 
 func BenchmarkFastLocalRouter(b *testing.B) {
 	root := b.TempDir()
-	b.Setenv("JARVIS_DB_PATH", filepath.Join(b.TempDir(), "bench.db"))
-	b.Setenv("JARVIS_DISABLE_DESKTOP_WATCHER", "1")
+	b.Setenv("LISA_DB_PATH", filepath.Join(b.TempDir(), "bench.db"))
+	b.Setenv("LISA_DISABLE_DESKTOP_WATCHER", "1")
 	assistant, err := New(root)
 	if err != nil {
 		b.Fatal(err)

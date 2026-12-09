@@ -14,9 +14,9 @@ import (
 )
 
 const (
-	trashDirectory = ".jarvis-trash"
-	trashMarker    = ".jarvis-trash-version"
-	trashVersion   = "jarvis-trash-v1"
+	trashDirectory = ".lisa-trash"
+	trashMarker    = ".lisa-trash-version"
+	trashVersion   = "lisa-trash-v1"
 )
 
 type trashRecord struct {
