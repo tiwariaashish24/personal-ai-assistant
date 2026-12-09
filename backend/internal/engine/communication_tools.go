@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"jarvis/internal/integrations"
+	"lisa/internal/integrations"
 )
 
 var sensitiveMessagePattern = regexp.MustCompile(`(?i)\b(?:\d[ -]*?){7,19}\b|\b\d{3}-\d{2}-\d{4}\b`)
@@ -212,7 +212,7 @@ func (e *Engine) runGoogleAITool(input, name string, arguments json.RawMessage) 
 		if args.Destination != nil && strings.TrimSpace(*args.Destination) != "" {
 			destination = *args.Destination
 		}
-		prompt := fmt.Sprintf("Download attachment %q from Gmail message %s into the JARVIS workspace?", *args.Filename, *args.MessageID)
+		prompt := fmt.Sprintf("Download attachment %q from Gmail message %s into the LISA workspace?", *args.Filename, *args.MessageID)
 		return e.authorizeGoogleAction(input, *args.Account, "download_attachment", "*", prompt, false, func() (string, error) {
 			attachment, err := e.integrations.DownloadAttachment(context.Background(), *args.Account, *args.MessageID, *args.Filename)
 			if err != nil {

@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"golang.org/x/oauth2"
-	"jarvis/internal/integrations"
+	"lisa/internal/integrations"
 )
 
 type testIntegrationVault struct {

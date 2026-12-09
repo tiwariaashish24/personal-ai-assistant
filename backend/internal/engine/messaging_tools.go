@@ -9,7 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"jarvis/internal/integrations"
+	"lisa/internal/integrations"
 )
 
 func (e *Engine) runMessagingAITool(input, name string, arguments json.RawMessage) (string, error) {
