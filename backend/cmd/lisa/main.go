@@ -9,8 +9,8 @@ import (
 	"strings"
 	"sync"
 
-	"jarvis/internal/engine"
-	"jarvis/internal/logx"
+	"lisa/internal/engine"
+	"lisa/internal/logx"
 )
 
 func main() {
@@ -39,7 +39,7 @@ func main() {
 		return
 	}
 
-	fmt.Println("JARVIS assistant. Type help for commands, or exit to quit.")
+	fmt.Println("LISA assistant. Type help for commands, or exit to quit.")
 	scanner := bufio.NewScanner(os.Stdin)
 	for {
 		fmt.Print("> ")
