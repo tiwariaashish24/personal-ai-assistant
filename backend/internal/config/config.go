@@ -8,7 +8,7 @@ import (
 )
 
 type Config struct {
-	// Addr is the HTTP listen address for the JARVIS API.
+	// Addr is the HTTP listen address for the LISA API.
 	Addr string
 	// DBPath is the SQLite database file location.
 	DBPath string
@@ -42,23 +42,23 @@ func Load() *Config {
 	loadDotEnv("../.env")
 
 	cfg := &Config{
-		Addr:                  envOr("JARVIS_API_ADDR", "127.0.0.1:8080"),
-		DBPath:                envOr("JARVIS_DB_PATH", defaultDBPath()),
-		NodeServiceURL:        envOr("JARVIS_NODE_URL", "http://127.0.0.1:8787"),
-		EnableVoice:           envOr("JARVIS_VOICE", "true") != "false",
-		AIProvider:            envOr("JARVIS_AI_PROVIDER", "ollama"),
-		AIBaseURL:             os.Getenv("JARVIS_AI_BASE_URL"),
-		AIModel:               os.Getenv("JARVIS_AI_MODEL"),
+		Addr:                  envOr("LISA_API_ADDR", "127.0.0.1:8080"),
+		DBPath:                envOr("LISA_DB_PATH", defaultDBPath()),
+		NodeServiceURL:        envOr("LISA_NODE_URL", "http://127.0.0.1:8787"),
+		EnableVoice:           envOr("LISA_VOICE", "true") != "false",
+		AIProvider:            envOr("LISA_AI_PROVIDER", "ollama"),
+		AIBaseURL:             os.Getenv("LISA_AI_BASE_URL"),
+		AIModel:               os.Getenv("LISA_AI_MODEL"),
 		OpenAIKey:             os.Getenv("OPENAI_API_KEY"),
-		OllamaAutoStart:       envOr("JARVIS_OLLAMA_AUTOSTART", "false") == "true",
-		GoogleClientID:        os.Getenv("JARVIS_GOOGLE_CLIENT_ID"),
-		GoogleClientSecret:    os.Getenv("JARVIS_GOOGLE_CLIENT_SECRET"),
-		WhatsAppAccessToken:   os.Getenv("JARVIS_WHATSAPP_ACCESS_TOKEN"),
-		WhatsAppPhoneNumberID: os.Getenv("JARVIS_WHATSAPP_PHONE_NUMBER_ID"),
-		WhatsAppAPIVersion:    envOr("JARVIS_WHATSAPP_API_VERSION", "v22.0"),
-		TwilioAccountSID:      os.Getenv("JARVIS_TWILIO_ACCOUNT_SID"),
-		TwilioAuthToken:       os.Getenv("JARVIS_TWILIO_AUTH_TOKEN"),
-		TwilioFromNumber:      os.Getenv("JARVIS_TWILIO_FROM_NUMBER"),
+		OllamaAutoStart:       envOr("LISA_OLLAMA_AUTOSTART", "false") == "true",
+		GoogleClientID:        os.Getenv("LISA_GOOGLE_CLIENT_ID"),
+		GoogleClientSecret:    os.Getenv("LISA_GOOGLE_CLIENT_SECRET"),
+		WhatsAppAccessToken:   os.Getenv("LISA_WHATSAPP_ACCESS_TOKEN"),
+		WhatsAppPhoneNumberID: os.Getenv("LISA_WHATSAPP_PHONE_NUMBER_ID"),
+		WhatsAppAPIVersion:    envOr("LISA_WHATSAPP_API_VERSION", "v22.0"),
+		TwilioAccountSID:      os.Getenv("LISA_TWILIO_ACCOUNT_SID"),
+		TwilioAuthToken:       os.Getenv("LISA_TWILIO_AUTH_TOKEN"),
+		TwilioFromNumber:      os.Getenv("LISA_TWILIO_FROM_NUMBER"),
 	}
 	return cfg
 }
@@ -66,9 +66,9 @@ func Load() *Config {
 func defaultDBPath() string {
 	directory, err := os.UserConfigDir()
 	if err != nil {
-		return "jarvis.db"
+		return "lisa.db"
 	}
-	return filepath.Join(directory, "JARVIS", "jarvis.db")
+	return filepath.Join(directory, "LISA", "lisa.db")
 }
 
 func envOr(key, fallback string) string {
