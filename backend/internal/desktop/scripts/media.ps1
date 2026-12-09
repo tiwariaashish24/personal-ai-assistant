@@ -1,4 +1,4 @@
-# JARVIS Windows GSMTC + CoreAudio Volume + Desktop Media Automation
+# LISA Windows GSMTC + CoreAudio Volume + Desktop Media Automation
 param(
   [Parameter(Mandatory = $true)][string]$Action
 )
@@ -11,8 +11,8 @@ function Write-Response {
 }
 
 $script:Params = @{}
-if ($env:JARVIS_MEDIA_PARAMS) {
-  try { $script:Params = $env:JARVIS_MEDIA_PARAMS | ConvertFrom-Json } catch { $script:Params = @{} }
+if ($env:LISA_MEDIA_PARAMS) {
+  try { $script:Params = $env:LISA_MEDIA_PARAMS | ConvertFrom-Json } catch { $script:Params = @{} }
 }
 
 function Get-Param($name, $default = $null) {
@@ -29,7 +29,7 @@ $coreAudioCode = @"
 using System;
 using System.Runtime.InteropServices;
 
-public static class JarvisCoreAudio {
+public static class LisaCoreAudio {
   [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
   private class MMDeviceEnumerator {}
 
@@ -218,36 +218,36 @@ try {
     'volume_get' {
       Initialize-CoreAudio
       if (-not $script:CoreAudioAvailable) { throw "CoreAudio unavailable: $script:CoreAudioError" }
-      $script:Response.volume = [JarvisCoreAudio]::GetVolume()
-      $script:Response.muted = [JarvisCoreAudio]::GetMute()
+      $script:Response.volume = [LisaCoreAudio]::GetVolume()
+      $script:Response.muted = [LisaCoreAudio]::GetMute()
     }
     'volume_set' {
       Initialize-CoreAudio
       if (-not $script:CoreAudioAvailable) { throw "CoreAudio unavailable: $script:CoreAudioError" }
       $lvl = [int](Get-Param 'level' 50)
-      [JarvisCoreAudio]::SetVolume($lvl)
-      if ($lvl -gt 0) { [JarvisCoreAudio]::SetMute($false) }
-      $script:Response.volume = [JarvisCoreAudio]::GetVolume()
-      $script:Response.muted = [JarvisCoreAudio]::GetMute()
+      [LisaCoreAudio]::SetVolume($lvl)
+      if ($lvl -gt 0) { [LisaCoreAudio]::SetMute($false) }
+      $script:Response.volume = [LisaCoreAudio]::GetVolume()
+      $script:Response.muted = [LisaCoreAudio]::GetMute()
     }
     'volume_step' {
       Initialize-CoreAudio
       if (-not $script:CoreAudioAvailable) { throw "CoreAudio unavailable: $script:CoreAudioError" }
       $delta = [int](Get-Param 'delta' 10)
-      $cur = [JarvisCoreAudio]::GetVolume()
+      $cur = [LisaCoreAudio]::GetVolume()
       $next = [Math]::Max(0, [Math]::Min(100, $cur + $delta))
-      [JarvisCoreAudio]::SetVolume($next)
-      if ($next -gt 0 -and $delta -gt 0) { [JarvisCoreAudio]::SetMute($false) }
-      $script:Response.volume = [JarvisCoreAudio]::GetVolume()
-      $script:Response.muted = [JarvisCoreAudio]::GetMute()
+      [LisaCoreAudio]::SetVolume($next)
+      if ($next -gt 0 -and $delta -gt 0) { [LisaCoreAudio]::SetMute($false) }
+      $script:Response.volume = [LisaCoreAudio]::GetVolume()
+      $script:Response.muted = [LisaCoreAudio]::GetMute()
     }
     'volume_mute' {
       Initialize-CoreAudio
       if (-not $script:CoreAudioAvailable) { throw "CoreAudio unavailable: $script:CoreAudioError" }
       $m = [bool](Get-Param 'muted' $true)
-      [JarvisCoreAudio]::SetMute($m)
-      $script:Response.volume = [JarvisCoreAudio]::GetVolume()
-      $script:Response.muted = [JarvisCoreAudio]::GetMute()
+      [LisaCoreAudio]::SetMute($m)
+      $script:Response.volume = [LisaCoreAudio]::GetVolume()
+      $script:Response.muted = [LisaCoreAudio]::GetMute()
     }
     'sessions' {
       try {
@@ -260,8 +260,8 @@ try {
       }
       if ($script:CoreAudioAvailable) {
         try {
-          $script:Response.volume = [JarvisCoreAudio]::GetVolume()
-          $script:Response.muted = [JarvisCoreAudio]::GetMute()
+          $script:Response.volume = [LisaCoreAudio]::GetVolume()
+          $script:Response.muted = [LisaCoreAudio]::GetMute()
         }
       }
     }

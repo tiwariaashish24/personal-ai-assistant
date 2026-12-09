@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"jarvis/internal/desktop"
+	"lisa/internal/desktop"
 )
 
 type mediaStateTracker struct {
@@ -83,9 +83,9 @@ func (e *Engine) playMediaRequest(ctx context.Context, query, platform string, a
 }
 
 func (e *Engine) playInYouTube(ctx context.Context, query, browserHint string) (string, error) {
-	// Prefer Playwright MCP so JARVIS clicks the first video result inside a single
+	// Prefer Playwright MCP so LISA clicks the first video result inside a single
 	// reusable browser tab and verifies HTML5 <video> playback actually started.
-	pwAllowed := os.Getenv("JARVIS_DISABLE_DESKTOP_WATCHER") == "" && os.Getenv("JARVIS_DISABLE_PLAYWRIGHT_MCP") == ""
+	pwAllowed := os.Getenv("LISA_DISABLE_DESKTOP_WATCHER") == "" && os.Getenv("LISA_DISABLE_PLAYWRIGHT_MCP") == ""
 	if pwAllowed && e.mcpHub != nil && e.mcpHub.PlaywrightAvailable() {
 		pwCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		res, err := e.mcpHub.PlayYouTube(pwCtx, query)

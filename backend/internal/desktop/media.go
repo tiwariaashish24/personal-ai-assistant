@@ -44,7 +44,7 @@ var (
 
 func ensureMediaScriptPath() (string, error) {
 	mediaScriptOnce.Do(func() {
-		dir := filepath.Join(os.TempDir(), "jarvis-desktop")
+		dir := filepath.Join(os.TempDir(), "lisa-desktop")
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			mediaScriptErr = fmt.Errorf("create media helper directory: %w", err)
 			return
@@ -113,7 +113,7 @@ func runMediaScript(ctx context.Context, action string, params map[string]any) (
 		"-File", script,
 		"-Action", action,
 	)
-	cmd.Env = append(os.Environ(), "JARVIS_MEDIA_PARAMS="+string(encoded))
+	cmd.Env = append(os.Environ(), "LISA_MEDIA_PARAMS="+string(encoded))
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
