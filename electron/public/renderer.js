@@ -151,10 +151,10 @@ const pipelineDiagnostics = {
   transcription: "idle",
   wakeWord: "waiting for a double clap",
   media: "not checked",
-  session: "active (one-way hands-free)",
+  session: "active hands-free conversation",
   backend: "not tested",
   ai: "checking provider availability",
-  speech: "disabled (one-way mode)",
+  speech: "ready for conversational replies",
   shruti: "not checked",
   gemini: "not checked",
   diagnosticLog: "saved locally on errors",
@@ -454,11 +454,20 @@ async function speak(text, options = {}) {
 }
 
 async function interruptCurrentSpeech() {
-  if (!speaking || !window.lisa?.interruptSpeech) {
+  if (!voiceCore.isAssistantAudioPlaying({
+    ttsSpeaking: speaking,
+    providerLive: geminiLive,
+    voiceState,
+  })) {
     return;
   }
   try {
-    await window.lisa.interruptSpeech();
+    if (geminiLive) {
+      // Keep the Live session open so detected user audio can interrupt its response.
+      flushGeminiPlayback();
+    } else if (window.lisa?.interruptSpeech) {
+      await window.lisa.interruptSpeech();
+    }
   } catch {
     // Ignore interrupt error when speech has already completed.
   } finally {
@@ -749,7 +758,7 @@ function renderVoiceSettings() {
   voicePreRollInput.value = String(voiceSettings?.preRollMs ?? 320);
   voicePostRollInput.value = String(voiceSettings?.postRollMs ?? 450);
   if (communicationModePicker) {
-    communicationModePicker.value = voiceSettings?.communicationMode === "two-way" ? "two-way" : "one-way";
+    communicationModePicker.value = voiceSettings?.communicationMode === "one-way" ? "one-way" : "two-way";
   }
   if (voiceEnginePicker) {
     voiceEnginePicker.value = ["auto", "offline", "online"].includes(voiceSettings?.voiceEngine)
@@ -1557,6 +1566,7 @@ async function startCapture() {
               reportVoiceError("speech", new Error(`Could not interrupt speech: ${error.message}`));
             });
           }
+          if (geminiLive && bargeInRequested) streamGeminiAudio(input);
           // Do not accumulate LISA's own speaker output into the VAD segmenter.
           segmenter.reset();
           document.body.classList.remove("is-user-speaking");
