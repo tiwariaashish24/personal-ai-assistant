@@ -1,6 +1,6 @@
-# JARVIS Assistant
+# LISA Assistant
 
-JARVIS is a local-first Windows desktop assistant with a Go command engine, an
+LISA is a local-first Windows desktop assistant with a Go command engine, an
 Electron HUD dashboard, offline voice transcription, speech output, and
 optional AI/OpenAI-compatible integrations.
 
@@ -18,7 +18,7 @@ default.
   microphone controls, and system tray support.
 - Double-clap wake sessions with a gold awake indicator, English/Hindi/Hinglish
   speech recognition, and a fast local intent layer for deterministic commands.
-- Offline Whisper transcription using `whisper-cli` and a multilingual model.
+- Offline Shruti transcription through the documented Cactus Windows runtime.
 - Windows SAPI speech responses with interruption and streaming playback.
 - Natural-language commands through Ollama by default, or OpenAI/OpenAI-compatible
   APIs when configured, with a tool-calling loop.
@@ -57,8 +57,7 @@ default.
 backend/       Go command engine, integrations, permissions, tasks, scheduler, and CLI
 backend/internal/desktop/  Windows UI Automation client, discovery, and PowerShell helpers
 backend/internal/engine/   Command engine, AI tools, fast intent, device control, scheduler
-electron/      Electron desktop app, HUD renderer, voice runtime, glowdots vendor build
-whisper/       Local Whisper binaries/models used by the installer, ignored by git
+electron/      Electron app, Next.js/TypeScript UI, voice providers, installer
 .env.example   Environment variable template
 ```
 
@@ -68,7 +67,7 @@ whisper/       Local Whisper binaries/models used by the installer, ignored by g
 - Node.js and npm for the Electron app.
 - Windows for the complete desktop/voice workflow.
 - Ollama and a tool-capable model for default natural-language commands.
-- Whisper.cpp `whisper-cli.exe` plus a multilingual model for offline voice.
+- Shruti Hindi model and Cactus Windows x64 runner (installed by the voice setup script).
 - Google Cloud OAuth credentials for Gmail/Calendar integrations.
 
 ## Setup
@@ -87,19 +86,19 @@ Run the interactive assistant:
 
 ```powershell
 cd backend
-go run ./cmd/jarvis
+go run ./cmd/lisa
 ```
 
 Choose a workspace explicitly when needed:
 
 ```powershell
-go run ./cmd/jarvis -workspace "C:\path\to\workspace"
+go run ./cmd/lisa -workspace "C:\path\to\workspace"
 ```
 
 The backend also supports JSON-lines mode for the Electron app:
 
 ```powershell
-go run ./cmd/jarvis -stdio
+go run ./cmd/lisa -stdio
 ```
 
 ### Desktop app
@@ -111,7 +110,7 @@ npm start
 ```
 
 The app starts the Go assistant as a private child process and does not expose a
-network listener. By default, file commands use the `JARVIS` folder under the
+network listener. By default, file commands use the `LISA` folder under the
 Windows Documents directory. Use the Workspace control to select another folder.
 The dashboard UI is rendered with the [`glowdots`](https://www.npmjs.com/package/glowdots)
 GPU particle engine (vendored under `electron/vendor/glowdots` for the
@@ -119,63 +118,47 @@ sandboxed `file://` renderer).
 
 ## Voice setup
 
-Install the local Whisper runtime and model:
+Install the documented Shruti Hindi runtime and model (both are SHA-256
+verified by the installer):
 
 ```powershell
 cd electron
-.\install-whisper.ps1
+npm run install:shruti
 ```
 
-If PowerShell blocks the script:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install-whisper.ps1
-```
-
-The installer uses `%APPDATA%\JARVIS\voice` by default and installs both
-`whisper-cli.exe` and `whisper-server.exe`. JARVIS keeps the selected model
-loaded in the server between utterances and falls back to the CLI if the server
-is unavailable. The installer can rebuild the pinned whisper.cpp source when
-no complete local bundle is present. Configure paths and CPU/GPU settings
-through `.env`. CPU builds are the default; CUDA builds can be selected with
-`.\install-whisper.ps1 -Cuda` when the NVIDIA CUDA Toolkit and `nvcc` are
-installed. Set `JARVIS_WHISPER_GPU_LAYERS` from 1 to 32 to request GPU offload;
-0 disables it. Start conservatively on 4 GB GPUs and check runtime diagnostics:
+The installer downloads `cactus.exe` and `shruti.cact` into
+`%APPDATA%\LISA\voice`. Optional settings in the repository root `.env`:
 
 ```text
-JARVIS_WHISPER_PATH=
-JARVIS_WHISPER_MODEL=
-JARVIS_WHISPER_THREADS=4
-JARVIS_WHISPER_GPU_LAYERS=0
-JARVIS_SAPI_VOICE=
+LISA_SHRUTI_ENGINE=
+LISA_SHRUTI_MODEL=
+LISA_SHRUTI_THREADS=4
+LISA_SHRUTI_TIMEOUT_SECONDS=120
+LISA_SAPI_VOICE=
+GEMINI_API_KEY=
+GEMINI_LIVE_MODEL=gemini-3.8-live
+LISA_VOICE_DEBUG=true
 ```
 
-For natural-language commands, install Ollama and a tool-capable model:
-
-```powershell
-winget install --id Ollama.Ollama --exact
-ollama pull qwen2.5:3b
-ollama serve
-```
-
-JARVIS uses Ollama's OpenAI-compatible endpoint at
-`http://127.0.0.1:11434/v1` by default.
+Cactus loads Shruti for each utterance on Windows. The official Windows CLI
+documentation covers file transcription; streaming on Windows is not confirmed,
+so continuous listening uses adaptive local VAD and submits a final utterance.
 
 ## AI provider configuration
 
 Set one of these provider modes:
 
 ```text
-JARVIS_AI_PROVIDER=ollama
+LISA_AI_PROVIDER=ollama
 ```
 
 ```text
-JARVIS_AI_PROVIDER=openai
+LISA_AI_PROVIDER=openai
 OPENAI_API_KEY=your-api-key
-JARVIS_AI_MODEL=gpt-4o-mini
+LISA_AI_MODEL=gpt-4o-mini
 ```
 
-Optional settings include `JARVIS_AI_BASE_URL` and `JARVIS_AI_MODEL`.
+Optional settings include `LISA_AI_BASE_URL` and `LISA_AI_MODEL`.
 Conversation history is held in memory for the process lifetime and can be
 cleared from the desktop app.
 
@@ -200,8 +183,8 @@ To enable Gmail and Google Calendar:
 3. Configure the OAuth consent screen.
 4. Create an OAuth client ID for a Desktop app.
 5. Add test users while the consent screen is in testing.
-6. Set `JARVIS_GOOGLE_CLIENT_ID` in `.env`.
-7. Restart JARVIS, run `configure google`, then `connect google`.
+6. Set `LISA_GOOGLE_CLIENT_ID` in `.env`.
+7. Restart LISA, run `configure google`, then `connect google`.
 
 Desktop OAuth uses a temporary loopback callback on `127.0.0.1`. Tokens and
 refresh tokens are stored in the OS credential vault; SQLite stores account
@@ -229,14 +212,14 @@ allows them.
 ## WhatsApp and SMS
 
 Copy the messaging keys from `.env.example` into the root `.env` file. Configure
-Meta's WhatsApp Cloud API with `JARVIS_WHATSAPP_ACCESS_TOKEN`,
-`JARVIS_WHATSAPP_PHONE_NUMBER_ID`, and the supported Graph API version. Configure
-Twilio with `JARVIS_TWILIO_ACCOUNT_SID`, `JARVIS_TWILIO_AUTH_TOKEN`, and an
-SMS-capable `JARVIS_TWILIO_FROM_NUMBER`. Keep credentials local; do not paste
+Meta's WhatsApp Cloud API with `LISA_WHATSAPP_ACCESS_TOKEN`,
+`LISA_WHATSAPP_PHONE_NUMBER_ID`, and the supported Graph API version. Configure
+Twilio with `LISA_TWILIO_ACCOUNT_SID`, `LISA_TWILIO_AUTH_TOKEN`, and an
+SMS-capable `LISA_TWILIO_FROM_NUMBER`. Keep credentials local; do not paste
 them into chat or commit them.
 
-Restart JARVIS, run `configure whatsapp` or `configure sms`, then verify with
-`test whatsapp` or `test sms`. Ask JARVIS to send a message using an E.164
+Restart LISA, run `configure whatsapp` or `configure sms`, then verify with
+`test whatsapp` or `test sms`. Ask LISA to send a message using an E.164
 recipient number (for example `+14155552671`). It always shows the exact
 recipient and message for confirmation before sending, even if a saved
 permission allows that recipient. Only message people who have opted in.
@@ -248,11 +231,11 @@ communication APIs.
 
 ## WhatsApp Desktop and Outlook automation
 
-For personal WhatsApp, JARVIS can also drive the installed **WhatsApp Desktop**
+For personal WhatsApp, LISA can also drive the installed **WhatsApp Desktop**
 app directly — no Meta developer account, access token, or business verification
 is required. Install WhatsApp from the Microsoft Store, open it, and link your
 account by scanning the QR code. Confirm you can read and send messages manually,
-then restart JARVIS.
+then restart LISA.
 
 The backend controls the app window through Windows UI Automation
 (`backend/internal/desktop/scripts/uia.ps1`, executed via `powershell.exe`).
@@ -371,10 +354,10 @@ cd electron
 npm test
 ```
 
-For a live voice test, start the desktop app after Whisper and Ollama are
-installed and running, grant microphone access, select automatic language
-detection (or English, Hindi, or Hinglish), and clap twice to wake JARVIS.
-
+For live verification, install Shruti, start the desktop app, grant Windows
+microphone permission, select the physical input device, then speak English,
+Hindi, and Hinglish commands. Live hardware microphone verification must be
+done on the target Windows device.
 ## Contributors
 
 - [Ashish Kumar Tiwari](https://github.com/tiwariaashish24)
