@@ -265,6 +265,11 @@ test("microphone capture recovery uses default input and bounded retry", () => {
   });
 });
 
+test("microphone recovery backs off exponentially and caps its delay", () => {
+  const { getCaptureRecoveryDelay } = require("./voice-core.js");
+  assert.deepEqual([1, 2, 3, 4, 5, 8].map((attempt) => getCaptureRecoveryDelay(attempt)), [500, 1000, 2000, 4000, 8000, 15000]);
+});
+
 test("voice onset detector requires sustained speech and resets on silence", () => {
   const detector = new VoiceOnsetDetector({
     sampleRate: 1000,
@@ -621,4 +626,21 @@ test("adaptive VAD detects speech around the reported -53 dBFS microphone level"
   segmenter.push(quietSpeech);
   segmenter.push(quietSpeech);
   assert.equal(segmenter.active, true);
+});
+
+test("adaptive VAD has a lower release threshold to avoid speech-boundary chatter", () => {
+  const segmenter = new VoiceActivitySegmenter({ sampleRate: 1000, threshold: 0.02, adaptive: false, minimumMs: 10, silenceMs: 100 });
+  segmenter.push(new Float32Array(20).fill(0.03));
+  assert.equal(segmenter.active, true);
+  assert.equal(segmenter.push(new Float32Array(20).fill(0.015)), null);
+  assert.equal(segmenter.active, true);
+  assert.equal(segmenter.releaseThreshold, 0.0144);
+});
+
+test("Shruti benchmark computes Unicode-aware word and character error rates", () => {
+  const { score } = require("./voice-benchmark.cjs");
+  assert.deepEqual(score("नमस्ते Lisa", "नमस्ते lisa!"), { wer: 0, cer: 0, referenceWords: 2 });
+  const error = score("open calendar", "open camera");
+  assert.equal(error.wer, 0.5);
+  assert.ok(error.cer > 0);
 });

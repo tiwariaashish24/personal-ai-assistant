@@ -453,6 +453,11 @@
     };
   }
 
+  function getCaptureRecoveryDelay(attempt, initialDelayMs = 500, maximumDelayMs = 15000) {
+    const safeAttempt = Math.max(1, Math.floor(Number(attempt) || 1));
+    return Math.min(maximumDelayMs, initialDelayMs * (2 ** (safeAttempt - 1)));
+  }
+
   class StreamingSpeechQueue {
     constructor({
       speak,
@@ -868,6 +873,7 @@
       this.sampleRate = options.sampleRate || TARGET_SAMPLE_RATE;
       this.baseThreshold = options.threshold ?? 0.012;
       this.threshold = this.baseThreshold;
+      this.releaseThreshold = this.baseThreshold * 0.72;
       this.adaptive = options.adaptive !== false;
       this.noiseFloor = 0;
       this.silenceSamples = Math.floor(this.sampleRate * (options.silenceMs || 600) / 1000);
@@ -883,9 +889,11 @@
     setMediaPlaying(playing) {
       this.mediaPlaying = Boolean(playing);
       if (this.mediaPlaying) {
-          this.threshold = Math.max(this.threshold, this.baseThreshold * 2.5, 0.006);
+        this.threshold = Math.max(this.threshold, this.baseThreshold * 2.5, 0.006);
+        this.releaseThreshold = this.threshold * 0.72;
       } else {
-        this.threshold = Math.max(this.baseThreshold, this.noiseFloor * 2.4);
+        this.threshold = Math.max(this.baseThreshold, Math.min(0.03, this.noiseFloor * 2.4));
+        this.releaseThreshold = this.threshold * 0.72;
       }
     }
 
@@ -928,19 +936,21 @@
       const rms = Math.sqrt(sum / samples.length);
       if (this.adaptive && !this.active) {
         if (this.noiseFloor === 0) {
-            this.noiseFloor = Math.min(rms, this.baseThreshold * 0.25);
+          this.noiseFloor = Math.min(rms, this.baseThreshold * 0.25);
         } else {
           // Track changing room noise while adapting much more slowly upward,
           // so a voice onset is not immediately learned as background noise.
-          const rate = rms < this.noiseFloor ? 0.12 : 0.05;
+          const rate = rms < this.noiseFloor ? 0.12 : 0.015;
           this.noiseFloor = this.noiseFloor * (1 - rate) + rms * rate;
         }
-          this.threshold = Math.max(this.baseThreshold, Math.min(0.03, this.noiseFloor * 2.4));
+        this.threshold = Math.max(this.baseThreshold, Math.min(0.03, this.noiseFloor * 2.4));
+        this.releaseThreshold = this.threshold * 0.72;
       }
       if (this.mediaPlaying) {
-          this.threshold = Math.max(this.threshold, this.baseThreshold * 2.5, 0.006);
+        this.threshold = Math.max(this.threshold, this.baseThreshold * 2.5, 0.006);
+        this.releaseThreshold = this.threshold * 0.72;
       }
-      const voiced = rms >= this.threshold;
+      const voiced = rms >= (this.active ? this.releaseThreshold : this.threshold);
       this.lastFrameVoiced = voiced;
 
       if (!this.active) {
@@ -1164,6 +1174,7 @@
     shouldRestoreListeningStatus,
     enqueueRecoverableTask,
     getCaptureRecoveryPlan,
+    getCaptureRecoveryDelay,
     shouldSpeakProactive,
     updateVoicePreference,
   };
