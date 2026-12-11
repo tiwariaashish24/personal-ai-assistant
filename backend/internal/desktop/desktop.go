@@ -33,17 +33,41 @@ const (
 )
 
 type Status struct {
-	Installed bool   `json:"installed"`
-	Running   bool   `json:"running"`
-	Visible   bool   `json:"visible"`
-	Window    string `json:"window,omitempty"`
-	Note      string `json:"note,omitempty"`
+	Installed     bool   `json:"installed"`
+	Running       bool   `json:"running"`
+	Visible       bool   `json:"visible"`
+	Ready         bool   `json:"ready"`
+	Authenticated *bool  `json:"authenticated,omitempty"`
+	State         string `json:"state,omitempty"`
+	Adapter       string `json:"adapter,omitempty"`
+	Window        string `json:"window,omitempty"`
+	Note          string `json:"note,omitempty"`
 }
 
 type Message struct {
-	Sender   string `json:"sender,omitempty"`
-	Body     string `json:"body"`
-	Outgoing bool   `json:"outgoing,omitempty"`
+	Sender    string `json:"sender,omitempty"`
+	Body      string `json:"body"`
+	MessageID string `json:"messageId,omitempty"`
+	Timestamp string `json:"timestamp,omitempty"`
+	Outgoing  bool   `json:"outgoing,omitempty"`
+}
+
+type ChatSelection struct {
+	Chat       string   `json:"chat,omitempty"`
+	Matched    string   `json:"matched,omitempty"`
+	Verified   bool     `json:"verified"`
+	Candidates []string `json:"candidates,omitempty"`
+}
+
+type ConversationRead struct {
+	Conversation string    `json:"conversation,omitempty"`
+	Verified     bool      `json:"verified"`
+	Messages     []Message `json:"messages"`
+}
+
+type WhatsAppReplyPreview struct {
+	Conversation  string `json:"conversation"`
+	QuotedMessage string `json:"quotedMessage"`
 }
 
 type Notification struct {
@@ -132,43 +156,343 @@ func (c *Client) Status(ctx context.Context, app App) (Status, error) {
 		return Status{}, err
 	}
 	status := Status{Installed: true}
+	if installed, ok := result["installed"].(bool); ok {
+		status.Installed = installed
+	}
 	status.Running, _ = result["running"].(bool)
 	status.Visible, _ = result["visible"].(bool)
+	status.Ready, _ = result["ready"].(bool)
+	status.State, _ = result["state"].(string)
+	status.Adapter, _ = result["adapter"].(string)
+	if authenticated, ok := result["authenticated"].(bool); ok {
+		status.Authenticated = &authenticated
+	}
 	status.Window, _ = result["window"].(string)
 	status.Note, _ = result["note"].(string)
 	return status, nil
 }
 
 func (c *Client) Open(ctx context.Context, app App) error {
-	_, err := c.call(ctx, app, "open", nil)
-	return err
+	result, err := c.call(ctx, app, "open", nil)
+	if err != nil {
+		return err
+	}
+	if app == WhatsApp {
+		if running, _ := result["running"].(bool); !running {
+			message, _ := result["error"].(string)
+			if message == "" {
+				message = "application process or window could not be verified after launch"
+			}
+			return fmt.Errorf("could not verify %s launch: %s", app, message)
+		}
+		if visible, _ := result["visible"].(bool); !visible {
+			return errors.New("WhatsApp process is running but no visible window is available; restore the app manually before interaction")
+		}
+	}
+	return nil
 }
 
 func (c *Client) WhatsAppSearch(ctx context.Context, contact string) error {
-	_, err := c.call(ctx, WhatsApp, "search", map[string]any{"contact": contact})
+	_, err := c.WhatsAppOpenChat(ctx, contact)
 	return err
 }
 
-func (c *Client) WhatsAppRead(ctx context.Context, limit int) ([]Message, error) {
-	result, err := c.call(ctx, WhatsApp, "read", map[string]any{"limit": limit})
+// WhatsAppSearchContacts searches the global WhatsApp chat/contact list and
+// returns visible candidates without selecting or opening a conversation.
+func (c *Client) WhatsAppSearchContacts(ctx context.Context, query string) ([]string, error) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return nil, errors.New("WhatsApp contact search query is required")
+	}
+	result, err := c.call(ctx, WhatsApp, "search_contacts", map[string]any{"contact": query})
 	if err != nil {
 		return nil, err
 	}
-	return decodeList[Message](result, "messages")
+	return decodeList[string](result, "candidates")
+}
+
+func (c *Client) WhatsAppOpenChat(ctx context.Context, contact string) (ChatSelection, error) {
+	return c.WhatsAppOpenChatChoice(ctx, contact, 0)
+}
+
+func (c *Client) WhatsAppOpenChatChoice(ctx context.Context, contact string, candidateIndex int) (ChatSelection, error) {
+	return c.WhatsAppOpenChatChoiceExpected(ctx, contact, candidateIndex, "")
+}
+
+func (c *Client) WhatsAppOpenChatChoiceExpected(ctx context.Context, contact string, candidateIndex int, expectedCandidate string) (ChatSelection, error) {
+	params := map[string]any{"contact": contact}
+	if candidateIndex > 0 {
+		params["candidateIndex"] = candidateIndex
+	}
+	if strings.TrimSpace(expectedCandidate) != "" {
+		params["expectedCandidate"] = strings.TrimSpace(expectedCandidate)
+	}
+	result, err := c.call(ctx, WhatsApp, "search", params)
+	if err != nil {
+		return ChatSelection{}, err
+	}
+	selection := ChatSelection{Chat: contact}
+	selection.Matched, _ = result["matched"].(string)
+	selection.Verified, _ = result["verified"].(bool)
+	selection.Candidates, _ = decodeList[string](result, "candidates")
+	if !selection.Verified || selection.Matched == "" {
+		reason, _ := result["reason"].(string)
+		if reason == "" {
+			reason = "the conversation header or message composer could not be verified"
+		}
+		if len(selection.Candidates) > 0 {
+			return selection, fmt.Errorf("%s; ask the user to choose a WhatsApp result: %s", reason, strings.Join(selection.Candidates, "; "))
+		}
+		return selection, fmt.Errorf("could not open WhatsApp chat %q: %s", contact, reason)
+	}
+	return selection, nil
+}
+
+func (c *Client) WhatsAppVerifyChat(ctx context.Context, contact string) (string, error) {
+	result, err := c.call(ctx, WhatsApp, "verify_chat", map[string]any{"contact": contact})
+	if err != nil {
+		return "", err
+	}
+	verified, _ := result["verified"].(bool)
+	conversation, _ := result["conversation"].(string)
+	if !verified || conversation == "" {
+		return "", errors.New("WhatsApp active conversation header and composer were not verified")
+	}
+	return conversation, nil
+}
+
+func (c *Client) WhatsAppRead(ctx context.Context, limit int) ([]Message, error) {
+	conversation, err := c.WhatsAppReadConversation(ctx, "", limit)
+	if err != nil {
+		return nil, err
+	}
+	return conversation.Messages, nil
+}
+
+func (c *Client) WhatsAppReadConversation(ctx context.Context, contact string, limit int) (ConversationRead, error) {
+	result, err := c.call(ctx, WhatsApp, "read", map[string]any{"limit": limit, "contact": contact})
+	if err != nil {
+		return ConversationRead{}, err
+	}
+	conversation := ConversationRead{}
+	conversation.Conversation, _ = result["conversation"].(string)
+	conversation.Verified, _ = result["verified"].(bool)
+	if !conversation.Verified || conversation.Conversation == "" {
+		return conversation, errors.New("WhatsApp did not verify the active conversation")
+	}
+	conversation.Messages, err = decodeList[Message](result, "messages")
+	if err != nil {
+		return ConversationRead{}, err
+	}
+	return conversation, nil
 }
 
 func (c *Client) WhatsAppSend(ctx context.Context, contact, body string) error {
-	params := map[string]any{"body": body}
-	if contact != "" {
-		params["contact"] = contact
+	params := map[string]any{"body": body, "contact": contact}
+	result, err := c.call(ctx, WhatsApp, "send", params)
+	if err != nil {
+		return err
 	}
-	_, err := c.call(ctx, WhatsApp, "send", params)
-	return err
+	if sent, _ := result["sent"].(bool); !sent {
+		if duplicate, _ := result["duplicate"].(bool); duplicate {
+			return errors.New("an identical outgoing message is already visible as the latest message; nothing was sent to prevent a duplicate")
+		}
+		return errors.New("WhatsApp did not confirm that the message was sent")
+	}
+	if verified, _ := result["verified"].(bool); !verified {
+		return errors.New("WhatsApp send was attempted but the result could not be verified; do not retry until you inspect the chat")
+	}
+	return nil
 }
 
 func (c *Client) WhatsAppReply(ctx context.Context, body string) error {
-	_, err := c.call(ctx, WhatsApp, "reply", map[string]any{"body": body})
-	return err
+	return c.WhatsAppReplyTo(ctx, "", body)
+}
+
+func (c *Client) WhatsAppReplyTo(ctx context.Context, contact, body string) error {
+	result, err := c.call(ctx, WhatsApp, "reply", map[string]any{"body": body, "contact": contact})
+	if err != nil {
+		return err
+	}
+	if sent, _ := result["sent"].(bool); !sent {
+		return errors.New("WhatsApp did not confirm that the reply was sent")
+	}
+	if verified, _ := result["verified"].(bool); !verified {
+		return errors.New("WhatsApp reply was attempted but the result could not be verified; do not retry until you inspect the chat")
+	}
+	return nil
+}
+
+func (c *Client) WhatsAppReplyToMessage(ctx context.Context, contact, query, body string) error {
+	result, err := c.call(ctx, WhatsApp, "reply_to_message", map[string]any{
+		"contact": contact, "query": query, "body": body,
+	})
+	if err != nil {
+		return err
+	}
+	if sent, _ := result["sent"].(bool); !sent {
+		return errors.New("WhatsApp did not confirm that the specific-message reply was sent")
+	}
+	if verified, _ := result["verified"].(bool); !verified {
+		return errors.New("specific-message reply was dispatched but could not be verified; inspect the chat before retrying")
+	}
+	return nil
+}
+
+func (c *Client) WhatsAppPrepareReplyToMessage(ctx context.Context, contact, query, body string) (WhatsAppReplyPreview, error) {
+	result, err := c.call(ctx, WhatsApp, "prepare_reply_to_message", map[string]any{
+		"contact": contact, "query": query, "body": body,
+	})
+	if err != nil {
+		return WhatsAppReplyPreview{}, err
+	}
+	verified, _ := result["verified"].(bool)
+	preview := WhatsAppReplyPreview{}
+	preview.Conversation, _ = result["conversation"].(string)
+	preview.QuotedMessage, _ = result["quotedMessage"].(string)
+	if !verified || preview.Conversation == "" || preview.QuotedMessage == "" {
+		return preview, errors.New("WhatsApp could not verify the recipient, quoted message, and unsent reply draft")
+	}
+	return preview, nil
+}
+
+func (c *Client) WhatsAppSendPreparedReply(ctx context.Context, contact, query, quotedMessage, body string) error {
+	result, err := c.call(ctx, WhatsApp, "send_prepared_reply", map[string]any{
+		"contact": contact, "query": query, "quotedMessage": quotedMessage, "body": body,
+	})
+	if err != nil {
+		return err
+	}
+	if sent, _ := result["sent"].(bool); !sent {
+		return errors.New("WhatsApp did not confirm that the prepared reply was sent")
+	}
+	if verified, _ := result["verified"].(bool); !verified {
+		return errors.New("WhatsApp prepared reply may have been sent but could not be verified; inspect the chat before retrying")
+	}
+	return nil
+}
+
+func (c *Client) WhatsAppForward(ctx context.Context, sourceContact, destinationContact, query string) error {
+	result, err := c.call(ctx, WhatsApp, "forward", map[string]any{
+		"sourceContact": sourceContact, "contact": destinationContact, "query": query,
+	})
+	if err != nil {
+		return err
+	}
+	if sent, _ := result["sent"].(bool); !sent {
+		return errors.New("WhatsApp did not confirm that the message was forwarded")
+	}
+	if verified, _ := result["verified"].(bool); !verified {
+		return errors.New("WhatsApp forward was dispatched but could not be verified; inspect the destination chat before retrying")
+	}
+	return nil
+}
+
+func (c *Client) WhatsAppDownloadAttachment(ctx context.Context, contact, query, destination string) error {
+	result, err := c.call(ctx, WhatsApp, "download_attachment", map[string]any{
+		"contact": contact, "query": query, "path": destination,
+	})
+	if err != nil {
+		return err
+	}
+	if downloaded, _ := result["downloaded"].(bool); !downloaded {
+		return errors.New("WhatsApp did not confirm the attachment download")
+	}
+	if verified, _ := result["verified"].(bool); !verified {
+		return errors.New("WhatsApp attachment download was attempted but could not be verified")
+	}
+	return nil
+}
+
+func (c *Client) WhatsAppDraft(ctx context.Context, contact, body string) error {
+	result, err := c.call(ctx, WhatsApp, "draft", map[string]any{"contact": contact, "body": body})
+	if err != nil {
+		return err
+	}
+	if drafted, _ := result["drafted"].(bool); !drafted {
+		return errors.New("WhatsApp did not confirm the draft was entered")
+	}
+	if verified, _ := result["verified"].(bool); !verified {
+		return errors.New("WhatsApp draft was entered but could not be verified; inspect it before editing again")
+	}
+	return nil
+}
+
+func (c *Client) WhatsAppGetDraft(ctx context.Context, contact string) (string, error) {
+	result, err := c.call(ctx, WhatsApp, "get_draft", map[string]any{"contact": contact})
+	if err != nil {
+		return "", err
+	}
+	if verified, _ := result["verified"].(bool); !verified {
+		return "", errors.New("WhatsApp draft could not be verified")
+	}
+	draft, _ := result["draft"].(string)
+	return draft, nil
+}
+
+func (c *Client) WhatsAppEditDraft(ctx context.Context, contact, body string) error {
+	result, err := c.call(ctx, WhatsApp, "edit_draft", map[string]any{"contact": contact, "body": body})
+	if err != nil {
+		return err
+	}
+	if drafted, _ := result["drafted"].(bool); !drafted {
+		return errors.New("WhatsApp did not confirm the draft was edited")
+	}
+	if verified, _ := result["verified"].(bool); !verified {
+		return errors.New("WhatsApp draft edit was attempted but could not be verified; inspect it before retrying")
+	}
+	return nil
+}
+
+func (c *Client) WhatsAppReplaceDraftText(ctx context.Context, contact, oldText, newText string) error {
+	result, err := c.call(ctx, WhatsApp, "replace_draft_text", map[string]any{
+		"contact": contact, "query": oldText, "body": newText,
+	})
+	if err != nil {
+		return err
+	}
+	if !resultBool(result, "verified") {
+		return errors.New("WhatsApp draft phrase replacement could not be verified")
+	}
+	return nil
+}
+
+func (c *Client) WhatsAppClearDraft(ctx context.Context, contact string) error {
+	result, err := c.call(ctx, WhatsApp, "clear_draft", map[string]any{"contact": contact})
+	if err != nil {
+		return err
+	}
+	if !resultBool(result, "verified") {
+		return errors.New("WhatsApp draft could not be verified as cleared")
+	}
+	return nil
+}
+
+func resultBool(result map[string]any, key string) bool {
+	value, _ := result[key].(bool)
+	return value
+}
+
+func (c *Client) WhatsAppVerifySend(ctx context.Context, contact, body string) error {
+	result, err := c.call(ctx, WhatsApp, "verify_send", map[string]any{"contact": contact, "body": body})
+	if err != nil {
+		return err
+	}
+	if verified, _ := result["verified"].(bool); !verified {
+		return errors.New("WhatsApp could not verify both the visible outgoing message and cleared composer")
+	}
+	return nil
+}
+
+func (c *Client) WhatsAppSearchMessages(ctx context.Context, contact, query string, limit int) ([]Message, error) {
+	result, err := c.call(ctx, WhatsApp, "search_messages", map[string]any{"contact": contact, "query": query, "limit": limit})
+	if err != nil {
+		return nil, err
+	}
+	if verified, _ := result["verified"].(bool); !verified {
+		return nil, errors.New("WhatsApp did not verify the requested conversation search")
+	}
+	return decodeList[Message](result, "messages")
 }
 
 func (c *Client) WhatsAppSendFile(ctx context.Context, contact, path string) error {
@@ -176,8 +500,17 @@ func (c *Client) WhatsAppSendFile(ctx context.Context, contact, path string) err
 	if contact != "" {
 		params["contact"] = contact
 	}
-	_, err := c.call(ctx, WhatsApp, "send_file", params)
-	return err
+	result, err := c.call(ctx, WhatsApp, "send_file", params)
+	if err != nil {
+		return err
+	}
+	if sent, _ := result["sent"].(bool); !sent {
+		return errors.New("WhatsApp did not confirm that the attachment was sent")
+	}
+	if verified, _ := result["verified"].(bool); !verified {
+		return errors.New("WhatsApp attachment send was attempted but could not be verified; inspect the chat before retrying")
+	}
+	return nil
 }
 
 func (c *Client) WhatsAppCall(ctx context.Context, contact string, video bool) error {
@@ -185,8 +518,17 @@ func (c *Client) WhatsAppCall(ctx context.Context, contact string, video bool) e
 	if contact != "" {
 		params["contact"] = contact
 	}
-	_, err := c.call(ctx, WhatsApp, "call", params)
-	return err
+	result, err := c.call(ctx, WhatsApp, "call", params)
+	if err != nil {
+		return err
+	}
+	if calling, _ := result["calling"].(bool); !calling {
+		return errors.New("WhatsApp did not confirm that the call was started")
+	}
+	if verified, _ := result["verified"].(bool); !verified {
+		return errors.New("WhatsApp call action was dispatched but could not be verified; inspect WhatsApp before retrying")
+	}
+	return nil
 }
 
 func (c *Client) WhatsAppNotifications(ctx context.Context) ([]Notification, error) {

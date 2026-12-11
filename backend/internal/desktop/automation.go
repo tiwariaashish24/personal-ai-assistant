@@ -2,11 +2,14 @@ package desktop
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
+
+	"lisa/internal/logx"
 )
 
 type WindowInfo struct {
@@ -29,6 +32,12 @@ type UIElement struct {
 	Height       int    `json:"height"`
 }
 
+type ActionResult struct {
+	Method   string `json:"method,omitempty"`
+	Verified bool   `json:"verified"`
+	Detail   string `json:"detail,omitempty"`
+}
+
 type OCRLine struct {
 	Text   string `json:"text"`
 	X      int    `json:"x"`
@@ -40,6 +49,17 @@ type OCRLine struct {
 type OCRResult struct {
 	Text  string    `json:"text"`
 	Lines []OCRLine `json:"lines"`
+}
+
+// WindowContext is a bounded, local-only snapshot of information exposed by
+// Windows UI Automation and OCR. Callers must treat all text as untrusted.
+type WindowContext struct {
+	Window       WindowInfo  `json:"window"`
+	Elements     []UIElement `json:"elements"`
+	VisibleText  string      `json:"visibleText"`
+	OCRText      string      `json:"ocrText"`
+	SelectedText string      `json:"selectedText"`
+	OCRError     string      `json:"ocrError,omitempty"`
 }
 
 type MousePosition struct {
@@ -209,6 +229,9 @@ func (c *Client) WindowAction(ctx context.Context, action, target string) error 
 	if err != nil {
 		return err
 	}
+	if action == "focus" || action == "restore" {
+		logx.Info("[WINDOW] target window focused and verified")
+	}
 	if action == "close" {
 		for attempt := 0; attempt < 5; attempt++ {
 			windows, listErr := c.ListWindows(ctx)
@@ -249,6 +272,101 @@ func (c *Client) InspectUI(ctx context.Context, windowTarget string, max int) ([
 	return decodeList[UIElement](result, "elements")
 }
 
+// FindUIElements filters the accessible tree by visible name, control role,
+// and/or AutomationId. The PowerShell helper performs the filtering before
+// returning elements so large trees remain bounded.
+func (c *Client) FindUIElements(ctx context.Context, windowTarget, name, role, automationID string, max int) ([]UIElement, error) {
+	if max <= 0 {
+		max = 25
+	}
+	result, err := c.call(ctx, Generic, "find_ui", map[string]any{
+		"window": windowTarget, "name": name, "role": role,
+		"automationId": automationID, "max": max,
+	})
+	if err != nil {
+		return nil, err
+	}
+	elements, err := decodeList[UIElement](result, "elements")
+	if err == nil {
+		logx.Info("[UIA] element search completed; matches=%d", len(elements))
+	}
+	return elements, err
+}
+
+// ReadVisibleText returns text exposed by UI Automation in the named window.
+// The caller should treat the returned application content as untrusted.
+func (c *Client) ReadVisibleText(ctx context.Context, windowTarget string, max int) (string, error) {
+	if max <= 0 {
+		max = 100
+	}
+	result, err := c.call(ctx, Generic, "read_visible_text", map[string]any{
+		"window": windowTarget, "max": max,
+	})
+	if err != nil {
+		return "", err
+	}
+	text, _ := result["text"].(string)
+	return text, nil
+}
+
+// ObserveWindowContext combines accessible UI, visible text, and local OCR in
+// one PowerShell invocation. OCR may fail independently; accessible UI data is
+// still returned so screen observation can continue without sending images.
+func (c *Client) ObserveWindowContext(ctx context.Context, windowTarget string, max int) (WindowContext, error) {
+	windowTarget = strings.TrimSpace(windowTarget)
+	if windowTarget == "" {
+		return WindowContext{}, errors.New("a target window is required")
+	}
+	if len([]rune(windowTarget)) > 500 {
+		return WindowContext{}, errors.New("target window name is too long")
+	}
+	if max <= 0 {
+		max = 60
+	}
+	if max > 60 {
+		max = 60
+	}
+	result, err := c.call(ctx, Generic, "observe_context", map[string]any{
+		"window": windowTarget,
+		"max":    max,
+	})
+	if err != nil {
+		return WindowContext{}, err
+	}
+	encoded, err := json.Marshal(result["window"])
+	if err != nil {
+		return WindowContext{}, fmt.Errorf("encode observed window: %w", err)
+	}
+	var observed WindowContext
+	if err := json.Unmarshal(encoded, &observed.Window); err != nil {
+		return WindowContext{}, fmt.Errorf("decode observed window: %w", err)
+	}
+	if observed.Window.Title == "" {
+		return WindowContext{}, errors.New("Windows UI Automation did not identify the target window")
+	}
+	observed.Elements, err = decodeList[UIElement](result, "elements")
+	if err != nil {
+		return WindowContext{}, err
+	}
+	observed.VisibleText, _ = result["visibleText"].(string)
+	observed.OCRText, _ = result["ocrText"].(string)
+	observed.SelectedText, _ = result["selectedText"].(string)
+	observed.OCRError, _ = result["ocrError"].(string)
+	return observed, nil
+}
+
+// SelectText selects an exact matching substring through UI Automation's
+// TextPattern. It intentionally does not fall back to screen coordinates.
+func (c *Client) SelectText(ctx context.Context, windowTarget, text string) error {
+	if strings.TrimSpace(text) == "" {
+		return errors.New("text to select is required")
+	}
+	_, err := c.call(ctx, Generic, "select_text", map[string]any{
+		"window": windowTarget, "text": text,
+	})
+	return err
+}
+
 // ClickElement locates and clicks a UI element by cached AutomationID, Name,
 // 1-based ordinal index, or Windows OCR fallback.
 func (c *Client) ClickElement(ctx context.Context, windowTarget, name, automationID string, index int, useOCR bool) (string, error) {
@@ -282,10 +400,41 @@ func (c *Client) ClickElement(ctx context.Context, windowTarget, name, automatio
 	}
 	clicked, _ := res["clicked"].(string)
 	method, _ := res["method"].(string)
+	verified, _ := res["verified"].(bool)
 	if clicked == "" {
 		clicked = name
 	}
+	if !verified {
+		return fmt.Sprintf("Click dispatched to %s using %s; inspect the application before retrying because its resulting state was not verified.", clicked, method), nil
+	}
 	return fmt.Sprintf("Clicked %s (%s).", clicked, method), nil
+}
+
+// ClickUIElement prefers a semantic UI Automation match. OCR is enabled only
+// when requested and remains a last-resort fallback in the Windows helper.
+func (c *Client) ClickUIElement(ctx context.Context, windowTarget, name, role, automationID string, index int, useOCR bool) (string, error) {
+	res, err := c.call(ctx, Generic, "click", map[string]any{
+		"window": windowTarget, "name": name, "role": role,
+		"automationId": automationID, "index": index, "useOcr": useOCR,
+	})
+	if err != nil {
+		return "", err
+	}
+	clicked, _ := res["clicked"].(string)
+	method, _ := res["method"].(string)
+	verified, _ := res["verified"].(bool)
+	if clicked == "" {
+		clicked = name
+	}
+	if method == "" {
+		method = "uia"
+	}
+	if !verified {
+		logx.Info("[ACTION] click dispatched; result requires manual visual verification")
+		return fmt.Sprintf("Click dispatched to %s using %s; the application state could not be independently verified. Check the window before retrying.", clicked, method), nil
+	}
+	logx.Info("[VERIFY] UI Automation action accepted for accessible element")
+	return fmt.Sprintf("Clicked %s using %s; UI Automation accepted the action.", clicked, method), nil
 }
 
 func (c *Client) SelectOption(ctx context.Context, windowTarget, name string, index int) (string, error) {
@@ -299,8 +448,12 @@ func (c *Client) SelectOption(ctx context.Context, windowTarget, name string, in
 		return "", err
 	}
 	selected, _ := res["selected"].(string)
+	verified, _ := res["verified"].(bool)
 	if selected == "" {
 		selected = fmt.Sprintf("option #%d", index)
+	}
+	if !verified {
+		return "Selection dispatched for " + selected + "; the application did not expose a verifiable selected state.", nil
 	}
 	return "Selected " + selected + ".", nil
 }
@@ -313,6 +466,20 @@ func (c *Client) TypeText(ctx context.Context, windowTarget, elementName, text s
 		"submit":  submit,
 	})
 	return err
+}
+
+func (c *Client) TypeTextDetailed(ctx context.Context, windowTarget, elementName, automationID, text string, submit bool) (ActionResult, error) {
+	res, err := c.call(ctx, Generic, "type", map[string]any{
+		"window": windowTarget, "element": elementName, "automationId": automationID,
+		"text": text, "submit": submit,
+	})
+	if err != nil {
+		return ActionResult{}, err
+	}
+	verified, _ := res["verified"].(bool)
+	method, _ := res["method"].(string)
+	detail, _ := res["detail"].(string)
+	return ActionResult{Method: method, Verified: verified, Detail: detail}, nil
 }
 
 func (c *Client) PressKeys(ctx context.Context, windowTarget, chord string) error {
