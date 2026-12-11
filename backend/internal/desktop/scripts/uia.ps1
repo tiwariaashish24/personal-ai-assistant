@@ -179,11 +179,11 @@ public static class LisaWin32 {
   }
 
   public static void MouseMove(int x, int y) {
-    SetCursorPos(x, y);
+    LisaMouse.SetCursorPos(x, y);
   }
 
   public static void MouseClickButton(int x, int y, string button, bool doubleClick) {
-    SetCursorPos(x, y);
+    LisaMouse.SetCursorPos(x, y);
     System.Threading.Thread.Sleep(45);
     uint down = MOUSEEVENTF_LEFTDOWN;
     uint up = MOUSEEVENTF_LEFTUP;
@@ -203,14 +203,14 @@ public static class LisaWin32 {
   }
 
   public static void MouseDrag(int fromX, int fromY, int toX, int toY) {
-    SetCursorPos(fromX, fromY);
+    LisaMouse.SetCursorPos(fromX, fromY);
     System.Threading.Thread.Sleep(45);
     int sz = Marshal.SizeOf(typeof(INPUT));
     INPUT down = new INPUT { type = INPUT_MOUSE };
     down.U.mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_LEFTDOWN };
     SendInput(1, new INPUT[] { down }, sz);
     System.Threading.Thread.Sleep(45);
-    SetCursorPos(toX, toY);
+    LisaMouse.SetCursorPos(toX, toY);
     System.Threading.Thread.Sleep(45);
     INPUT up = new INPUT { type = INPUT_MOUSE };
     up.U.mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_LEFTUP };
@@ -250,17 +250,31 @@ public static class LisaWin32 {
   }
 
   public static void SendUnicodeText(string text) {
+    SendUnicodeText(text, false);
+  }
+
+  public static void SendUnicodeText(string text, bool multiline) {
     if (string.IsNullOrEmpty(text)) return;
-    var list = new List<INPUT>(text.Length * 2);
+    var list = new List<INPUT>(text.Length * 4);
     foreach (char c in text) {
       if (c == '\r') continue;
       if (c == '\n') {
+        if (multiline) {
+          var shiftDown = new INPUT { type = INPUT_KEYBOARD };
+          shiftDown.U.ki = new KEYBDINPUT { wVk = 0x10 };
+          list.Add(shiftDown);
+        }
         var enterDown = new INPUT { type = INPUT_KEYBOARD };
         enterDown.U.ki = new KEYBDINPUT { wVk = 0x0D };
         var enterUp = new INPUT { type = INPUT_KEYBOARD };
         enterUp.U.ki = new KEYBDINPUT { wVk = 0x0D, dwFlags = KEYEVENTF_KEYUP };
         list.Add(enterDown);
         list.Add(enterUp);
+        if (multiline) {
+          var shiftUp = new INPUT { type = INPUT_KEYBOARD };
+          shiftUp.U.ki = new KEYBDINPUT { wVk = 0x10, dwFlags = KEYEVENTF_KEYUP };
+          list.Add(shiftUp);
+        }
         continue;
       }
       var d = new INPUT { type = INPUT_KEYBOARD };
@@ -318,20 +332,24 @@ public static class LisaWin32 {
 
 $win32CacheDir = Join-Path $env:TEMP 'lisa-desktop'
 if (-not (Test-Path $win32CacheDir)) { New-Item -ItemType Directory -Path $win32CacheDir -Force | Out-Null }
-$win32Dll = Join-Path $win32CacheDir 'LisaWin32_v4.dll'
+$sha256 = [System.Security.Cryptography.SHA256]::Create()
+try {
+  $sourceHash = ([System.BitConverter]::ToString($sha256.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($win32Code)))).Replace('-', '').Substring(0, 16)
+} finally {
+  $sha256.Dispose()
+}
+$win32Dll = Join-Path $win32CacheDir "LisaWin32_$sourceHash.dll"
 if (Test-Path $win32Dll) {
   try {
     Add-Type -Path $win32Dll
   } catch {
-    Add-Type -TypeDefinition $win32Code
-  }
-} else {
-  try {
+    Remove-Item -LiteralPath $win32Dll -Force -ErrorAction SilentlyContinue
     Add-Type -TypeDefinition $win32Code -OutputAssembly $win32Dll
     Add-Type -Path $win32Dll
-  } catch {
-    Add-Type -TypeDefinition $win32Code
   }
+} else {
+  Add-Type -TypeDefinition $win32Code -OutputAssembly $win32Dll
+  Add-Type -Path $win32Dll
 }
 
 $AE = [System.Windows.Automation.AutomationElement]
@@ -400,6 +418,13 @@ function Get-ElementValue($el) {
   try {
     $pattern = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
     if ($pattern -and $pattern.Current.Value) { return [string]$pattern.Current.Value }
+  } catch {}
+  try {
+    $textPattern = $el.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+    if ($textPattern) {
+      $text = [string]$textPattern.DocumentRange.GetText(3000)
+      if ($text) { return $text }
+    }
   } catch {}
   try { return [string]$el.Current.Name } catch {}
   return ""
@@ -473,10 +498,23 @@ function Start-WhatsApp {
     }
   } catch {}
   try {
-    Start-Process "https://web.whatsapp.com"
-    return $true
+    $app = Get-StartApps -ErrorAction Stop | Where-Object { $_.Name -match '(?i)^whatsapp(?: desktop)?$' } | Select-Object -First 1
+    if ($app) {
+      Start-Process "explorer.exe" -ArgumentList "shell:AppsFolder\$($app.AppID)" -ErrorAction Stop
+      return $true
+    }
   } catch {}
   return $false
+}
+
+function Test-WhatsAppInstalled {
+  try {
+    if (Get-AppxPackage -ErrorAction Stop | Where-Object { $_.Name -match '(?i)WhatsApp' } | Select-Object -First 1) { return $true }
+  } catch {}
+  try {
+    if (Get-StartApps -ErrorAction Stop | Where-Object { $_.Name -match '(?i)WhatsApp' } | Select-Object -First 1) { return $true }
+  } catch {}
+  return [bool](Get-Process WhatsApp.Root -ErrorAction SilentlyContinue | Select-Object -First 1)
 }
 
 function Start-Outlook {
@@ -512,48 +550,91 @@ function Start-Outlook {
 
 function Get-WhatsAppWindow([bool]$autoLaunch = $false) {
   $win = Find-Window 'WhatsApp' 0
+  if ($win) {
+    $processName = ''
+    try { $processName = (Get-Process -Id ([int]$win.Current.ProcessId) -ErrorAction Stop).ProcessName } catch {}
+    $storeProcessExists = [bool](Get-Process WhatsApp.Root -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if ($processName -match '(?i)msedge|chrome|firefox') {
+      $win = $null
+    } elseif ($processName -notmatch '(?i)whatsapp' -and -not ($processName -match '(?i)ApplicationFrameHost' -and $storeProcessExists)) {
+      $win = $null
+    }
+  }
   if (-not $win -and $autoLaunch) {
     Start-WhatsApp | Out-Null
-    $win = Wait-ForWindow 'WhatsApp' 3000
+    $win = Wait-ForWindow 'WhatsApp' 12000
+    if ($win) {
+      $processName = ''
+      try { $processName = (Get-Process -Id ([int]$win.Current.ProcessId) -ErrorAction Stop).ProcessName } catch {}
+      if ($processName -match '(?i)msedge|chrome|firefox') { $win = $null }
+    }
   }
   return $win
 }
 
+function Get-WhatsAppUIState($win) {
+  if (-not $win) { return @{ state = 'hidden_or_not_visible'; ready = $false; authenticated = $null; note = 'No visible WhatsApp window is available to inspect.' } }
+  $labels = New-Object System.Collections.ArrayList
+  foreach ($el in (Get-Elements $win $CT::Text $null 500)) {
+    try { if ($el.Current.Name) { [void]$labels.Add([string]$el.Current.Name) } } catch {}
+  }
+  foreach ($el in (Get-Elements $win $CT::Button $null 150)) {
+    try { if ($el.Current.Name) { [void]$labels.Add([string]$el.Current.Name) } } catch {}
+  }
+  $surface = $labels -join "`n"
+  if ($surface -match '(?i)scan (?:the )?qr|link with phone number|use whatsapp on your phone|log ?in|sign ?in|verify your number') {
+    return @{ state = 'authentication_required'; ready = $false; authenticated = $false; note = 'WhatsApp requires manual authentication.' }
+  }
+  if ($surface -match '(?i)loading|starting whatsapp|connecting') {
+    return @{ state = 'loading'; ready = $false; authenticated = $null; note = 'WhatsApp is still loading.' }
+  }
+  if (Find-ChatSearchBox $win) {
+    return @{ state = 'ready'; ready = $true; authenticated = $true; note = '' }
+  }
+  return @{ state = 'accessibility_unavailable'; ready = $false; authenticated = $null; note = 'A visible WhatsApp window exists, but its global contact search is not exposed through UI Automation.' }
+}
+
 function Find-ChatSearchBox($win) {
   $winRect = Get-Rect $win
-  $maxY = if ($winRect -and $winRect.Height -gt 0) { $winRect.Y + ($winRect.Height * 0.42) } else { 420.0 }
-  $maxX = if ($winRect -and $winRect.Width -gt 0) { $winRect.X + ($winRect.Width * 0.55) } else { 650.0 }
-  $edits = Get-Elements $win $CT::Edit $null
-  $best = $null
-  $bestY = [double]::MaxValue
+  if (-not $winRect -or $winRect.Width -le 0 -or $winRect.Height -le 0) { return $null }
+  $maxY = $winRect.Y + ($winRect.Height * 0.42)
+  $maxX = $winRect.X + ($winRect.Width * 0.55)
+  $edits = Get-Elements $win $CT::Edit $null 120
   foreach ($el in $edits) {
     $rect = Get-Rect $el
-    if (-not $rect -or $rect.Height -le 0) { continue }
+    if (-not $rect -or $rect.Height -le 0 -or $rect.X -ge $maxX -or $rect.Y -ge $maxY) { continue }
     $name = ""
     $autoId = ""
     try { $name = [string]$el.Current.Name } catch {}
     try { $autoId = [string]$el.Current.AutomationId } catch {}
-    if ($name -match '(?i)type a message|write a message') { continue }
-    if (($name -match '(?i)search|start new chat' -or $autoId -match '(?i)search') -and $rect.Y -lt $maxY) {
+    if ($name -match '(?i)type a message|write a message|search (?:this|in) (?:chat|conversation)|messages') { continue }
+    if ($name -match '(?i)search|start new chat|new chat' -or $autoId -match '(?i)global.*search|chat.*search|search.*chat') {
       return $el
     }
-    if ($rect.Y -lt $maxY -and $rect.X -lt $maxX -and $rect.Y -lt $bestY) {
-      $best = $el
-      $bestY = $rect.Y
-    }
   }
-  return $best
+  # If the app omits the edit's accessible name, accept only the control that
+  # Ctrl+F actually focused inside the left chat-list search region.
+  try {
+    $focused = $AE::FocusedElement
+    if ($focused -and $focused.Current.ControlType -eq $CT::Edit) {
+      $rect = Get-Rect $focused
+      if ($rect -and $rect.Width -gt 0 -and $rect.X -lt $maxX -and $rect.Y -lt $maxY) { return $focused }
+    }
+  } catch {}
+  return $null
 }
 
 function Find-MessageBox($win) {
   $winRect = Get-Rect $win
-  $minY = if ($winRect -and $winRect.Height -gt 0) { $winRect.Y + ($winRect.Height * 0.55) } else { 300.0 }
-  $edits = Get-Elements $win $CT::Edit $null
+  if (-not $winRect -or $winRect.Width -le 0 -or $winRect.Height -le 0) { return $null }
+  $minY = $winRect.Y + ($winRect.Height * 0.55)
+  $minX = $winRect.X + ($winRect.Width * 0.35)
+  $edits = Get-Elements $win $CT::Edit $null 120
   $best = $null
   $bestY = -1.0
   foreach ($el in $edits) {
     $rect = Get-Rect $el
-    if (-not $rect -or $rect.Height -le 0) { continue }
+    if (-not $rect -or $rect.Height -le 0 -or $rect.Y -lt $minY -or $rect.X -lt $minX) { continue }
     $name = ""
     try { $name = [string]$el.Current.Name } catch {}
     if ($name -match '(?i)search') { continue }
@@ -561,18 +642,64 @@ function Find-MessageBox($win) {
       if ($rect.Y -gt $bestY) { $best = $el; $bestY = $rect.Y }
       continue
     }
-    if ($rect.Y -gt $bestY -and $rect.Y -gt $minY) { $best = $el; $bestY = $rect.Y }
-  }
-  if (-not $best -and $edits.Count -gt 0) {
-    $last = $edits[$edits.Count - 1]
-    $lName = ""
-    try { $lName = [string]$last.Current.Name } catch {}
-    if ($lName -notmatch '(?i)search') { $best = $last }
+    if ($rect.Y -gt $bestY) { $best = $el; $bestY = $rect.Y }
   }
   return $best
 }
 
-function Open-WhatsAppChat($contact) {
+function Read-WhatsAppDraftValue($box) {
+  try {
+    $valuePattern = $box.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    if ($valuePattern) { return @{ available = $true; value = [string]$valuePattern.Current.Value } }
+  } catch {}
+  try {
+    $textPattern = $box.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+    if ($textPattern) { return @{ available = $true; value = ([string]$textPattern.DocumentRange.GetText(4000)).TrimEnd("`r", "`n") } }
+  } catch {}
+  try {
+    $name = [string]$box.Current.Name
+    if ($name -match '(?i)^(type a message|write a message)$') { return @{ available = $true; value = '' } }
+    if ($name) { return @{ available = $true; value = $name } }
+  } catch {}
+  return @{ available = $false; value = '' }
+}
+
+function Normalize-WhatsAppLabel($value) {
+  if ($null -eq $value) { return '' }
+  return (([string]$value -split '[\r\n]+')[0] -replace '\s+', ' ').Trim().ToLowerInvariant()
+}
+
+function Get-WhatsAppActiveChatLabel($win) {
+  # The selected row in the chat list may be stale during search. Verify the
+  # header in the conversation pane instead.
+  $winRect = Get-Rect $win
+  if ($winRect) {
+    $minX = $winRect.X + ($winRect.Width * 0.42)
+    $headers = @()
+    foreach ($el in (Get-Elements $win $CT::Text $null 500)) {
+      try {
+        $rect = Get-Rect $el
+        $name = ([string]$el.Current.Name -replace '\s+', ' ').Trim()
+        if ($rect -and $rect.X -ge $minX -and $rect.Y -lt ($winRect.Y + $winRect.Height * 0.24) -and $name.Length -gt 1 -and $name.Length -lt 100 -and $name -notmatch '(?i)^(online|last seen|typing|search|video call|voice call|menu|WhatsApp)$') {
+          $headers += [pscustomobject]@{ Y = $rect.Y; Name = $name }
+        }
+      } catch {}
+    }
+    if ($headers.Count -gt 0) { return ($headers | Sort-Object Y | Select-Object -First 1).Name }
+  }
+  return ''
+}
+
+function Assert-WhatsAppActiveChat($win, $expectedContact) {
+  if ([string]::IsNullOrWhiteSpace($expectedContact)) { throw 'A verified WhatsApp conversation is required for this action' }
+  $active = Get-WhatsAppActiveChatLabel $win
+  if (-not $active -or (Normalize-WhatsAppLabel $active) -ne (Normalize-WhatsAppLabel $expectedContact)) {
+    throw "Active WhatsApp conversation could not be verified as '$expectedContact' (detected '$active')"
+  }
+  return $active
+}
+
+function Open-WhatsAppChat($contact, [bool]$select = $true, [int]$choiceIndex = 0, [string]$expectedCandidate = '') {
   if ([string]::IsNullOrWhiteSpace($contact)) { throw "contact is required" }
   $win = Get-WhatsAppWindow $true
   if (-not $win) {
@@ -580,82 +707,436 @@ function Open-WhatsAppChat($contact) {
   }
   try {
     $hwnd = [IntPtr][int64]$win.Current.NativeWindowHandle
-    if ($hwnd -ne [IntPtr]::Zero) { [void][LisaWin32]::ForceForeground($hwnd) }
-  } catch {}
+  } catch { throw 'Could not identify the WhatsApp top-level window handle' }
+  if ($hwnd -eq [IntPtr]::Zero) { throw 'WhatsApp has no accessible top-level window; no text was entered' }
+  if (-not [LisaWin32]::ForceForeground($hwnd)) { throw 'Could not focus the WhatsApp window; no text was entered' }
+  if ([LisaWin32]::GetForegroundWindow() -ne $hwnd) { throw 'WhatsApp did not become the foreground window; no text was entered' }
   Start-Sleep -Milliseconds 180
 
   $box = Find-ChatSearchBox $win
   if (-not $box) {
     # Ctrl+F focuses search bar in WhatsApp Desktop (both UWP and WebView2 builds)
     [LisaWin32]::SendKeyCombo(@(0x11, 0x46))
-    Start-Sleep -Milliseconds 300
+    Start-Sleep -Milliseconds 350
     $box = Find-ChatSearchBox $win
   }
-  if ($box) {
-    try { $box.SetFocus() } catch { [void](Invoke-Element $box) }
-    Start-Sleep -Milliseconds 150
+  if (-not $box) { throw 'WhatsApp global contact search is not exposed; no text was entered' }
+  $state = Get-WhatsAppUIState $win
+  if (-not $state.ready) { throw "WhatsApp is not ready for contact search: $($state.note)" }
+  try { $box.SetFocus() } catch { throw 'Could not focus WhatsApp global contact search; no text was entered' }
+  Start-Sleep -Milliseconds 120
+  try {
+    if (-not $box.Current.HasKeyboardFocus) { throw 'WhatsApp global contact search did not receive keyboard focus' }
+  } catch {
+    throw 'Could not verify focus in WhatsApp global contact search; no text was entered'
   }
   [LisaWin32]::SendKeyCombo(@(0x11, 0x41)) # Ctrl+A
+  [LisaWin32]::SendKeyCombo(@(0x08)) # Backspace clears an old query
   Start-Sleep -Milliseconds 60
   [LisaWin32]::SendUnicodeText($contact)
-  Start-Sleep -Milliseconds 1000
+  $deadline = (Get-Date).AddSeconds(5)
 
-  # Find matching chat row in left-side chat list and click/invoke it
-  $clickedRow = $false
-  $matchedTitle = ""
+  # Wait for the UI to finish filtering. Never send text to an arbitrary
+  # focused control and never choose the first unrelated result.
+  $exact = New-Object System.Collections.ArrayList
+  $candidates = New-Object System.Collections.ArrayList
   $winRect = Get-Rect $win
   $splitX = if ($winRect -and $winRect.Width -gt 0) { $winRect.X + ($winRect.Width * 0.45) } else { 520.0 }
-  $esc = [regex]::Escape($contact)
-  $items = Get-Elements $win $CT::ListItem $null 120
-  foreach ($item in $items) {
-    try {
-      $r = Get-Rect $item
-      if ($r -and $r.Width -gt 0 -and $r.X -lt $splitX) {
-        $rowName = ($item.Current.Name -replace '\s+', ' ').Trim()
-        if ($rowName -match "(?i)$esc") {
-          if (Invoke-Element $item) {
-            $clickedRow = $true
-            $matchedTitle = $rowName
-            break
-          }
+  $contactRows = New-Object System.Collections.ArrayList
+  do {
+    $contactRows.Clear()
+    foreach ($item in (Get-Elements $win $CT::ListItem $null 160)) {
+      try {
+        $r = Get-Rect $item
+        if (-not $r -or $r.Width -le 0 -or $r.X -ge $splitX) { continue }
+        $rowName = ([string]$item.Current.Name -replace '\s+', ' ').Trim()
+        $label = (([string]$item.Current.Name -split '[\r\n]+')[0] -replace '\s+', ' ').Trim()
+        if ($label -and (Normalize-WhatsAppLabel $label).Contains((Normalize-WhatsAppLabel $contact))) {
+          [void]$contactRows.Add(@{ element = $item; label = $label; display = $rowName })
         }
+      } catch {}
+    }
+    if ($contactRows.Count -gt 0) { break }
+    Start-Sleep -Milliseconds 150
+  } while ((Get-Date) -lt $deadline)
+
+  if ($contactRows.Count -eq 0) {
+    return @{ opened = $false; verified = $false; candidates = @(); reason = 'No visible WhatsApp contact or group matched the search' }
+  }
+
+  $exactMatches = New-Object System.Collections.ArrayList
+  foreach ($match in $contactRows) {
+    if ((Normalize-WhatsAppLabel $match.label) -eq (Normalize-WhatsAppLabel $contact)) { [void]$exactMatches.Add($match) }
+  }
+  $choices = if ($exactMatches.Count -gt 0) { $exactMatches } else { $contactRows }
+  $candidateLabels = @()
+  for ($i = 0; $i -lt $choices.Count; $i++) { $candidateLabels += ('{0}. {1}' -f ($i + 1), $choices[$i].display) }
+  if (-not $select) {
+    return @{ opened = $false; verified = $false; candidates = @($candidateLabels | Select-Object -First 10); reason = 'Search completed; no conversation was selected' }
+  }
+  if (-not [string]::IsNullOrWhiteSpace($expectedCandidate)) {
+    $expectedLabel = ($expectedCandidate -replace '^\s*\d+\.\s*', '').Trim()
+    $expectedMatches = @($choices | Where-Object { (Normalize-WhatsAppLabel $_.display) -eq (Normalize-WhatsAppLabel $expectedLabel) })
+    if ($expectedMatches.Count -ne 1) {
+      return @{ opened = $false; verified = $false; candidates = @($candidateLabels | Select-Object -First 10); reason = 'The previously selected contact is no longer a unique visible result; search again and choose a current result' }
+    }
+    $targetChoice = $expectedMatches[0]
+  } elseif ($choiceIndex -gt 0) {
+    if ($choiceIndex -gt $choices.Count) {
+      return @{ opened = $false; verified = $false; candidates = @($candidateLabels | Select-Object -First 10); reason = 'The selected WhatsApp result number is no longer available; search again' }
+    }
+    $targetChoice = $choices[$choiceIndex - 1]
+  } elseif ($choices.Count -eq 1) {
+    $targetChoice = $choices[0]
+  } else {
+    return @{ opened = $false; verified = $false; candidates = @($candidateLabels | Select-Object -First 10); reason = 'Multiple WhatsApp contacts or groups match; ask the user to choose a result number' }
+  }
+  $target = $targetChoice.element
+  $matchedTitle = $targetChoice.label
+  $selected = $false
+  try {
+    $selection = $target.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+    if ($selection) { $selection.Select(); Start-Sleep -Milliseconds 250; $selected = [bool]$selection.Current.IsSelected }
+  } catch {}
+  if (-not $selected -and (Invoke-Element $target)) { Start-Sleep -Milliseconds 300 }
+  $verified = $false
+  $active = ''
+  $loadDeadline = (Get-Date).AddSeconds(5)
+  do {
+    Start-Sleep -Milliseconds 150
+    $active = Get-WhatsAppActiveChatLabel $win
+    $msgBox = Find-MessageBox $win
+    $verified = $active -and (Normalize-WhatsAppLabel $active) -eq (Normalize-WhatsAppLabel $matchedTitle) -and [bool]$msgBox
+    if ($verified) { break }
+  } while ((Get-Date) -lt $loadDeadline)
+  return @{ opened = [bool]$verified; verified = [bool]$verified; matched = $active; candidates = @() }
+}
+
+function Set-WhatsAppDraft($body, $expectedContact, [bool]$replace = $false) {
+  $win = Get-WhatsAppWindow $false
+  if (-not $win) { throw 'WhatsApp is not open; open it and select a verified conversation first' }
+  $active = Assert-WhatsAppActiveChat $win $expectedContact
+  $box = Find-MessageBox $win
+  if (-not $box) { throw 'Could not locate the WhatsApp message input' }
+  try { $box.SetFocus() } catch { throw 'Could not focus the WhatsApp message input' }
+  if (-not $box.Current.HasKeyboardFocus) { throw 'WhatsApp message input did not receive keyboard focus' }
+  $before = Read-WhatsAppDraftValue $box
+  if (-not $before.available) { throw 'WhatsApp does not expose the current composer value; refusing to overwrite or append blindly' }
+  $oldText = [string]$before.value
+  $expected = $oldText + $body
+  if ($replace) { $expected = $body }
+  if ($replace) { [LisaWin32]::SendKeyCombo(@(0x11, 0x41)); Start-Sleep -Milliseconds 60 }
+  [LisaWin32]::SendUnicodeText($body, $true)
+  Start-Sleep -Milliseconds 180
+  $after = Read-WhatsAppDraftValue $box
+  $verified = $after.available -and [string]::Equals(([string]$after.value).Replace("`r`n", "`n"), $expected.Replace("`r`n", "`n"), [StringComparison]::Ordinal)
+  return @{ drafted = $true; verified = [bool]$verified; conversation = $active }
+}
+
+function Replace-WhatsAppDraftText($oldText, $newText, $expectedContact) {
+  if ([string]::IsNullOrWhiteSpace($oldText)) { throw 'The exact draft phrase to replace is required' }
+  $win = Get-WhatsAppWindow $false
+  if (-not $win) { throw 'WhatsApp is not open; no draft was changed' }
+  $active = Assert-WhatsAppActiveChat $win $expectedContact
+  $box = Find-MessageBox $win
+  if (-not $box) { throw 'Could not locate the WhatsApp message input; no draft was changed' }
+  try { $box.SetFocus() } catch { throw 'Could not focus the WhatsApp message input; no draft was changed' }
+  if (-not $box.Current.HasKeyboardFocus) { throw 'WhatsApp message input did not receive keyboard focus; no draft was changed' }
+  $before = Read-WhatsAppDraftValue $box
+  if (-not $before.available) { throw 'WhatsApp does not expose the current draft value; no draft was changed' }
+  $current = [string]$before.value
+  $first = $current.IndexOf($oldText, [StringComparison]::Ordinal)
+  if ($first -lt 0) { throw 'The exact phrase was not found in the current WhatsApp draft; no draft was changed' }
+  if ($current.IndexOf($oldText, $first + $oldText.Length, [StringComparison]::Ordinal) -ge 0) {
+    throw 'The phrase occurs more than once in the WhatsApp draft; specify a unique phrase so the edit is unambiguous'
+  }
+  $expected = $current.Substring(0, $first) + $newText + $current.Substring($first + $oldText.Length)
+  [LisaWin32]::SendKeyCombo(@(0x11, 0x41))
+  [LisaWin32]::SendKeyCombo(@(0x08))
+  [LisaMouse]::SendUnicodeText($expected, $true)
+  Start-Sleep -Milliseconds 180
+  $after = Read-WhatsAppDraftValue $box
+  $verified = $after.available -and [string]::Equals(([string]$after.value).Replace("`r`n", "`n"), $expected.Replace("`r`n", "`n"), [StringComparison]::Ordinal)
+  if (-not $verified) { throw 'WhatsApp draft phrase replacement could not be verified; inspect the draft before retrying' }
+  return @{ verified = $true; conversation = $active }
+}
+
+function Clear-WhatsAppDraft($expectedContact) {
+  $win = Get-WhatsAppWindow $false
+  if (-not $win) { throw 'WhatsApp is not open; no draft was cleared' }
+  $active = Assert-WhatsAppActiveChat $win $expectedContact
+  $box = Find-MessageBox $win
+  if (-not $box) { throw 'Could not locate the WhatsApp message input; no draft was cleared' }
+  try { $box.SetFocus() } catch { throw 'Could not focus the WhatsApp message input; no draft was cleared' }
+  if (-not $box.Current.HasKeyboardFocus) { throw 'WhatsApp message input did not receive keyboard focus; no draft was cleared' }
+  $before = Read-WhatsAppDraftValue $box
+  if (-not $before.available) { throw 'WhatsApp does not expose the current draft value; no draft was cleared' }
+  [LisaWin32]::SendKeyCombo(@(0x11, 0x41))
+  [LisaWin32]::SendKeyCombo(@(0x08))
+  Start-Sleep -Milliseconds 120
+  $after = Read-WhatsAppDraftValue $box
+  if (-not $after.available -or -not [string]::IsNullOrEmpty([string]$after.value)) { throw 'WhatsApp draft could not be verified as cleared' }
+  return @{ verified = $true; conversation = $active }
+}
+
+function Send-WhatsAppText($body, $expectedContact) {
+  if ([string]::IsNullOrWhiteSpace($body)) { throw 'Message body is required' }
+  $win = Get-WhatsAppWindow $false
+  if (-not $win) { throw 'WhatsApp is not open; no message was sent' }
+  $active = Assert-WhatsAppActiveChat $win $expectedContact
+  $box = Find-MessageBox $win
+  if (-not $box) { throw 'Could not locate the WhatsApp message input; no message was sent' }
+  try { $box.SetFocus() } catch { throw 'Could not focus the WhatsApp message input; no message was sent' }
+  if (-not $box.Current.HasKeyboardFocus) { throw 'WhatsApp message input did not receive keyboard focus; no message was sent' }
+  $existing = Read-WhatsAppDraftValue $box
+  if (-not $existing.available) { throw 'WhatsApp does not expose the current composer value; refusing to send an unverified draft' }
+  $existingDraft = [string]$existing.value
+  if ($existingDraft -and -not [string]::Equals($existingDraft, $body, [StringComparison]::Ordinal)) {
+    throw 'The WhatsApp composer already contains a different draft; it was preserved and nothing was sent'
+  }
+  $recent = @(Get-WhatsAppMessages 1)
+  if ($recent.Count -gt 0 -and $recent[0].outgoing -and [string]::Equals([string]$recent[0].body, $body, [StringComparison]::Ordinal)) {
+    return @{ sent = $false; verified = $false; duplicate = $true; conversation = $active }
+  }
+  Start-Sleep -Milliseconds 200
+  if (-not [string]::Equals($existingDraft, $body, [StringComparison]::Ordinal)) { [LisaWin32]::SendUnicodeText($body, $true) }
+  Start-Sleep -Milliseconds 250
+  $draft = Read-WhatsAppDraftValue $box
+  if (-not $draft.available -or -not [string]::Equals(([string]$draft.value).Replace("`r`n", "`n"), $body.Replace("`r`n", "`n"), [StringComparison]::Ordinal)) { throw 'Exact draft text could not be verified; no message was sent' }
+  # Dispatch Enter exactly once. If the post-send UI check is unavailable the
+  # caller receives an explicit unverified result and must not auto-retry.
+  [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+  Start-Sleep -Milliseconds 700
+  $sent = $false
+  foreach ($item in (Get-WhatsAppMessages 100)) {
+    if ($item.outgoing -and [string]::Equals([string]$item.body, $body, [StringComparison]::Ordinal)) { $sent = $true; break }
+  }
+  $afterSend = Read-WhatsAppDraftValue $box
+  $cleared = $afterSend.available -and [string]::IsNullOrEmpty([string]$afterSend.value)
+  return @{ sent = $true; verified = [bool]($sent -and $cleared); conversation = $active }
+}
+
+function Get-ExactWhatsAppMessageElement($win, $query) {
+  if ([string]::IsNullOrWhiteSpace($query)) { throw 'A message search phrase is required' }
+  $winRect = Get-Rect $win
+  $minX = if ($winRect) { $winRect.X + ($winRect.Width * 0.40) } else { 0 }
+  $matches = New-Object System.Collections.ArrayList
+  $seen = @{}
+  foreach ($el in (Get-Elements $win $CT::Text $null 1200)) {
+    try {
+      $value = ((Get-ElementValue $el) -replace '\s+', ' ').Trim()
+      $rect = Get-Rect $el
+      if (-not $value -or -not $rect -or $rect.X -lt $minX -or $value.IndexOf($query, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+      $key = "$([int]$rect.X):$([int]$rect.Y):$([int]$rect.Width):$([int]$rect.Height):$value"
+      if ($seen.ContainsKey($key)) { continue }
+      $seen[$key] = $true
+      [void]$matches.Add($el)
+    } catch {}
+  }
+  if ($matches.Count -ne 1) { throw "Expected one visible message match for '$query', found $($matches.Count); no message action was performed" }
+  return $matches[0]
+}
+
+function Invoke-WhatsAppMessageMenuAction($win, $messageElement, $actionName) {
+  $rect = Get-Rect $messageElement
+  if (-not $rect -or $rect.Width -le 0 -or $rect.Height -le 0) { throw 'The target WhatsApp message has no accessible screen bounds' }
+  [LisaWin32]::MouseClick([int]($rect.X + $rect.Width / 2), [int]($rect.Y + $rect.Height / 2), $true, $false)
+  Start-Sleep -Milliseconds 180
+  foreach ($item in (Get-Elements $win $CT::MenuItem $null 80)) {
+    try {
+      if ($item.Current.Name -match "(?i)^$([regex]::Escape($actionName))$") {
+        if (Invoke-Element $item) { Start-Sleep -Milliseconds 250; return $true }
       }
     } catch {}
   }
-  if (-not $clickedRow) {
-    [LisaWin32]::SendKeyCombo(@(0x28)) # Down
-    Start-Sleep -Milliseconds 120
-    [LisaWin32]::SendKeyCombo(@(0x0D)) # Enter
-  }
-  Start-Sleep -Milliseconds 500
-  $msgBox = Find-MessageBox $win
-  return @{ opened = $true; verified = [bool]($clickedRow -or $msgBox); matched = $matchedTitle }
+  throw "WhatsApp did not expose the '$actionName' message action in its accessible context menu"
 }
 
-function Send-WhatsAppText($body) {
-  $win = Get-WhatsAppWindow $true
-  if (-not $win) {
+function Test-WhatsAppQuotedReplyPreview($win, $query, $expectedQuote = '') {
+  foreach ($el in (Get-Elements $win $CT::Text $null 1200)) {
     try {
-      Start-Process "whatsapp://send?text=$([uri]::EscapeDataString($body))"
-    } catch {
-      Start-Process "https://web.whatsapp.com"
-    }
-    return $true
-  }
-  $box = Find-MessageBox $win
-  if (-not $box) {
-    try {
-      Start-Process "whatsapp://send?text=$([uri]::EscapeDataString($body))"
+      $value = ((Get-ElementValue $el) -replace '\s+', ' ').Trim()
+      if (-not $value -or $value.IndexOf($query, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+      $parent = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($el)
+      for ($depth = 0; $parent -and $depth -lt 6; $depth++) {
+        $parentName = [string]$parent.Current.Name
+        if ($parentName -match '(?i)replying to|quoted message') {
+          if (-not $expectedQuote) { return $true }
+          $normalizedExpected = ($expectedQuote -replace '\s+', ' ').Trim()
+          $normalizedParent = ($parentName -replace '\s+', ' ').Trim()
+          if ([string]::Equals($value, $normalizedExpected, [StringComparison]::Ordinal) -or $normalizedParent.IndexOf($normalizedExpected, [StringComparison]::Ordinal) -ge 0) { return $true }
+        }
+        $parent = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($parent)
+      }
     } catch {}
-    return $true
   }
-  try { $box.SetFocus() } catch {}
-  Start-Sleep -Milliseconds 200
-  Send-Text $body
-  Start-Sleep -Milliseconds 250
-  [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
-  Start-Sleep -Milliseconds 400
-  return $true
+  return $false
+}
+
+function Prepare-WhatsAppSpecificReply($contact, $query, $body) {
+  if ([string]::IsNullOrWhiteSpace($body)) { throw 'Reply text is required' }
+  $chat = Open-WhatsAppChat $contact
+  if (-not $chat.verified) { throw "Could not verify WhatsApp conversation '$contact'; no reply was staged" }
+  $win = Get-WhatsAppWindow $false
+  $null = Assert-WhatsAppActiveChat $win $chat.matched
+  $message = Get-ExactWhatsAppMessageElement $win $query
+  $quotedMessage = ((Get-ElementValue $message) -replace '\s+', ' ').Trim()
+  if (-not $quotedMessage) { throw 'The selected WhatsApp message text is not accessible; no reply was staged' }
+  Invoke-WhatsAppMessageMenuAction $win $message 'Reply' | Out-Null
+  $previewDeadline = (Get-Date).AddSeconds(3)
+  $previewVerified = $false
+  do {
+    $previewVerified = Test-WhatsAppQuotedReplyPreview $win $query $quotedMessage
+    if ($previewVerified) { break }
+    Start-Sleep -Milliseconds 120
+  } while ((Get-Date) -lt $previewDeadline)
+  if (-not $previewVerified) { throw 'WhatsApp did not expose a quoted-reply preview for the selected message; no reply was staged' }
+  $box = Find-MessageBox $win
+  if (-not $box) { throw 'WhatsApp reply input was not available; no reply was staged' }
+  try { $box.SetFocus() } catch { throw 'Could not focus WhatsApp reply input; no reply was staged' }
+  if (-not $box.Current.HasKeyboardFocus) { throw 'WhatsApp reply input did not receive keyboard focus; no reply was staged' }
+  $existing = Read-WhatsAppDraftValue $box
+  if (-not $existing.available) { throw 'WhatsApp reply draft could not be read; no reply was staged' }
+  if ($existing.value -and -not [string]::Equals([string]$existing.value, $body, [StringComparison]::Ordinal)) {
+    throw 'The WhatsApp reply composer contains a different draft; it was preserved and no reply was staged'
+  }
+  if (-not [string]::Equals([string]$existing.value, $body, [StringComparison]::Ordinal)) {
+    [LisaWin32]::SendUnicodeText($body, $true)
+  }
+  Start-Sleep -Milliseconds 160
+  $draft = Read-WhatsAppDraftValue $box
+  if (-not $draft.available -or -not [string]::Equals(([string]$draft.value).Replace("`r`n", "`n"), $body.Replace("`r`n", "`n"), [StringComparison]::Ordinal)) {
+    throw 'The exact WhatsApp reply draft could not be verified; no reply was sent'
+  }
+  return @{ verified = $true; conversation = $chat.matched; quotedMessage = $quotedMessage }
+}
+
+function Send-WhatsAppPreparedReply($contact, $query, $body, $expectedQuote) {
+  $win = Get-WhatsAppWindow $false
+  if (-not $win) { throw 'WhatsApp is not open; the prepared reply was not sent' }
+  $active = Assert-WhatsAppActiveChat $win $contact
+  if (-not (Test-WhatsAppQuotedReplyPreview $win $query $expectedQuote)) { throw 'The quoted message preview changed or disappeared; no reply was sent' }
+  $box = Find-MessageBox $win
+  if (-not $box) { throw 'WhatsApp reply input disappeared; no reply was sent' }
+  try { $box.SetFocus() } catch { throw 'Could not focus WhatsApp reply input; no reply was sent' }
+  if (-not $box.Current.HasKeyboardFocus) { throw 'WhatsApp reply input did not receive keyboard focus; no reply was sent' }
+  $draft = Read-WhatsAppDraftValue $box
+  if (-not $draft.available -or -not [string]::Equals(([string]$draft.value).Replace("`r`n", "`n"), $body.Replace("`r`n", "`n"), [StringComparison]::Ordinal)) {
+    throw 'The approved reply no longer matches the WhatsApp composer; no reply was sent'
+  }
+  $recent = @(Get-WhatsAppMessages 1)
+  if ($recent.Count -gt 0 -and $recent[0].outgoing -and [string]::Equals([string]$recent[0].body, $body, [StringComparison]::Ordinal)) {
+    return @{ sent = $false; verified = $false; duplicate = $true; conversation = $active }
+  }
+  [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+  Start-Sleep -Milliseconds 700
+  $sent = $false
+  foreach ($item in (Get-WhatsAppMessages 100)) {
+    if ($item.outgoing -and [string]::Equals([string]$item.body, $body, [StringComparison]::Ordinal)) { $sent = $true; break }
+  }
+  $after = Read-WhatsAppDraftValue $box
+  $cleared = $after.available -and [string]::IsNullOrEmpty([string]$after.value)
+  return @{ sent = $true; verified = [bool]($sent -and $cleared); conversation = $active }
+}
+
+function Invoke-WhatsAppSpecificReply($contact, $query, $body) {
+  $chat = Open-WhatsAppChat $contact
+  if (-not $chat.verified) { throw "Could not verify WhatsApp conversation '$contact'; no reply was sent" }
+  $win = Get-WhatsAppWindow $false
+  $null = Assert-WhatsAppActiveChat $win $chat.matched
+  $message = Get-ExactWhatsAppMessageElement $win $query
+  Invoke-WhatsAppMessageMenuAction $win $message 'Reply' | Out-Null
+  $previewDeadline = (Get-Date).AddSeconds(3)
+  $previewVerified = $false
+  do {
+    $previewVerified = Test-WhatsAppQuotedReplyPreview $win $query
+    if ($previewVerified) { break }
+    Start-Sleep -Milliseconds 120
+  } while ((Get-Date) -lt $previewDeadline)
+  if (-not $previewVerified) { throw 'WhatsApp did not expose a quoted-reply preview for the selected message; no reply was sent' }
+  $box = Find-MessageBox $win
+  if (-not $box) { throw 'WhatsApp reply input was not available; no reply was sent' }
+  $result = Send-WhatsAppText $body $chat.matched
+  return $result
+}
+
+function Invoke-WhatsAppForward($sourceContact, $destinationContact, $query) {
+  $source = Open-WhatsAppChat $sourceContact
+  if (-not $source.verified) { throw "Could not verify source WhatsApp conversation '$sourceContact'; nothing was forwarded" }
+  $win = Get-WhatsAppWindow $false
+  $null = Assert-WhatsAppActiveChat $win $source.matched
+  $message = Get-ExactWhatsAppMessageElement $win $query
+  Invoke-WhatsAppMessageMenuAction $win $message 'Forward' | Out-Null
+  Start-Sleep -Milliseconds 350
+
+  $search = $null
+  foreach ($edit in (Get-Elements $win $CT::Edit $null 200)) {
+    try { if ($edit.Current.Name -match '(?i)search') { $search = $edit; break } } catch {}
+  }
+  if (-not $search) { throw 'WhatsApp forward recipient search was not accessible; nothing was forwarded' }
+  $search.SetFocus()
+  [LisaWin32]::SendKeyCombo(@(0x11, 0x41))
+  [LisaWin32]::SendUnicodeText($destinationContact)
+  Start-Sleep -Milliseconds 700
+  $rows = New-Object System.Collections.ArrayList
+  foreach ($item in (Get-Elements $win $CT::ListItem $null 160)) {
+    try {
+      $label = (([string]$item.Current.Name -split '[\r\n]+')[0] -replace '\s+', ' ').Trim()
+      if ((Normalize-WhatsAppLabel $label) -eq (Normalize-WhatsAppLabel $destinationContact)) { [void]$rows.Add($item) }
+    } catch {}
+  }
+  if ($rows.Count -ne 1) { throw "Could not uniquely verify forward recipient '$destinationContact'; nothing was forwarded" }
+  $selection = $rows[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+  if (-not $selection) { throw 'Forward recipient row cannot be selected through UI Automation' }
+  $selection.Select()
+  Start-Sleep -Milliseconds 150
+  $next = $null
+  foreach ($button in (Get-Elements $win $CT::Button $null 200)) {
+    try { if ($button.Current.Name -match '(?i)^(next|forward)$') { $next = $button; break } } catch {}
+  }
+  if (-not $next -or -not (Invoke-Element $next)) { throw 'WhatsApp did not accept the selected forward recipient' }
+  Start-Sleep -Milliseconds 350
+  $finalForward = $null
+  foreach ($button in (Get-Elements $win $CT::Button $null 200)) {
+    try { if ($button.Current.Name -match '(?i)^forward$') { $finalForward = $button; break } } catch {}
+  }
+  if (-not $finalForward -or -not (Invoke-Element $finalForward)) { throw 'WhatsApp did not expose a final Forward action; the message was not dispatched' }
+  Start-Sleep -Milliseconds 700
+  $target = Open-WhatsAppChat $destinationContact
+  if (-not $target.verified) { return @{ sent = $true; verified = $false; conversation = $destinationContact } }
+  $verified = $false
+  foreach ($item in (Get-WhatsAppMessages 100)) {
+    if ($item.outgoing -and ([string]$item.body).IndexOf($query, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $verified = $true; break }
+  }
+  return @{ sent = $true; verified = [bool]$verified; conversation = $target.matched }
+}
+
+function Invoke-WhatsAppDownloadAttachment($contact, $query, $destination) {
+  if ([string]::IsNullOrWhiteSpace($destination)) { throw 'An explicit destination path is required' }
+  $destination = [System.IO.Path]::GetFullPath($destination)
+  if (Test-Path $destination) { throw "Destination already exists; choose a new path or approve overwrite separately: $destination" }
+  $chat = Open-WhatsAppChat $contact
+  if (-not $chat.verified) { throw "Could not verify WhatsApp conversation '$contact'; no attachment was downloaded" }
+  $win = Get-WhatsAppWindow $false
+  $null = Assert-WhatsAppActiveChat $win $chat.matched
+  $attachment = Get-ExactWhatsAppMessageElement $win $query
+  if (-not (Invoke-Element $attachment)) { throw 'Could not open the selected WhatsApp attachment' }
+  Start-Sleep -Milliseconds 450
+  $download = $null
+  foreach ($button in (Get-Elements $win $CT::Button $null 300)) {
+    try { if ($button.Current.Name -match '(?i)download|save as') { $download = $button; break } } catch {}
+  }
+  if (-not $download) { throw 'WhatsApp did not expose an accessible Download or Save As button' }
+  if (-not (Invoke-Element $download)) { throw 'WhatsApp did not accept the Download action' }
+  $dialog = Find-Window '(?i)save as|download' 4000
+  if (-not $dialog) { throw 'A save dialog did not appear; destination was not verified' }
+  $edits = Get-Elements $dialog $CT::Edit $null 40
+  if ($edits.Count -eq 0) { throw 'Could not locate the save dialog filename field' }
+  Focus-AndType $edits[$edits.Count - 1] $destination | Out-Null
+  [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+  Start-Sleep -Milliseconds 1000
+  if (-not (Test-Path $destination) -or (Get-Item $destination).Length -le 0) { return @{ downloaded = $false; verified = $false; path = $destination } }
+  return @{ downloaded = $true; verified = $true; path = $destination; conversation = $chat.matched }
 }
 
 function Get-WhatsAppMessages($limit) {
@@ -663,6 +1144,11 @@ function Get-WhatsAppMessages($limit) {
   if (-not $win) { return @() }
   $messages = New-Object System.Collections.ArrayList
   $texts = Get-Elements $win $CT::Text $null 800
+  $winRect = Get-Rect $win
+  if (-not $winRect -or $winRect.Width -le 0) { return @() }
+  $paneLeft = $winRect.X + ($winRect.Width * 0.40)
+  $paneCenter = $paneLeft + (($winRect.X + $winRect.Width - $paneLeft) * 0.58)
+  $seen = @{}
   $chrome = 'WhatsApp|Search or start|Type a message|Attach|Voice call|Video call|Menu|Archive|Pinned|Muted|Unread'
   foreach ($el in $texts) {
     $value = ""
@@ -672,11 +1158,12 @@ function Get-WhatsAppMessages($limit) {
     if ($value -match $chrome) { continue }
     if ($value -match '^\d{1,2}:\d{2}\s*(AM|PM)?$' -or $value -match '^\d{1,2}/\d{1,2}/\d{2,4}$') { continue }
     $rect = Get-Rect $el
+    if (-not $rect -or ($rect.X + $rect.Width / 2) -lt $paneLeft) { continue }
     $outgoing = $false
-  if ($rect) {
-      $winRect = Get-Rect $win
-      if ($winRect -and ($rect.X + $rect.Width / 2) -gt ($winRect.X + $winRect.Width * 0.55)) { $outgoing = $true }
-    }
+    if (($rect.X + $rect.Width / 2) -gt $paneCenter) { $outgoing = $true }
+    $key = "$([int]$rect.X):$([int]$rect.Y):$value"
+    if ($seen.ContainsKey($key)) { continue }
+    $seen[$key] = $true
     [void]$messages.Add(@{ body = $value; outgoing = $outgoing })
     if ($messages.Count -ge [int]$limit * 3) { break }
   }
@@ -729,9 +1216,11 @@ function Get-WhatsAppNotifications {
 
 function Invoke-WhatsAppFileSend($contact, $path) {
   if (-not (Test-Path $path)) { throw "File not found: $path" }
-  Open-WhatsAppChat $contact | Out-Null
+  $chat = Open-WhatsAppChat $contact
+  if (-not $chat.verified) { throw "Could not uniquely verify WhatsApp recipient '$contact'; no attachment was sent" }
   $win = Get-WhatsAppWindow
-  if (-not $win) { return $true }
+  if (-not $win) { throw 'WhatsApp window disappeared before attachment send' }
+  $active = Assert-WhatsAppActiveChat $win $chat.matched
   $attach = $null
   $buttons = Get-Elements $win $CT::Button $null 300
   foreach ($b in $buttons) {
@@ -768,10 +1257,10 @@ function Invoke-WhatsAppFileSend($contact, $path) {
   Start-Sleep -Milliseconds 300
   [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
   Start-Sleep -Milliseconds 1500
-  # Caption/preview: press Enter to send, then try the send button as fallback.
-  [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
-  Start-Sleep -Milliseconds 500
+  # Dispatch one send action only. Prefer the accessible button; use Enter if
+  # the button is unavailable. Never try the second route after the first.
   $win2 = Get-WhatsAppWindow
+  $sendDispatched = $false
   if ($win2) {
     $sendBtn = $null
     foreach ($b in (Get-Elements $win2 $CT::Button $null 300)) {
@@ -779,17 +1268,32 @@ function Invoke-WhatsAppFileSend($contact, $path) {
       try { $bn = $b.Current.Name } catch {}
       if ($bn -match '(?i)^send$|send message') { $sendBtn = $b; break }
     }
-    if ($sendBtn) { Invoke-Element $sendBtn | Out-Null }
+    if ($sendBtn) { $sendDispatched = [bool](Invoke-Element $sendBtn) }
   }
-  return $true
+  if (-not $sendDispatched) {
+    [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+    $sendDispatched = $true
+  }
+  if (-not $sendDispatched) { throw 'Could not dispatch attachment send' }
+  Start-Sleep -Milliseconds 700
+  $fileName = [System.IO.Path]::GetFileName($path)
+  $verified = $false
+  foreach ($item in (Get-WhatsAppMessages 100)) {
+    if ($item.outgoing -and ([string]$item.body).Contains($fileName)) { $verified = $true; break }
+  }
+  return @{ sent = $true; verified = [bool]$verified; conversation = $active; fileName = $fileName }
 }
 
 function Invoke-WhatsAppCall($contact, $video) {
-  Open-WhatsAppChat $contact | Out-Null
-  $win = Get-WhatsAppWindow
-  if (-not $win) {
-    try { Start-Process "whatsapp://send" } catch {}
-    return $true
+  $win = Get-WhatsAppWindow $false
+  if (-not $win) { throw 'WhatsApp window is unavailable; no call was started' }
+  if ($contact) {
+    $chat = Open-WhatsAppChat $contact
+    if (-not $chat.verified) { throw "Could not uniquely verify WhatsApp contact '$contact'; no call was started" }
+    $active = Assert-WhatsAppActiveChat $win $chat.matched
+  } else {
+    $active = Get-WhatsAppActiveChatLabel $win
+    if (-not $active) { throw 'No active WhatsApp conversation could be verified; no call was started' }
   }
   $pattern = if ($video) { '(?i)video call' } else { '(?i)(voice|audio|phone)?\s*call' }
   $button = $null
@@ -799,8 +1303,13 @@ function Invoke-WhatsAppCall($contact, $video) {
     if ($bn -match $pattern) { $button = $b; break }
   }
   if (-not $button) { throw "Could not find the WhatsApp call button" }
-  Invoke-Element $button | Out-Null
-  return $true
+  if (-not (Invoke-Element $button)) { throw 'WhatsApp did not accept the call-button action' }
+  Start-Sleep -Milliseconds 500
+  $callActive = $false
+  foreach ($candidate in (Get-Elements $win $CT::Button $null 400)) {
+    try { if ($candidate.Current.Name -match '(?i)end (voice|video|audio)?\s*call|hang up') { $callActive = $true; break } } catch {}
+  }
+  return @{ calling = $true; verified = [bool]$callActive; conversation = $active }
 }
 
 # ---------- Outlook ----------
@@ -1280,6 +1789,15 @@ function Invoke-WindowAction($action, $target) {
       }
     }
   }
+  Start-Sleep -Milliseconds 120
+  if ($action -in @('focus', 'restore', 'maximize')) {
+    if ([LisaWin32]::GetForegroundWindow() -ne $hwnd) { throw "Could not verify foreground focus for '$target'" }
+    if ([LisaWin32]::IsIconic($hwnd)) { throw "Window '$target' is still minimized" }
+  } elseif ($action -eq 'minimize') {
+    if (-not [LisaWin32]::IsIconic($hwnd)) { throw "Could not verify that '$target' was minimized" }
+  } elseif ($action -eq 'close') {
+    if (Get-OpenWindowsList | Where-Object { $_.hwnd -eq [int64]$win.hwnd }) { throw "Window '$target' remained open after close was requested" }
+  }
   return $win
 }
 
@@ -1313,6 +1831,77 @@ function Get-UIElementsSummary($target, [int]$max = 120) {
     } catch {}
   }
   return @{ window = $winInfo; elements = @($items) }
+}
+
+function Find-UIElementsSummary($target, $name, $role, $automationId, [int]$max = 25) {
+  $res = Get-UIElementsSummary $target 800
+  $items = New-Object System.Collections.ArrayList
+  foreach ($item in $res.elements) {
+    if ($name -and ([string]$item.name -notmatch [regex]::Escape($name))) { continue }
+    if ($role -and -not [string]::Equals([string]$item.controlType, $role, [StringComparison]::OrdinalIgnoreCase)) { continue }
+    if ($automationId -and -not [string]::Equals([string]$item.automationId, $automationId, [StringComparison]::Ordinal)) { continue }
+    $item.index = $items.Count + 1
+    [void]$items.Add($item)
+    if ($items.Count -ge $max) { break }
+  }
+  return @{ window = $res.window; elements = @($items) }
+}
+
+function Get-VisibleAccessibleText($target, [int]$max = 100) {
+  $winInfo = Find-TargetWindowHandle $target
+  if (-not $winInfo) { throw "No active or matching window found" }
+  $aeWin = Get-AutomationWindowForHandle $winInfo
+  if (-not $aeWin) { throw "UI Automation unavailable for window '$($winInfo.title)'" }
+  $items = New-Object System.Collections.ArrayList
+  $seen = @{}
+  foreach ($el in (Get-Elements $aeWin $null $null 1200)) {
+    try {
+      if ($el.Current.IsOffscreen) { continue }
+      $value = ((Get-ElementValue $el) -replace '\s+', ' ').Trim()
+      if (-not $value -or $value.Length -gt 3000 -or $seen.ContainsKey($value)) { continue }
+      $seen[$value] = $true
+      [void]$items.Add($value)
+      if ($items.Count -ge $max) { break }
+    } catch {}
+  }
+  return @{ window = $winInfo; text = (@($items) -join "`n") }
+}
+
+function Get-SelectedAccessibleText($target) {
+  $winInfo = Find-TargetWindowHandle $target
+  if (-not $winInfo) { return '' }
+  try {
+    $focused = $AE::FocusedElement
+    if (-not $focused -or $focused.Current.ProcessId -ne [int]$winInfo.pid) { return '' }
+    $pattern = $focused.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+    if (-not $pattern) { return '' }
+    $ranges = $pattern.GetSelection()
+    foreach ($range in $ranges) {
+      $selected = ([string]$range.GetText(1000) -replace '\s+', ' ').Trim()
+      if ($selected) { return $selected.Substring(0, [Math]::Min(1000, $selected.Length)) }
+    }
+  } catch {}
+  return ''
+}
+
+function Select-AccessibleText($target, $text) {
+  if ([string]::IsNullOrWhiteSpace($text)) { throw 'text is required' }
+  $winInfo = Find-TargetWindowHandle $target
+  if (-not $winInfo) { throw "No active or matching window found" }
+  $aeWin = Get-AutomationWindowForHandle $winInfo
+  if (-not $aeWin) { throw "UI Automation unavailable for window '$($winInfo.title)'" }
+  foreach ($el in (Get-Elements $aeWin $null $null 1200)) {
+    try {
+      $pattern = $el.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+      if (-not $pattern) { continue }
+      $range = $pattern.DocumentRange.FindText($text, $false, $false)
+      if (-not $range) { continue }
+      $range.Select()
+      $selected = [string]$range.GetText(-1)
+      if ($selected -ceq $text) { return @{ selected = $selected; verified = $true } }
+    } catch {}
+  }
+  throw 'Could not select the exact text through UI Automation TextPattern.'
 }
 
 function Invoke-WindowOCR($target) {
@@ -1382,6 +1971,7 @@ function Invoke-WindowOCR($target) {
 function Invoke-GenericClick {
   $targetWin = [string](Get-Param 'window')
   $name = [string](Get-Param 'name')
+  $role = [string](Get-Param 'role')
   $autoId = [string](Get-Param 'automationId')
   $index = [int](Get-Param 'index' 0)
   $useOcr = [bool](Get-Param 'useOcr' $true)
@@ -1402,7 +1992,11 @@ function Invoke-GenericClick {
       if ($matches.Count -ge 60) { break }
       try {
         $ct = $el.Current.ControlType
-        if ($autoId -and $el.Current.AutomationId -eq $autoId) { [void]$matches.Add($el); continue }
+        if ($role -and -not [string]::Equals(($ct.ProgrammaticName -replace '^ControlType\.', ''), $role, [StringComparison]::OrdinalIgnoreCase)) { continue }
+        if ($autoId) {
+          if ($el.Current.AutomationId -eq $autoId) { [void]$matches.Add($el) }
+          continue
+        }
         if ($esc -and $el.Current.Name -match "(?i)$esc") {
           if ($ct -in @($CT::Button, $CT::MenuItem, $CT::ListItem, $CT::TabItem, $CT::Hyperlink, $CT::CheckBox, $CT::RadioButton, $CT::ComboBox, $CT::Edit)) {
             [void]$matches.Add($el)
@@ -1418,13 +2012,43 @@ function Invoke-GenericClick {
       else { $chosen = $matches[0] }
     }
     if ($chosen) {
+      if (-not $chosen.Current.IsEnabled) { throw "UI element '$($chosen.Current.Name)' is disabled" }
+      # Prefer a semantic UIA action. Coordinates are reserved for controls
+      # that do not expose an invokable or selectable pattern.
+      try {
+        if (-not $rightClick -and -not $doubleClick) {
+          $selection = $chosen.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+          if ($selection) {
+            $selection.Select()
+            return @{ method = 'uia_selection'; clicked = [string]$chosen.Current.Name; verified = $true }
+          }
+        }
+      } catch {}
+      try {
+        if (-not $rightClick -and -not $doubleClick) {
+          $invoke = $chosen.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+          if ($invoke) {
+            $invoke.Invoke()
+            return @{ method = 'uia_invoke'; clicked = [string]$chosen.Current.Name; verified = $true }
+          }
+        }
+      } catch {}
+      try {
+        if (-not $rightClick -and -not $doubleClick) {
+          $toggle = $chosen.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+          if ($toggle) {
+            $toggle.Toggle()
+            return @{ method = 'uia_toggle'; clicked = [string]$chosen.Current.Name; verified = $true }
+          }
+        }
+      } catch {}
       $rect = Get-Rect $chosen
       if ($rect -and $rect.Width -gt 0 -and $rect.Height -gt 0) {
         [LisaWin32]::MouseClick([int]($rect.X + $rect.Width / 2), [int]($rect.Y + $rect.Height / 2), $rightClick, $doubleClick)
-        return @{ method = 'uia_mouse'; clicked = [string]$chosen.Current.Name }
+        return @{ method = 'uia_mouse'; clicked = [string]$chosen.Current.Name; verified = $false }
       }
       if (-not $rightClick -and (Invoke-Element $chosen)) {
-        return @{ method = 'uia_invoke'; clicked = [string]$chosen.Current.Name }
+        return @{ method = 'uia_fallback'; clicked = [string]$chosen.Current.Name; verified = $false }
       }
     }
   }
@@ -1436,7 +2060,7 @@ function Invoke-GenericClick {
     foreach ($line in $ocrRes.lines) {
       if ($line.text -match "(?i)$esc") {
         [LisaWin32]::MouseClick([int]($line.x + $line.width / 2), [int]($line.y + $line.height / 2), $rightClick, $doubleClick)
-        return @{ method = 'ocr'; clicked = $line.text }
+        return @{ method = 'ocr'; clicked = $line.text; verified = $false }
       }
     }
   }
@@ -1446,30 +2070,54 @@ function Invoke-GenericClick {
 function Invoke-GenericType {
   $targetWin = [string](Get-Param 'window')
   $elementName = [string](Get-Param 'element')
+  $automationId = [string](Get-Param 'automationId')
   $text = [string](Get-Param 'text')
   $submit = [bool](Get-Param 'submit' $false)
   if ([string]::IsNullOrEmpty($text)) { throw "text is required" }
 
+  $targetElement = $null
+  $lookupTarget = if ($targetWin) { $targetWin } else { 'foreground' }
+  $winInfo = Find-TargetWindowHandle $lookupTarget
+  if (-not $winInfo) { throw "No active or matching window found" }
   if ($targetWin) {
-    $winInfo = Find-TargetWindowHandle $targetWin
-    if (-not $winInfo) { throw "No open window matching '$targetWin'" }
     [void][LisaWin32]::ForceForeground([IntPtr][int64]$winInfo.hwnd)
     Start-Sleep -Milliseconds 120
+  }
+  $aeWin = Get-AutomationWindowForHandle $winInfo
+  if ($elementName -or $automationId) {
     if ($elementName) {
-      $aeWin = Get-AutomationWindowForHandle $winInfo
       $esc = [regex]::Escape($elementName)
       foreach ($el in (Get-Elements $aeWin $CT::Edit "(?i)$esc" 200)) {
-        try { $el.SetFocus(); break } catch {}
+        try { $targetElement = $el; break } catch {}
       }
-      Start-Sleep -Milliseconds 100
+    } else {
+      foreach ($el in (Get-Elements $aeWin $null $null 1200)) {
+        try { if ($el.Current.AutomationId -eq $automationId) { $targetElement = $el; break } } catch {}
+      }
     }
+    if (($elementName -or $automationId) -and -not $targetElement) {
+      throw "Could not locate the requested text input in '$($winInfo.title)'"
+    }
+    try { $targetElement.SetFocus() } catch { throw "Could not focus the requested text input" }
+    if (-not $targetElement.Current.HasKeyboardFocus) { throw "The requested text input did not receive keyboard focus" }
+  } else {
+    try { $targetElement = [System.Windows.Automation.AutomationElement]::FocusedElement } catch {}
   }
+  $before = if ($targetElement) { Get-ElementValue $targetElement } else { '' }
+  Start-Sleep -Milliseconds 100
   [LisaWin32]::SendUnicodeText($text)
   if ($submit) {
     Start-Sleep -Milliseconds 60
     [LisaWin32]::SendKeyCombo(@(0x0D))
   }
-  return @{ typed = $text.Length }
+  $verified = $false
+  if ($targetElement) {
+    Start-Sleep -Milliseconds 100
+    $after = Get-ElementValue $targetElement
+    $verified = $after.EndsWith($text, [StringComparison]::Ordinal) -or ($after -eq ($before + $text))
+  }
+  $detail = if ($verified) { 'target value contains the typed text' } else { 'input was dispatched; target value was not readable for verification' }
+  return @{ typed = $text.Length; method = 'send_input'; verified = $verified; detail = $detail }
 }
 
 function Invoke-GenericScroll {
@@ -1692,59 +2340,281 @@ try {
   if ($app -eq 'whatsapp') {
     switch ($Action) {
       'open' {
-        Start-WhatsApp | Out-Null
-        $win = Wait-ForWindow 'WhatsApp' 3000
-        $script:Response.running = $true
-        $script:Response.window = [bool]$win
-        if (-not $win) { $script:Response.note = "its window is hidden (possibly in the system tray)." }
+        $started = Start-WhatsApp
+        $win = Wait-ForWindow 'WhatsApp' 12000
+        $proc = Get-Process WhatsApp.Root -ErrorAction SilentlyContinue | Select-Object -First 1
+        $webWindow = Get-OpenWindowsList | Where-Object { $_.title -match '(?i)whatsapp' -and $_.process -match '(?i)msedge|chrome|firefox' } | Select-Object -First 1
+        $script:Response.running = [bool]($win -or $webWindow -or $proc)
+        $script:Response.installed = Test-WhatsAppInstalled
+        $script:Response.visible = [bool]$win
+        if ($win) {
+          $script:Response.adapter = 'desktop'
+          $script:Response.window = $win.Current.Name
+          $state = Get-WhatsAppUIState $win
+          $script:Response.state = $state.state; $script:Response.ready = $state.ready; $script:Response.authenticated = $state.authenticated; $script:Response.note = $state.note
+        }
+        elseif ($webWindow) { $script:Response.window = $webWindow.title; $script:Response.adapter = 'web'; $script:Response.visible = $true; $script:Response.state = 'web_detected'; $script:Response.ready = $false; $script:Response.note = 'WhatsApp Web is visible; no Desktop-to-Web switching was performed.' }
+        elseif ($proc) { $script:Response.state = 'hidden_or_not_visible'; $script:Response.ready = $false; $script:Response.note = 'WhatsApp process exists, but its window is hidden or unavailable.' }
+        elseif (-not $started) { throw 'WhatsApp Desktop and WhatsApp Web could not be launched' }
+        else { throw 'WhatsApp launch was requested but no WhatsApp window or process could be verified' }
       }
       'status' {
         $win = Get-WhatsAppWindow $false
         $proc = Get-Process WhatsApp.Root -ErrorAction SilentlyContinue
-        $script:Response.running = [bool]($win -or $proc)
-        $script:Response.visible = [bool]$win
-        if ($win) { $script:Response.window = $win.Current.Name }
-        elseif ($proc) { $script:Response.note = "its window is hidden (possibly in the system tray)." }
+        $webWindow = Get-OpenWindowsList | Where-Object { $_.title -match '(?i)whatsapp' -and $_.process -match '(?i)msedge|chrome|firefox' } | Select-Object -First 1
+        $script:Response.running = [bool]($win -or $webWindow -or $proc)
+        $script:Response.installed = Test-WhatsAppInstalled
+        $script:Response.visible = [bool]($win -or $webWindow)
+        if ($win) {
+          $script:Response.adapter = 'desktop'
+          $script:Response.window = $win.Current.Name
+          $state = Get-WhatsAppUIState $win
+          $script:Response.state = $state.state; $script:Response.ready = $state.ready; $script:Response.authenticated = $state.authenticated; $script:Response.note = $state.note
+        }
+        elseif ($webWindow) { $script:Response.window = $webWindow.title; $script:Response.adapter = 'web'; $script:Response.state = 'web_detected'; $script:Response.ready = $false; $script:Response.note = 'WhatsApp Web is visible but not selected as the active adapter.' }
+        elseif ($proc) { $script:Response.state = 'hidden_or_not_visible'; $script:Response.ready = $false; $script:Response.note = 'Its process exists, but its window is hidden or unavailable.' }
+        elseif (-not $script:Response.installed) { $script:Response.state = 'not_installed'; $script:Response.ready = $false }
+        else { $script:Response.state = 'not_running'; $script:Response.ready = $false }
       }
       'search' {
         $contact = [string](Get-Param 'contact')
         if (-not $contact) { throw "contact is required" }
-        $chatRes = Open-WhatsAppChat $contact
+        $choiceIndex = [int](Get-Param 'candidateIndex' 0)
+        $expectedCandidate = [string](Get-Param 'expectedCandidate' '')
+        $chatRes = Open-WhatsAppChat $contact $true $choiceIndex $expectedCandidate
         $script:Response.chat = $contact
         $script:Response.verified = [bool]$chatRes.verified
         if ($chatRes.matched) { $script:Response.matched = $chatRes.matched }
+        if ($chatRes.candidates) { $script:Response.candidates = @($chatRes.candidates) }
+        if ($chatRes.reason) { $script:Response.reason = $chatRes.reason }
+      }
+      'search_contacts' {
+        $contact = [string](Get-Param 'contact')
+        if (-not $contact) { throw 'contact query is required' }
+        $chatRes = Open-WhatsAppChat $contact $false
+        $script:Response.query = $contact
+        $script:Response.verified = $true
+        $script:Response.candidates = @($chatRes.candidates)
+        $script:Response.reason = $chatRes.reason
+      }
+      'verify_chat' {
+        $win = Get-WhatsAppWindow $false
+        if (-not $win) { throw 'No visible WhatsApp window is available' }
+        $contact = [string](Get-Param 'contact')
+        $active = Get-WhatsAppActiveChatLabel $win
+        if (-not $active) { throw 'The active WhatsApp conversation header is not accessible' }
+        if ($contact -and (Normalize-WhatsAppLabel $active) -ne (Normalize-WhatsAppLabel $contact)) { throw "Active WhatsApp header '$active' does not match '$contact'" }
+        if (-not (Find-MessageBox $win)) { throw 'The active WhatsApp conversation composer is not available' }
+        $script:Response.verified = $true
+        $script:Response.conversation = $active
       }
       'read' {
         $limit = [int](Get-Param 'limit' 20)
         if ($limit -lt 1) { $limit = 20 }; if ($limit -gt 100) { $limit = 100 }
+        $contact = [string](Get-Param 'contact')
+        if ($contact) {
+          $chatRes = Open-WhatsAppChat $contact
+          if (-not $chatRes.verified) { throw "Could not verify WhatsApp conversation '$contact'; no messages were read" }
+        }
+        $win = Get-WhatsAppWindow $false
+        if (-not $win) { throw 'WhatsApp is not open' }
+        $active = Get-WhatsAppActiveChatLabel $win
+        if (-not $active) { throw 'No active WhatsApp conversation could be identified' }
+        if ($contact -and (Normalize-WhatsAppLabel $active) -ne (Normalize-WhatsAppLabel $contact)) { throw "Active conversation '$active' does not match '$contact'" }
+        $script:Response.conversation = $active
+        $script:Response.verified = $true
         $script:Response.messages = @(Get-WhatsAppMessages $limit)
       }
-      'send' {
+      'get_last_message' {
+        $contact = [string](Get-Param 'contact')
+        if ($contact) {
+          $chatRes = Open-WhatsAppChat $contact
+          if (-not $chatRes.verified) { throw "Could not verify WhatsApp conversation '$contact'; no messages were read" }
+        }
+        $win = Get-WhatsAppWindow $false
+        if (-not $win) { throw 'WhatsApp is not open' }
+        $active = Get-WhatsAppActiveChatLabel $win
+        if (-not $active) { throw 'No active WhatsApp conversation could be identified' }
+        $script:Response.conversation = $active
+        $script:Response.verified = $true
+        $script:Response.messages = @(Get-WhatsAppMessages 1)
+      }
+      'get_draft' {
+        $win = Get-WhatsAppWindow $false
+        if (-not $win) { throw 'WhatsApp is not open' }
+        $contact = [string](Get-Param 'contact')
+        $active = Get-WhatsAppActiveChatLabel $win
+        if (-not $active) { throw 'No active WhatsApp conversation could be identified' }
+        if ($contact -and (Normalize-WhatsAppLabel $active) -ne (Normalize-WhatsAppLabel $contact)) { throw "Active conversation '$active' does not match '$contact'" }
+        $box = Find-MessageBox $win
+        if (-not $box) { throw 'The WhatsApp message composer is not accessible' }
+        $script:Response.conversation = $active
+        $draft = Read-WhatsAppDraftValue $box
+        if (-not $draft.available) { throw 'WhatsApp composer value is not accessible' }
+        $script:Response.draft = $draft.value
+        $script:Response.verified = $true
+      }
+      { $_ -in @('send', 'send_message') } {
         $body = [string](Get-Param 'body')
         if (-not $body) { throw "body is required" }
         $contact = [string](Get-Param 'contact')
-        if ($contact) { Open-WhatsAppChat $contact | Out-Null }
-        Send-WhatsAppText $body | Out-Null
-        $script:Response.sent = $true
+        if (-not $contact) { throw 'contact is required; no message was sent' }
+        $chatRes = Open-WhatsAppChat $contact
+        if (-not $chatRes.verified) { throw "Could not uniquely verify WhatsApp recipient '$contact'; no message was sent" }
+        $result = Send-WhatsAppText $body $chatRes.matched
+        $script:Response.sent = [bool]$result.sent
+        $script:Response.verified = [bool]$result.verified
+        $script:Response.conversation = $result.conversation
       }
       'reply' {
         $body = [string](Get-Param 'body')
         if (-not $body) { throw "body is required" }
-        Send-WhatsAppText $body | Out-Null
-        $script:Response.sent = $true
+        $contact = [string](Get-Param 'contact')
+        if (-not $contact) { throw 'contact is required; select or identify the current recipient first' }
+        $result = Send-WhatsAppText $body $contact
+        $script:Response.sent = [bool]$result.sent
+        $script:Response.verified = [bool]$result.verified
+        $script:Response.conversation = $result.conversation
+      }
+      'reply_to_message' {
+        $body = [string](Get-Param 'body')
+        $contact = [string](Get-Param 'contact')
+        $query = [string](Get-Param 'query')
+        if (-not $body -or -not $contact -or -not $query) { throw 'contact, query, and body are required' }
+        $result = Invoke-WhatsAppSpecificReply $contact $query $body
+        $script:Response.sent = [bool]$result.sent
+        $script:Response.verified = [bool]$result.verified
+        $script:Response.conversation = $result.conversation
+      }
+      'prepare_reply_to_message' {
+        $body = [string](Get-Param 'body')
+        $contact = [string](Get-Param 'contact')
+        $query = [string](Get-Param 'query')
+        if (-not $body -or -not $contact -or -not $query) { throw 'contact, query, and body are required' }
+        $result = Prepare-WhatsAppSpecificReply $contact $query $body
+        $script:Response.verified = [bool]$result.verified
+        $script:Response.conversation = $result.conversation
+        $script:Response.quotedMessage = $result.quotedMessage
+      }
+      'send_prepared_reply' {
+        $body = [string](Get-Param 'body')
+        $contact = [string](Get-Param 'contact')
+        $query = [string](Get-Param 'query')
+        $quotedMessage = [string](Get-Param 'quotedMessage')
+        if (-not $body -or -not $contact -or -not $query -or -not $quotedMessage) { throw 'contact, query, quotedMessage, and body are required' }
+        $result = Send-WhatsAppPreparedReply $contact $query $body $quotedMessage
+        $script:Response.sent = [bool]$result.sent
+        $script:Response.verified = [bool]$result.verified
+        $script:Response.conversation = $result.conversation
+      }
+      { $_ -in @('draft', 'write_message') } {
+        $body = [string](Get-Param 'body')
+        $contact = [string](Get-Param 'contact')
+        if (-not $body -or -not $contact) { throw 'contact and body are required' }
+        $chatRes = Open-WhatsAppChat $contact
+        if (-not $chatRes.verified) { throw "Could not verify WhatsApp conversation '$contact'" }
+        $result = Set-WhatsAppDraft $body $chatRes.matched $false
+        $script:Response.drafted = [bool]$result.drafted
+        $script:Response.verified = [bool]$result.verified
+        $script:Response.conversation = $result.conversation
+      }
+      'edit_draft' {
+        $body = [string](Get-Param 'body')
+        $contact = [string](Get-Param 'contact')
+        if (-not $body -or -not $contact) { throw 'contact and body are required' }
+        $chatRes = Open-WhatsAppChat $contact
+        if (-not $chatRes.verified) { throw "Could not verify WhatsApp conversation '$contact'" }
+        $result = Set-WhatsAppDraft $body $chatRes.matched $true
+        $script:Response.drafted = [bool]$result.drafted
+        $script:Response.verified = [bool]$result.verified
+        $script:Response.conversation = $result.conversation
+      }
+      'replace_draft_text' {
+        $contact = [string](Get-Param 'contact')
+        $oldText = [string](Get-Param 'query')
+        $newText = [string](Get-Param 'body')
+        if (-not $contact -or [string]::IsNullOrWhiteSpace($oldText)) { throw 'contact and query containing the exact old phrase are required' }
+        $result = Replace-WhatsAppDraftText $oldText $newText $contact
+        $script:Response.verified = [bool]$result.verified
+        $script:Response.conversation = $result.conversation
+      }
+      'clear_draft' {
+        $contact = [string](Get-Param 'contact')
+        if (-not $contact) { throw 'contact is required to clear a draft' }
+        $result = Clear-WhatsAppDraft $contact
+        $script:Response.verified = [bool]$result.verified
+        $script:Response.conversation = $result.conversation
+      }
+      'search_messages' {
+        $contact = [string](Get-Param 'contact')
+        $query = [string](Get-Param 'query')
+        if (-not $contact -or -not $query) { throw 'contact and query are required' }
+        $chatRes = Open-WhatsAppChat $contact
+        if (-not $chatRes.verified) { throw "Could not verify WhatsApp conversation '$contact'" }
+        $limit = [int](Get-Param 'limit' 100)
+        if ($limit -lt 1) { $limit = 20 }; if ($limit -gt 100) { $limit = 100 }
+        $messages = @(Get-WhatsAppMessages $limit | Where-Object { ([string]$_.body).IndexOf($query, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
+        $script:Response.conversation = $chatRes.matched
+        $script:Response.verified = $true
+        $script:Response.scope = 'currently accessible messages only'
+        $script:Response.messages = $messages
+      }
+      'verify_send' {
+        $contact = [string](Get-Param 'contact')
+        $body = [string](Get-Param 'body')
+        if (-not $contact -or -not $body) { throw 'contact and body are required for send verification' }
+        $win = Get-WhatsAppWindow $false
+        if (-not $win) { throw 'No visible WhatsApp window is available for send verification' }
+        $active = Assert-WhatsAppActiveChat $win $contact
+        $found = $false
+        foreach ($item in (Get-WhatsAppMessages 100)) {
+          if ($item.outgoing -and [string]::Equals([string]$item.body, $body, [StringComparison]::Ordinal)) { $found = $true; break }
+        }
+        $box = Find-MessageBox $win
+        $draft = if ($box) { Read-WhatsAppDraftValue $box } else { @{ available = $false; value = '' } }
+        $cleared = $draft.available -and [string]::IsNullOrEmpty([string]$draft.value)
+        $script:Response.conversation = $active
+        $script:Response.verified = [bool]($found -and $cleared)
+        $script:Response.sent = [bool]$found
+        $script:Response.composerCleared = [bool]$cleared
+      }
+      'forward' {
+        $sourceContact = [string](Get-Param 'sourceContact')
+        $destinationContact = [string](Get-Param 'contact')
+        $query = [string](Get-Param 'query')
+        if (-not $sourceContact -or -not $destinationContact -or -not $query) { throw 'source_contact, contact, and query are required' }
+        $result = Invoke-WhatsAppForward $sourceContact $destinationContact $query
+        $script:Response.sent = [bool]$result.sent
+        $script:Response.verified = [bool]$result.verified
+        $script:Response.conversation = $result.conversation
+      }
+      'download_attachment' {
+        $contact = [string](Get-Param 'contact')
+        $query = [string](Get-Param 'query')
+        $destination = [string](Get-Param 'path')
+        if (-not $contact -or -not $query -or -not $destination) { throw 'contact, query, and path are required' }
+        $result = Invoke-WhatsAppDownloadAttachment $contact $query $destination
+        $script:Response.downloaded = [bool]$result.downloaded
+        $script:Response.verified = [bool]$result.verified
+        $script:Response.path = $result.path
+        $script:Response.conversation = $result.conversation
       }
       'send_file' {
         $path = [string](Get-Param 'path')
         if (-not $path) { throw "path is required" }
         $contact = [string](Get-Param 'contact')
-        Invoke-WhatsAppFileSend $contact $path | Out-Null
-        $script:Response.sent = $true
+        $result = Invoke-WhatsAppFileSend $contact $path
+        $script:Response.sent = [bool]$result.sent
+        $script:Response.verified = [bool]$result.verified
+        $script:Response.conversation = $result.conversation
       }
       'call' {
         $contact = [string](Get-Param 'contact')
         $video = [bool](Get-Param 'video' $false)
-        Invoke-WhatsAppCall $contact $video | Out-Null
-        $script:Response.calling = $true
+        $result = Invoke-WhatsAppCall $contact $video
+        $script:Response.calling = [bool]$result.calling
+        $script:Response.verified = [bool]$result.verified
+        $script:Response.conversation = $result.conversation
       }
       'notifications' {
         $script:Response.notifications = @(Get-WhatsAppNotifications)
@@ -1760,8 +2630,9 @@ try {
           Start-Outlook | Out-Null
           $win = Wait-ForWindow '(?i)outlook|inbox' 8000
         }
-        $script:Response.running = $true
+        $script:Response.running = [bool]$win
         $script:Response.window = [bool]$win
+        if (-not $win) { throw 'Outlook launch was requested but its window could not be verified' }
       }
       'status' {
         $win = Get-OutlookWindow
@@ -1853,19 +2724,75 @@ try {
         $script:Response.window = $res.window
         $script:Response.elements = $res.elements
       }
+      'find_ui' {
+        $max = [int](Get-Param 'max' 25)
+        if ($max -lt 1) { $max = 25 }; if ($max -gt 100) { $max = 100 }
+        $res = Find-UIElementsSummary ([string](Get-Param 'window')) ([string](Get-Param 'name')) ([string](Get-Param 'role')) ([string](Get-Param 'automationId')) $max
+        $script:Response.window = $res.window
+        $script:Response.elements = $res.elements
+      }
+      'read_visible_text' {
+        $max = [int](Get-Param 'max' 100)
+        if ($max -lt 1) { $max = 100 }; if ($max -gt 300) { $max = 300 }
+        $res = Get-VisibleAccessibleText ([string](Get-Param 'window')) $max
+        $script:Response.window = $res.window
+        $script:Response.text = $res.text
+      }
+      'observe_context' {
+        $target = [string](Get-Param 'window')
+        $max = [int](Get-Param 'max' 60)
+        if ($max -lt 1) { $max = 60 }; if ($max -gt 60) { $max = 60 }
+        $exactMatches = @(Get-OpenWindowsList | Where-Object {
+          [string]::Equals([string]$_.title, $target, [StringComparison]::OrdinalIgnoreCase)
+        })
+        if ($exactMatches.Count -eq 0) { throw 'The selected window is no longer open.' }
+        if ($exactMatches.Count -gt 1) { throw 'The selected window title is ambiguous; choose a uniquely named window.' }
+        $ui = Get-UIElementsSummary $target $max
+        $visible = Get-VisibleAccessibleText $target 60
+        $script:Response.window = $ui.window
+        $script:Response.elements = $ui.elements
+        $visibleText = [string]$visible.text
+        if ($visibleText.Length -gt 6000) { $visibleText = $visibleText.Substring(0, 6000) }
+        $script:Response.visibleText = $visibleText
+        $script:Response.selectedText = Get-SelectedAccessibleText $target
+        try {
+          if ($ui.window.minimized -or $ui.window.rect.width -le 20 -or $ui.window.rect.height -le 20) {
+            throw 'The selected window is minimized or does not have visible bounds.'
+          }
+          $ocr = Invoke-WindowOCR $target
+          $ocrText = [string]$ocr.text
+          if ($ocrText.Length -gt 6000) { $ocrText = $ocrText.Substring(0, 6000) }
+          $script:Response.ocrText = $ocrText
+        } catch {
+          # OCR availability depends on Windows OCR components and language
+          # packs. Keep UIA context usable and never log the screen text.
+          $script:Response.ocrText = ''
+          $script:Response.ocrError = 'Windows OCR is unavailable for this capture.'
+        }
+      }
+      'select_text' {
+        $res = Select-AccessibleText ([string](Get-Param 'window')) ([string](Get-Param 'text'))
+        $script:Response.selected = $res.selected
+        $script:Response.verified = $res.verified
+      }
       'click' {
         $res = Invoke-GenericClick
         $script:Response.method = $res.method
         $script:Response.clicked = $res.clicked
+        $script:Response.verified = $res.verified
       }
       'select' {
         $res = Invoke-GenericClick
         $script:Response.method = $res.method
         $script:Response.selected = $res.clicked
+        $script:Response.verified = $res.verified
       }
       'type' {
         $res = Invoke-GenericType
         $script:Response.typed = $res.typed
+        $script:Response.method = $res.method
+        $script:Response.verified = $res.verified
+        $script:Response.detail = $res.detail
       }
       'press_keys' {
         $winTarget = [string](Get-Param 'window')

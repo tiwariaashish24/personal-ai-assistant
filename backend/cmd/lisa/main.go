@@ -123,6 +123,9 @@ func runStdio(assistant *engine.Engine) error {
 		}
 		return nil
 	}
+	assistant.SetScreenOverlayHandler(func(update engine.ScreenOverlayUpdate) {
+		_ = writeResponse(stdioResponse{Event: "screen_overlay", Data: update})
+	})
 
 	handleRequest := func(request stdioRequest) {
 		response := stdioResponse{ID: request.ID}

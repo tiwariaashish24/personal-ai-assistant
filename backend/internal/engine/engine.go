@@ -52,6 +52,8 @@ const helpText = `Commands:
   whatsapp <action> ...         Control WhatsApp Desktop (open, status, search, read, send, reply, sendfile, call, notifications)
   outlook <action> ...          Control Outlook Desktop (open, status, unread, read, search, compose, reply, notifications)
   notifications                 Show new WhatsApp/Outlook message notifications
+  active window                 Identify the active Windows application window
+  read screen                   Run local Windows OCR on the current display
   help                          Show this help
   exit                          Quit the assistant
 
@@ -72,26 +74,27 @@ type Result struct {
 }
 
 type Engine struct {
-	root           string
-	launch         func(string, ...string) error
-	openURL        func(string) error
-	ai             *aiAssistant
-	permissions    *permissions.Store
-	integrations   *integrations.Manager
-	tasks          *TaskManager
-	reminders      *reminders.Store
-	pendingMu      sync.Mutex
-	pending        map[string]pendingAction
-	desktop        *desktop.Client
-	discovery      *desktop.DiscoveryIndex
-	mediaCtrl      *desktop.MediaController
-	mediaTracker   *mediaStateTracker
-	mcpHub         *mcpbridge.Hub
-	scheduler      *CommandScheduler
-	desktopCtx     *DesktopContext
-	desktopStateMu sync.Mutex
-	desktopState   *desktopState
-	desktopDone    chan struct{}
+	root                 string
+	launch               func(string, ...string) error
+	openURL              func(string) error
+	ai                   *aiAssistant
+	permissions          *permissions.Store
+	integrations         *integrations.Manager
+	tasks                *TaskManager
+	reminders            *reminders.Store
+	pendingMu            sync.Mutex
+	pending              map[string]pendingAction
+	desktop              *desktop.Client
+	discovery            *desktop.DiscoveryIndex
+	mediaCtrl            *desktop.MediaController
+	mediaTracker         *mediaStateTracker
+	mcpHub               *mcpbridge.Hub
+	screenOverlayHandler func(ScreenOverlayUpdate)
+	scheduler            *CommandScheduler
+	desktopCtx           *DesktopContext
+	desktopStateMu       sync.Mutex
+	desktopState         *desktopState
+	desktopDone          chan struct{}
 }
 
 func (e *Engine) SetTaskEventHandler(handler func(ScheduledTask)) {
@@ -134,6 +137,9 @@ func (e *Engine) recordAudit(action, target, decision, status, detail string, la
 func (e *Engine) ClearConversation() {
 	if e.ai != nil {
 		e.ai.history = nil
+	}
+	if e.desktopCtx != nil {
+		e.desktopCtx.ClearScreenGuidance()
 	}
 }
 
@@ -409,6 +415,15 @@ func (e *Engine) executeWithStreamContext(ctx context.Context, input string, con
 			}
 			if !allowed {
 				return Result{}, errors.New("opening applications is not permitted")
+			}
+			if target == "whatsapp" {
+				client, err := e.desktopAvailable(desktop.WhatsApp)
+				if err != nil {
+					return Result{}, err
+				}
+				out, err := e.openWhatsAppDesktop(ctx, client)
+				setTaskRoute("fast")
+				return Result{Output: out}, err
 			}
 			if isSupportedApp(target) {
 				if err := e.launch(target); err != nil {
@@ -1157,7 +1172,7 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 		}
 		return manageApplication(*args.Action, appName)
 	case "ui_automate":
-		return e.runUIAutomateTool(arguments)
+		return e.runUIAutomateTool(input, arguments)
 	case "manage_files_advanced":
 		var args struct {
 			Action      *string `json:"action"`

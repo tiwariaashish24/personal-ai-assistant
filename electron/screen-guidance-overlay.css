@@ -1,0 +1,69 @@
+html,
+body,
+#overlay {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: transparent;
+}
+
+#overlay {
+  position: relative;
+  pointer-events: none;
+  font-family: "Segoe UI", Arial, sans-serif;
+}
+
+#arrows,
+#highlights {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.target-box {
+  position: absolute;
+  box-sizing: border-box;
+  border: 3px solid #42f5c5;
+  border-radius: 9px;
+  background: rgb(66 245 197 / 9%);
+  box-shadow: 0 0 0 2px rgb(8 13 25 / 75%), 0 0 22px rgb(66 245 197 / 62%);
+  animation: pulse 1.35s ease-in-out infinite alternate;
+}
+
+.target-label {
+  position: absolute;
+  z-index: 2;
+  max-width: min(340px, 40vw);
+  padding: 6px 10px;
+  overflow: hidden;
+  color: #f5fffd;
+  background: rgb(8 13 25 / 94%);
+  border: 1px solid #42f5c5;
+  border-radius: 7px;
+  box-shadow: 0 5px 18px rgb(0 0 0 / 40%);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#arrows line {
+  stroke: #42f5c5;
+  stroke-width: 3;
+  filter: drop-shadow(0 1px 3px rgb(0 0 0 / 90%));
+}
+
+#arrows polygon {
+  fill: #42f5c5;
+  filter: drop-shadow(0 1px 3px rgb(0 0 0 / 90%));
+}
+
+@keyframes pulse {
+  from { box-shadow: 0 0 0 2px rgb(8 13 25 / 75%), 0 0 10px rgb(66 245 197 / 40%); }
+  to { box-shadow: 0 0 0 3px rgb(8 13 25 / 82%), 0 0 24px rgb(66 245 197 / 78%); }
+}

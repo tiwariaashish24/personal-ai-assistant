@@ -30,6 +30,7 @@
             <button type="button" class="hud-tab" data-drawer-tab="settings">Settings</button>
             <button type="button" class="hud-tab" data-drawer-tab="apps">Apps &amp; Tasks</button>
             <button type="button" class="hud-tab" data-drawer-tab="diagnostics">Diagnostics</button>
+            <button type="button" class="hud-tab" data-drawer-tab="vision">Screen Vision</button>
           </div>
           <button id="hud-drawer-close" class="clear-button" type="button">Close</button>
         </div>
@@ -66,6 +67,62 @@
               <p class="empty-state">Your recent commands and LISA responses will
                 appear here.</p>
             </div>
+          </section>
+        </div>
+
+        <div class="hud-tab-pane" data-drawer-pane="vision" hidden>
+          <section class="screen-vision-panel inner-panel" aria-labelledby="screen-vision-title">
+            <div class="section-heading">
+              <h2 id="screen-vision-title">Screen Vision</h2>
+              <span id="screen-vision-status" class="screen-vision-status" role="status" aria-live="polite">Refresh sources to begin.</span>
+            </div>
+            <p class="hint">Continuous observation is off by default and starts only when you choose Start. Observation uses local Windows UI Automation and OCR; it does not send screenshots to an AI provider. A persistent screen indicator stays visible until you stop it. One-time Gemini sharing remains separate and still requires a reviewed preview and native approval.</p>
+            <div class="screen-vision-controls">
+              <label for="screen-observation-target">Observation target</label>
+              <select id="screen-observation-target" aria-label="Choose active window or a selected screen source">
+                <option value="active" selected>Active window</option>
+                <option value="selected">Selected window or display</option>
+              </select>
+              <label for="screen-source">Window or display</label>
+              <select id="screen-source" aria-label="Choose a window or display">
+                <option value="">Refresh sources to choose…</option>
+              </select>
+              <button id="screen-refresh-button" class="workspace-button" type="button">Refresh sources</button>
+              <button id="screen-capture-active-button" class="workspace-button" type="button">Capture active window</button>
+              <button id="screen-capture-button" class="workspace-button" type="button" disabled>Capture preview</button>
+              <button id="screen-read-text-button" class="workspace-button" type="button">Read text locally</button>
+              <label for="screen-observation-interval">Capture interval</label>
+              <select id="screen-observation-interval">
+                <option value="1000">1 second</option>
+                <option value="3000">3 seconds</option>
+                <option value="5000" selected>5 seconds</option>
+                <option value="10000">10 seconds</option>
+                <option value="30000">30 seconds</option>
+              </select>
+              <label for="screen-observation-exclusions">Exclude app/window names</label>
+              <input id="screen-observation-exclusions" type="text" maxlength="500" placeholder="Comma-separated, for example: Password Manager, Banking" />
+              <button id="screen-observation-start" class="workspace-button" type="button">Start local observation</button>
+              <button id="screen-observation-stop" class="clear-button" type="button" disabled>Stop observation</button>
+            </div>
+            <p id="screen-observation-metrics" class="hint" aria-live="polite">Observation is off. Capture and analysis metrics will appear here while it runs.</p>
+            <div class="screen-observation-context-wrap">
+              <div class="screen-observation-context-heading">
+                <strong>Current local screen context</strong>
+                <button id="screen-observation-clear" class="clear-button" type="button">Clear context</button>
+              </div>
+              <pre id="screen-observation-context" class="screen-local-text" aria-live="polite">No screen context collected.</pre>
+            </div>
+            <div class="screen-vision-preview-wrap">
+              <img id="screen-preview" alt="Local screen capture preview" hidden />
+            </div>
+            <label for="screen-question">Question for Gemini</label>
+            <textarea id="screen-question" maxlength="500" rows="2" placeholder="For example: explain this error message"></textarea>
+            <div class="screen-vision-actions">
+              <button id="screen-share-button" class="workspace-button" type="button" disabled>Review and share with Gemini</button>
+              <button id="screen-clear-button" class="clear-button" type="button" disabled>Clear preview</button>
+            </div>
+            <pre id="screen-local-text" class="screen-local-text" aria-live="polite" hidden></pre>
+            <p class="hint">Window-title filtering and local sensitive-content checks cannot guarantee that screenshots contain no private data. LISA does not retain screenshots after local analysis. Screen text remains in memory until you clear it or close LISA. Gemini sharing still uses a separate one-time review and approval flow.</p>
           </section>
         </div>
 
@@ -258,6 +315,7 @@
             <span class="hud-meta-item">Workspace: <span id="workspace-path">Loading…</span></span>
             <span class="hud-meta-sep">·</span>
             <span class="hud-meta-item"><span id="microphone-indicator">Mic: Standby</span> (<output id="input-level-label">-inf dBFS</output>)</span>
+            <span id="screen-observation-indicator" class="screen-observation-indicator" role="status" aria-live="assertive" hidden></span>
           </div>
         </div>
         <nav class="hud-footer-links" aria-label="Secondary views">
@@ -266,6 +324,7 @@
           <button type="button" class="hud-footer-link" data-open-drawer="settings">Settings</button>
           <button type="button" class="hud-footer-link" data-open-drawer="apps">Apps</button>
           <button type="button" class="hud-footer-link" data-open-drawer="diagnostics">Diagnostics</button>
+          <button type="button" class="hud-footer-link" data-open-drawer="vision">Screen Vision</button>
         </nav>
       </footer>
     </main>

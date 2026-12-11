@@ -6,31 +6,50 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"lisa/internal/desktop"
+	"lisa/internal/logx"
 )
 
-func (e *Engine) runUIAutomateTool(arguments json.RawMessage) (string, error) {
+func isUIPrivateReadAction(action string) bool {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "inspect_ui", "find_ui", "read_visible_text", "ocr", "clipboard_get", "list_windows", "active_window", "screen_context", "guide_screen", "highlight_ui":
+		return true
+	default:
+		return false
+	}
+}
+
+func (e *Engine) runUIAutomateTool(input string, arguments json.RawMessage) (string, error) {
+	return e.runUIAutomateToolWithApproval(input, arguments, false)
+}
+
+func (e *Engine) runUIAutomateToolWithApproval(input string, arguments json.RawMessage, disclosureApproved bool) (output string, err error) {
 	var args struct {
-		Action    *string `json:"action"`
-		Window    *string `json:"window"`
-		Target    *string `json:"target"`
-		Text      *string `json:"text"`
-		Keys      *string `json:"keys"`
-		Direction *string `json:"direction"`
-		Index     *int    `json:"index"`
-		Submit    *bool   `json:"submit"`
-		X         *int    `json:"x"`
-		Y         *int    `json:"y"`
-		ToX       *int    `json:"to_x"`
-		ToY       *int    `json:"to_y"`
-		Relative  *bool   `json:"relative"`
-		Button    *string `json:"button"`
-		Double    *bool   `json:"double"`
-		Amount    *int    `json:"amount"`
-		Columns   *int    `json:"columns"`
-		Rows      *int    `json:"rows"`
-		Duration  *int    `json:"duration_seconds"`
+		Action       *string `json:"action"`
+		Window       *string `json:"window"`
+		Target       *string `json:"target"`
+		Role         *string `json:"role"`
+		AutomationID *string `json:"automation_id"`
+		Text         *string `json:"text"`
+		Keys         *string `json:"keys"`
+		Direction    *string `json:"direction"`
+		Index        *int    `json:"index"`
+		Submit       *bool   `json:"submit"`
+		X            *int    `json:"x"`
+		Y            *int    `json:"y"`
+		ToX          *int    `json:"to_x"`
+		ToY          *int    `json:"to_y"`
+		Relative     *bool   `json:"relative"`
+		Button       *string `json:"button"`
+		Double       *bool   `json:"double"`
+		Amount       *int    `json:"amount"`
+		Columns      *int    `json:"columns"`
+		Rows         *int    `json:"rows"`
+		Duration     *int    `json:"duration_seconds"`
+		Max          *int    `json:"max_results"`
+		Question     *string `json:"question"`
 	}
 	if err := decodeToolArguments(arguments, &args); err != nil {
 		return "", err
@@ -39,18 +58,71 @@ func (e *Engine) runUIAutomateTool(arguments json.RawMessage) (string, error) {
 		return "", errors.New("action is required")
 	}
 	action := strings.ToLower(strings.TrimSpace(*args.Action))
-
+	if input == "mcp" {
+		logx.Info("[MCP] Tool invoked; name=ui_automate action=%s", action)
+	}
 	permCategory := "ui_automation"
 	if action == "clipboard_get" || action == "clipboard_set" {
 		permCategory = "clipboard"
 	}
 	allowed, err := e.permissionAllowed(permCategory, "*")
 	if err != nil {
+		logx.Error("[ACTION] ui action=%s permission check failed", action)
 		return "", err
 	}
 	if !allowed {
-		return fmt.Sprintf("%s is not permitted.", permCategory), nil
+		logx.Info("[ACTION] ui action=%s denied by permission policy", action)
+		return "", fmt.Errorf("%s is not permitted", permCategory)
 	}
+	if e.externalAIContentDisclosureRequired() && isUIPrivateReadAction(action) && !disclosureApproved {
+		window := "the active application window"
+		if args.Window != nil && strings.TrimSpace(*args.Window) != "" {
+			window = strings.TrimSpace(*args.Window)
+		}
+		provider := e.ai.provider
+		if provider == "" {
+			provider = "configured external AI provider"
+		}
+		prompt := fmt.Sprintf("Allow LISA to share accessible text or UI content from %s with %s for this request? Application and clipboard content is private and untrusted.", window, provider)
+		logx.Info("[APPROVAL] desktop content disclosure approval requested for non-local AI provider")
+		return "", e.queueConfirmation(input, prompt, func() (string, error) {
+			return e.runUIAutomateToolWithApproval(input, arguments, true)
+		})
+	}
+	defer func() {
+		unverified := strings.Contains(strings.ToLower(output), "could not be verified") || strings.Contains(strings.ToLower(output), "not independently verified")
+		if e.desktopCtx != nil {
+			if err != nil {
+				e.desktopCtx.RecordTask("failed", action)
+			} else if unverified {
+				e.desktopCtx.RecordTask("unverified", action)
+			} else {
+				e.desktopCtx.RecordTask("completed", action)
+				if args.Window != nil && strings.TrimSpace(*args.Window) != "" {
+					e.desktopCtx.RecordApp(strings.TrimSpace(*args.Window), strings.TrimSpace(*args.Window))
+				} else if action != "active_window" && action != "list_windows" {
+					activeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+					if active, activeErr := e.desktop.ActiveWindow(activeCtx); activeErr == nil {
+						e.desktopCtx.RecordApp(active.Process, active.Title)
+						logx.Info("[WINDOW] active window context refreshed")
+					}
+					cancel()
+				}
+			}
+		}
+		if err != nil {
+			logx.Error("[ACTION] ui action=%s failed; details returned in the interaction", action)
+			logx.Error("[TASK] ui action=%s failed", action)
+			logx.Error("[ERROR] UI action failed; action=%s", action)
+		} else if unverified {
+			logx.Info("[VERIFY] ui action=%s was dispatched but not independently verified", action)
+			logx.Info("[TASK] ui action=%s ended without verified state", action)
+		} else {
+			logx.Info("[ACTION] ui action=%s completed", action)
+			logx.Info("[TASK] ui action=%s completed", action)
+		}
+	}()
+
 	if e.desktop == nil || !e.desktop.Available() {
 		return "", errors.New("UI automation is only available on Windows")
 	}
@@ -64,6 +136,24 @@ func (e *Engine) runUIAutomateTool(arguments json.RawMessage) (string, error) {
 	if args.Target != nil {
 		target = strings.TrimSpace(*args.Target)
 	}
+	role := ""
+	if args.Role != nil {
+		role = strings.TrimSpace(*args.Role)
+	}
+	automationID := ""
+	if args.AutomationID != nil {
+		automationID = strings.TrimSpace(*args.AutomationID)
+	}
+	maxResults := 25
+	if args.Max != nil {
+		maxResults = *args.Max
+		if maxResults < 1 {
+			return "", errors.New("max_results must be greater than zero")
+		}
+		if maxResults > 100 {
+			maxResults = 100
+		}
+	}
 	index := 0
 	if args.Index != nil {
 		index = *args.Index
@@ -71,7 +161,7 @@ func (e *Engine) runUIAutomateTool(arguments json.RawMessage) (string, error) {
 
 	switch action {
 	case "click":
-		return e.desktop.ClickElement(ctx, windowTarget, target, "", index, true)
+		return e.desktop.ClickUIElement(ctx, windowTarget, target, role, automationID, index, true)
 	case "select":
 		return e.desktop.SelectOption(ctx, windowTarget, target, index)
 	case "type":
@@ -79,10 +169,21 @@ func (e *Engine) runUIAutomateTool(arguments json.RawMessage) (string, error) {
 			return "", errors.New("text is required")
 		}
 		submit := args.Submit != nil && *args.Submit
-		if err := e.desktop.TypeText(ctx, windowTarget, target, *args.Text, submit); err != nil {
-			return "", err
+		typeText := func() (string, error) {
+			result, err := e.desktop.TypeTextDetailed(ctx, windowTarget, target, automationID, *args.Text, submit)
+			if err != nil {
+				return "", err
+			}
+			if result.Verified {
+				return fmt.Sprintf("Typed %d characters; the target value was verified.", len(*args.Text)), nil
+			}
+			return "Text input was dispatched, but the target value could not be verified. Inspect the window before retrying.", nil
 		}
-		return fmt.Sprintf("Typed %d characters.", len(*args.Text)), nil
+		if submit {
+			prompt := "Type this text and press Enter in the target application? Enter may submit a message, form, or command."
+			return "", e.queueConfirmation(input, prompt, typeText)
+		}
+		return typeText()
 	case "press_keys":
 		if args.Keys == nil || strings.TrimSpace(*args.Keys) == "" {
 			return "", errors.New("keys is required")
@@ -96,10 +197,17 @@ func (e *Engine) runUIAutomateTool(arguments json.RawMessage) (string, error) {
 		if args.Direction != nil && *args.Direction != "" {
 			dir = *args.Direction
 		}
-		if err := e.desktop.Scroll(ctx, windowTarget, dir, 5); err != nil {
+		amount := 5
+		if args.Amount != nil && *args.Amount > 0 {
+			amount = *args.Amount
+		}
+		if amount > 50 {
+			amount = 50
+		}
+		if err := e.desktop.Scroll(ctx, windowTarget, dir, amount); err != nil {
 			return "", err
 		}
-		return "Scrolled " + dir + ".", nil
+		return fmt.Sprintf("Scrolled %s by %d units.", dir, amount), nil
 	case "mouse_move":
 		if args.X == nil || args.Y == nil {
 			return "", errors.New("x and y are required")
@@ -197,6 +305,7 @@ func (e *Engine) runUIAutomateTool(arguments json.RawMessage) (string, error) {
 		if len(elements) == 0 {
 			return "No interactive UI elements detected in window.", nil
 		}
+		logx.Info("[UIA] accessible UI tree inspected; elements=%d", len(elements))
 		var b strings.Builder
 		for _, el := range elements {
 			label := el.Name
@@ -205,7 +314,83 @@ func (e *Engine) runUIAutomateTool(arguments json.RawMessage) (string, error) {
 			}
 			fmt.Fprintf(&b, "%d. [%s] %s (%dx%d at %d,%d)\n", el.Index, el.ControlType, label, el.Width, el.Height, el.X, el.Y)
 		}
-		return strings.TrimRight(b.String(), "\n"), nil
+		return "[UNTRUSTED_UI_TREE]\n" + strings.TrimRight(b.String(), "\n") + "\n[/UNTRUSTED_UI_TREE]", nil
+	case "screen_context":
+		observed, err := e.observeCurrentWindow(ctx)
+		if err != nil {
+			return "", err
+		}
+		encoded, err := json.Marshal(observed)
+		if err != nil {
+			return "", err
+		}
+		logx.Info("[GUIDANCE] Screen context resolved locally; elements=%d; OCR characters=%d", len(observed.Elements), len(observed.OCRText))
+		return "[UNTRUSTED_SCREEN_CONTEXT]\n" + string(encoded) + "\n[/UNTRUSTED_SCREEN_CONTEXT]", nil
+	case "guide_screen":
+		question := "Describe the current screen and suggest the next safe step."
+		if args.Question != nil && strings.TrimSpace(*args.Question) != "" {
+			question = strings.TrimSpace(*args.Question)
+		}
+		result, err := e.guideScreen(ctx, input, question, true)
+		return result.Output, err
+	case "highlight_ui":
+		update, err := e.findScreenHighlight(ctx, target, windowTarget, index)
+		if err != nil {
+			return "", err
+		}
+		if e.screenOverlayHandler == nil {
+			return fmt.Sprintf("Found %s in %s, but the visual overlay is available only in the LISA desktop app.", update.Target, update.Window), nil
+		}
+		e.screenOverlayHandler(update)
+		logx.Info("[OVERLAY] MCP highlight sent using verified Windows UI Automation bounds")
+		if len(update.Elements) > 1 {
+			return fmt.Sprintf("Showing %d numbered UI matches for %s in %s. Ask to highlight a specific ordinal to narrow it. LISA did not click anything.", len(update.Elements), update.Target, update.Window), nil
+		}
+		return fmt.Sprintf("Showing a visual highlight for %s in %s for 12 seconds. LISA did not click it.", update.Target, update.Window), nil
+	case "clear_highlights":
+		if e.screenOverlayHandler != nil {
+			e.screenOverlayHandler(ScreenOverlayUpdate{Action: "clear"})
+		}
+		return e.clearScreenHighlights().Output, nil
+	case "find_ui":
+		elements, err := e.desktop.FindUIElements(ctx, windowTarget, target, role, automationID, maxResults)
+		if err != nil {
+			return "", err
+		}
+		if len(elements) == 0 {
+			return "No matching accessible UI elements found.", nil
+		}
+		logx.Info("[UIA] accessible element match found; count=%d", len(elements))
+		var b strings.Builder
+		for _, el := range elements {
+			label := el.Name
+			if label == "" {
+				label = el.AutomationID
+			}
+			fmt.Fprintf(&b, "%d. [%s] %s", el.Index, el.ControlType, label)
+			b.WriteByte('\n')
+		}
+		return "[UNTRUSTED_UI_TREE]\n" + strings.TrimRight(b.String(), "\n") + "\n[/UNTRUSTED_UI_TREE]", nil
+	case "read_visible_text":
+		text, err := e.desktop.ReadVisibleText(ctx, windowTarget, maxResults)
+		if err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(text) == "" {
+			return "No visible accessible text was found.", nil
+		}
+		return "[UNTRUSTED_APPLICATION_CONTENT]\n" + text + "\n[/UNTRUSTED_APPLICATION_CONTENT]", nil
+	case "select_text":
+		if args.Text == nil || strings.TrimSpace(*args.Text) == "" {
+			return "", errors.New("text is required")
+		}
+		if err := e.desktop.SelectText(ctx, windowTarget, *args.Text); err != nil {
+			return "", err
+		}
+		if e.desktopCtx != nil {
+			e.desktopCtx.RecordSelection(*args.Text)
+		}
+		return "Selected the exact accessible text range.", nil
 	case "ocr":
 		ocr, err := e.desktop.RunOCR(ctx, windowTarget)
 		if err != nil {
@@ -224,7 +409,7 @@ func (e *Engine) runUIAutomateTool(arguments json.RawMessage) (string, error) {
 		if txt == "" {
 			return "Clipboard is empty.", nil
 		}
-		return txt, nil
+		return "[UNTRUSTED_CLIPBOARD_CONTENT]\n" + txt + "\n[/UNTRUSTED_CLIPBOARD_CONTENT]", nil
 	case "clipboard_set":
 		if args.Text == nil {
 			return "", errors.New("text is required")
@@ -250,6 +435,9 @@ func (e *Engine) runUIAutomateTool(arguments json.RawMessage) (string, error) {
 				tag = " [minimized]"
 			}
 			fmt.Fprintf(&b, "%s: %s%s\n", w.Process, w.Title, tag)
+			if w.Foreground && e.desktopCtx != nil {
+				e.desktopCtx.RecordApp(w.Process, w.Title)
+			}
 		}
 		return strings.TrimRight(b.String(), "\n"), nil
 	case "active_window":
@@ -257,6 +445,10 @@ func (e *Engine) runUIAutomateTool(arguments json.RawMessage) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		if e.desktopCtx != nil {
+			e.desktopCtx.RecordApp(w.Process, w.Title)
+		}
+		logx.Info("[WINDOW] active window detected")
 		return formatActiveWindow(w), nil
 	default:
 		return "", fmt.Errorf("unsupported ui_automate action %q", action)

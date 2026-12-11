@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"lisa/internal/logx"
 	"lisa/internal/permissions"
 )
 
@@ -144,6 +145,7 @@ func (d *DiscoveryIndex) Refresh(ctx context.Context) ([]AppEntry, error) {
 	if err != nil {
 		return nil, err
 	}
+	logx.Info("[APP] application discovery completed; count=%d", len(entries))
 	d.Seed(entries)
 	if d.store != nil && len(entries) > 0 {
 		cached := make([]permissions.CachedApp, 0, len(entries))
