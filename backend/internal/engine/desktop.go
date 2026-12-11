@@ -13,6 +13,7 @@ import (
 
 	"lisa/internal/desktop"
 	"lisa/internal/integrations"
+	"lisa/internal/logx"
 )
 
 const desktopPollInterval = 20 * time.Second
@@ -36,6 +37,24 @@ func (e *Engine) desktopAvailable(app desktop.App) (*desktop.Client, error) {
 		return nil, errors.New("desktop automation is only available on Windows")
 	}
 	return e.desktop, nil
+}
+
+func (e *Engine) openWhatsAppDesktop(ctx context.Context, client *desktop.Client) (string, error) {
+	if client == nil {
+		return "", errors.New("WhatsApp desktop automation is unavailable")
+	}
+	if err := client.Open(ctx, desktop.WhatsApp); err != nil {
+		return "", err
+	}
+	status, err := client.Status(ctx, desktop.WhatsApp)
+	if err != nil {
+		return "", err
+	}
+	if e.desktopCtx != nil {
+		e.desktopCtx.RecordApp("WhatsApp", status.Window)
+	}
+	logx.Info("[APP] WhatsApp window found; readiness state=%s", status.State)
+	return desktopStatusText("WhatsApp", status), nil
 }
 
 // authorizeDesktopAction enforces the emergency stop, saved integration
@@ -83,6 +102,25 @@ func (e *Engine) runDesktopConfirmed(
 	input, provider, account, action, resource, prompt string,
 	operation func() (string, error),
 ) (string, error) {
+	if input == "" || operation == nil {
+		return "", errors.New("cannot queue an incomplete desktop action")
+	}
+	stopped, err := e.integrations.EmergencyStopped()
+	if err != nil {
+		return "", err
+	}
+	if stopped {
+		return "", e.recordProviderActionFailure(provider, account, action, resource,
+			errors.New("communication emergency stop is active"), "denied")
+	}
+	decision, err := e.integrations.PermissionFor(provider, account, action, resource)
+	if err != nil {
+		return "", err
+	}
+	if decision == integrations.Deny {
+		return "", e.recordProviderActionFailure(provider, account, action, resource,
+			fmt.Errorf("%s is denied by the saved %s permission policy", action, provider), "denied")
+	}
 	return "", e.queueConfirmation(input, prompt, func() (string, error) {
 		return e.executeAndAudit(integrations.AuditEvent{
 			Provider: provider,
@@ -153,10 +191,7 @@ func (e *Engine) whatsappCommand(fields []string, confirmed bool) (Result, error
 	ctx := context.Background()
 	if len(fields) < 2 {
 		output, _, err := e.authorizeDesktopAction(provider, "default", "open_app", "*", "", func() (string, error) {
-			if err := client.Open(ctx, desktop.WhatsApp); err != nil {
-				return "", err
-			}
-			return "Opening WhatsApp Desktop.", nil
+			return e.openWhatsAppDesktop(ctx, client)
 		})
 		return Result{Output: output}, err
 	}
@@ -167,10 +202,7 @@ func (e *Engine) whatsappCommand(fields []string, confirmed bool) (Result, error
 			return Result{}, errors.New("usage: whatsapp open")
 		}
 		output, _, err := e.authorizeDesktopAction(provider, "default", "open_app", "*", "", func() (string, error) {
-			if err := client.Open(ctx, desktop.WhatsApp); err != nil {
-				return "", err
-			}
-			return "Opening WhatsApp Desktop.", nil
+			return e.openWhatsAppDesktop(ctx, client)
 		})
 		return Result{Output: output}, err
 	case "status":
@@ -191,10 +223,14 @@ func (e *Engine) whatsappCommand(fields []string, confirmed bool) (Result, error
 		}
 		contact := strings.Join(fields[2:], " ")
 		output, err := e.executeDesktopRead(provider, "default", "read_messages", contact, func() (string, error) {
-			if err := client.WhatsAppSearch(ctx, contact); err != nil {
+			selection, err := client.WhatsAppOpenChat(ctx, contact)
+			if err != nil {
 				return "", err
 			}
-			return "Opened WhatsApp chat with " + contact + ".", nil
+			if e.desktopCtx != nil {
+				e.desktopCtx.RecordConversation("WhatsApp", selection.Matched, selection.Matched)
+			}
+			return "Opened and verified WhatsApp chat with " + selection.Matched + ".", nil
 		})
 		return Result{Output: output}, err
 	case "read":
@@ -205,9 +241,18 @@ func (e *Engine) whatsappCommand(fields []string, confirmed bool) (Result, error
 		var messages []desktop.Message
 		output, err := e.executeDesktopRead(provider, "default", "read_messages", "*", func() (string, error) {
 			var err error
-			messages, err = client.WhatsAppRead(ctx, limit)
+			contact := ""
+			if e.desktopCtx != nil {
+				contact = e.desktopCtx.ContextSnapshot().LastContact
+			}
+			conversation, readErr := client.WhatsAppReadConversation(ctx, contact, limit)
+			err = readErr
 			if err != nil {
 				return "", err
+			}
+			messages = conversation.Messages
+			if e.desktopCtx != nil {
+				e.desktopCtx.RecordConversation("WhatsApp", conversation.Conversation, conversation.Conversation)
 			}
 			return formatDesktopMessages(messages), nil
 		})
@@ -219,14 +264,18 @@ func (e *Engine) whatsappCommand(fields []string, confirmed bool) (Result, error
 		contact := fields[2]
 		body := strings.Join(fields[3:], " ")
 		prompt := fmt.Sprintf("Send this WhatsApp message to %s?\n\n%s", contact, body)
-		return e.confirmedDesktopSend(confirmed, prompt, func() (string, error) {
+		return e.confirmedDesktopSend(confirmed, provider, "send_message", contact, prompt, func() (string, error) {
 			return e.executeAndAudit(integrations.AuditEvent{
 				Provider: provider, Account: "default", Action: "send_message", Target: contact,
 			}, func() (string, error) {
 				if err := client.WhatsAppSend(ctx, contact, body); err != nil {
 					return "", err
 				}
-				return "Sent WhatsApp message to " + contact + ".", nil
+				if e.desktopCtx != nil {
+					e.desktopCtx.RecordConversation("WhatsApp", contact, contact)
+					e.desktopCtx.RecordContact(contact, body)
+				}
+				return "Sent and verified WhatsApp message to " + contact + ".", nil
 			})
 		})
 	case "reply":
@@ -234,13 +283,23 @@ func (e *Engine) whatsappCommand(fields []string, confirmed bool) (Result, error
 			return Result{}, errors.New("usage: whatsapp reply <message>")
 		}
 		body := strings.Join(fields[2:], " ")
-		prompt := "Send this reply in the current WhatsApp chat?\n\n" + body
-		return e.confirmedDesktopSend(confirmed, prompt, func() (string, error) {
+		contact := ""
+		if e.desktopCtx != nil {
+			contact = e.desktopCtx.ContextSnapshot().LastContact
+		}
+		if contact == "" {
+			return Result{}, errors.New("no WhatsApp conversation is selected; search a contact first")
+		}
+		prompt := fmt.Sprintf("Send this WhatsApp reply to %s?\n\n%s", contact, body)
+		return e.confirmedDesktopSend(confirmed, provider, "reply_message", contact, prompt, func() (string, error) {
 			return e.executeAndAudit(integrations.AuditEvent{
-				Provider: provider, Account: "default", Action: "reply_message", Target: "current-chat",
+				Provider: provider, Account: "default", Action: "reply_message", Target: contact,
 			}, func() (string, error) {
-				if err := client.WhatsAppReply(ctx, body); err != nil {
+				if err := client.WhatsAppReplyTo(ctx, contact, body); err != nil {
 					return "", err
+				}
+				if e.desktopCtx != nil {
+					e.desktopCtx.RecordContact(contact, body)
 				}
 				return "Sent WhatsApp reply.", nil
 			})
@@ -260,7 +319,7 @@ func (e *Engine) whatsappCommand(fields []string, confirmed bool) (Result, error
 			return Result{}, errors.New("sendfile requires an existing file path")
 		}
 		prompt := fmt.Sprintf("Send file %s to %s on WhatsApp?", resolved, contact)
-		return e.confirmedDesktopSend(confirmed, prompt, func() (string, error) {
+		return e.confirmedDesktopSend(confirmed, provider, "send_file", contact, prompt, func() (string, error) {
 			return e.executeAndAudit(integrations.AuditEvent{
 				Provider: provider, Account: "default", Action: "send_file", Target: contact,
 			}, func() (string, error) {
@@ -294,7 +353,7 @@ func (e *Engine) whatsappCommand(fields []string, confirmed bool) (Result, error
 			kind = "video"
 		}
 		prompt := fmt.Sprintf("Start a %s WhatsApp call with %s?", kind, target)
-		return e.confirmedDesktopSend(confirmed, prompt, func() (string, error) {
+		return e.confirmedDesktopSend(confirmed, provider, "start_call", target, prompt, func() (string, error) {
 			return e.executeAndAudit(integrations.AuditEvent{
 				Provider: provider, Account: "default", Action: "start_call", Target: target,
 			}, func() (string, error) {
@@ -381,7 +440,7 @@ func (e *Engine) outlookCommand(fields []string, confirmed bool) (Result, error)
 		subject := fields[3]
 		body := strings.Join(fields[4:], " ")
 		prompt := fmt.Sprintf("Send this Outlook email to %s with subject %q?\n\n%s", to, subject, body)
-		return e.confirmedDesktopSend(confirmed, prompt, func() (string, error) {
+		return e.confirmedDesktopSend(confirmed, provider, "send_message", to, prompt, func() (string, error) {
 			return e.executeAndAudit(integrations.AuditEvent{
 				Provider: provider, Account: "default", Action: "send_message", Target: to,
 			}, func() (string, error) {
@@ -397,7 +456,7 @@ func (e *Engine) outlookCommand(fields []string, confirmed bool) (Result, error)
 		}
 		body := strings.Join(fields[2:], " ")
 		prompt := "Send this Outlook reply to the selected message?\n\n" + body
-		return e.confirmedDesktopSend(confirmed, prompt, func() (string, error) {
+		return e.confirmedDesktopSend(confirmed, provider, "reply_message", "selected-message", prompt, func() (string, error) {
 			return e.executeAndAudit(integrations.AuditEvent{
 				Provider: provider, Account: "default", Action: "reply_message", Target: "selected-message",
 			}, func() (string, error) {
@@ -440,7 +499,23 @@ func (e *Engine) outlookRead(ctx context.Context, provider, query string, limit 
 	return Result{Output: output, Data: messagesData(messages)}, nil
 }
 
-func (e *Engine) confirmedDesktopSend(confirmed bool, prompt string, operation func() (string, error)) (Result, error) {
+func (e *Engine) confirmedDesktopSend(confirmed bool, provider, action, target, prompt string, operation func() (string, error)) (Result, error) {
+	stopped, err := e.integrations.EmergencyStopped()
+	if err != nil {
+		return Result{}, err
+	}
+	if stopped {
+		return Result{}, e.recordProviderActionFailure(provider, "default", action, target,
+			errors.New("communication emergency stop is active"), "denied")
+	}
+	decision, err := e.integrations.PermissionFor(provider, "default", action, target)
+	if err != nil {
+		return Result{}, err
+	}
+	if decision == integrations.Deny {
+		return Result{}, e.recordProviderActionFailure(provider, "default", action, target,
+			fmt.Errorf("%s is denied by the saved %s permission policy", action, provider), "denied")
+	}
 	if !confirmed {
 		return Result{Confirmation: prompt}, nil
 	}
@@ -453,9 +528,33 @@ func (e *Engine) confirmedDesktopSend(confirmed bool, prompt string, operation f
 
 func desktopStatusText(name string, status desktop.Status) string {
 	if !status.Running {
+		if !status.Installed {
+			return name + " is not installed."
+		}
 		return name + " is installed but not running."
 	}
+	if status.State == "authentication_required" {
+		return name + " is open and needs manual authentication before automation can continue."
+	}
+	if status.State == "hidden_or_not_visible" {
+		if status.Note != "" {
+			return name + " is running, but " + status.Note
+		}
+		return name + " is running, but its window is not visible."
+	}
+	if status.State == "accessibility_unavailable" {
+		return name + " is visible, but its contact search is not exposed through UI Automation."
+	}
+	if status.State == "web_detected" {
+		return "WhatsApp Web is visible. LISA has not switched adapters or changed the selected account."
+	}
 	if status.Visible {
+		if status.State == "ready" || status.Ready {
+			return name + " is ready" + windowSuffix(status.Window) + "."
+		}
+		if status.State != "" {
+			return name + " is visible but not ready (" + status.State + ")."
+		}
 		return name + " is running" + windowSuffix(status.Window) + "."
 	}
 	if status.Note != "" {
