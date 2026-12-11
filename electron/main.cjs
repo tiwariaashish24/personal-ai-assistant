@@ -1,14 +1,20 @@
-const { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, session, Tray } = require("electron");
+const { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, nativeImage, powerMonitor, screen, session, Tray } = require("electron");
 const { spawn } = require("node:child_process");
 const readline = require("node:readline");
 const fs = require("node:fs/promises");
+const { randomUUID } = require("node:crypto");
 const os = require("node:os");
 const path = require("node:path");
 const { VoiceRuntime } = require("./voice-runtime.cjs");
 const { ShrutiProvider } = require("./shruti-provider.cjs");
 const { GeminiLiveBridge } = require("./gemini-live.cjs");
+const { mayExposePrivateContent } = require("./content-disclosure.cjs");
 const voiceCore = require("./voice-core.js");
 const { appendVoiceDiagnostic } = require("./voice-diagnostics.cjs");
+const screenVision = require("./screen-vision.cjs");
+const { ScreenObserver, MIN_INTERVAL_MS, MAX_INTERVAL_MS } = require("./screen-observation.cjs");
+const { ScreenContextStore } = require("./screen-context.cjs");
+const screenGuidance = require("./screen-guidance.cjs");
 const fsSync = require("node:fs");
 
 const backendDirectory = path.resolve(__dirname, "..", "backend");
@@ -18,11 +24,24 @@ let assistantProcess;
 let pendingRequests = new Map();
 let requestSeq = 0;
 let tray;
+let screenIndicatorWindow;
+const screenGuidanceOverlayWindows = new Map();
+let screenGuidanceOverlayPayload;
+let screenGuidanceOverlayExpiry;
+let screenGuidanceOverlayRefresh;
+let screenGuidanceOverlayRefreshInFlight = false;
+let screenObserver;
+const screenContextStore = new ScreenContextStore();
+let lastPublishedScreenContextKey;
+let trayScreenObservationRunning = false;
+let screenResourceSample = { at: Date.now(), cpu: process.cpuUsage(), percent: 0 };
 let voiceRuntime;
 let shrutiProvider;
 let geminiBridge;
 let geminiConnectPromise;
 let geminiAudioFramesSent = 0;
+const screenCaptures = new Map();
+const pendingScreenShares = new Set();
 let voiceAvailability = { available: false, message: "Voice runtime is not initialized." };
 let voicePreferences = { ...voiceCore.VOICE_PREFERENCE_DEFAULTS };
 let voiceState = "Offline";
@@ -85,6 +104,10 @@ function updateTrayMenu() {
       label: voicePreferences.muted ? "Unmute microphone" : "Mute microphone",
       click: () => toggleVoicePreference(voicePreferences.muted ? "unmute" : "mute"),
     },
+    ...(screenObserver?.snapshot.state === "running" ? [{
+      label: "Stop screen observation",
+      click: () => stopScreenObservation("stopped", "Screen observation stopped from the tray."),
+    }] : []),
     {
       label: "Start at login",
       type: "checkbox",
@@ -201,6 +224,28 @@ function ensureGeminiBridge() {
       model: model || undefined,
       onEvent: (event) => sendGeminiEvent(event),
       onFunctionCall: async (command) => {
+        if (isStopScreenObservationCommand(command)) {
+          stopScreenObservation("stopped", "Screen observation stopped by voice command.");
+          return "Screen observation stopped.";
+        }
+        if (mayExposePrivateContent(command)) {
+          if (!mainWindow || mainWindow.isDestroyed()) {
+            return "Cancelled. LISA could not ask permission to share private application content, so it did not read it.";
+          }
+          const approval = await dialog.showMessageBox(mainWindow, {
+            type: "warning",
+            title: "Share private content with Gemini?",
+            message: "This request may read private content from an app, file, screen, or clipboard.",
+            detail: "If you continue, LISA will send the retrieved content to Gemini to answer your request. Choose Cancel to keep it on this device.",
+            buttons: ["Cancel", "Share with Gemini"],
+            defaultId: 0,
+            cancelId: 0,
+            noLink: true,
+          });
+          if (approval.response !== 1) {
+            return "Cancelled. No private application content was read or shared.";
+          }
+        }
         const result = await executeCommand(command, false, { spoken: true });
         return result?.output || "Command completed.";
       },
@@ -225,6 +270,702 @@ async function startGeminiSession() {
     geminiConnectPromise = null;
   });
   return geminiConnectPromise;
+}
+
+const screenCaptureOptions = {
+  types: ["screen", "window"],
+  thumbnailSize: { width: 1280, height: 720 },
+  fetchWindowIcons: false,
+};
+
+async function listScreenCaptureSources() {
+  const [sources, displays] = await Promise.all([
+    desktopCapturer.getSources(screenCaptureOptions),
+    Promise.resolve(screen.getAllDisplays()),
+  ]);
+  return screenVision.safeCaptureSources(sources, displays, mainWindow?.id);
+}
+
+function removeScreenCapture(captureId) {
+  const capture = screenCaptures.get(captureId);
+  if (!capture) return false;
+  clearTimeout(capture.expiryTimer);
+  capture.bytes.fill(0);
+  screenCaptures.delete(captureId);
+  return true;
+}
+
+function clearAllScreenCaptures() {
+  for (const captureId of screenCaptures.keys()) removeScreenCapture(captureId);
+}
+
+async function showScreenCaptureIndicator(mode = "capture") {
+  if (screenIndicatorWindow && !screenIndicatorWindow.isDestroyed()) {
+    screenIndicatorWindow.showInactive();
+    return;
+  }
+  const display = screen.getPrimaryDisplay();
+  const { x, y, width } = display.workArea;
+  screenIndicatorWindow = new BrowserWindow({
+    width: 310,
+    height: 58,
+    x: Math.max(x + 8, x + width - 326),
+    y: y + 12,
+    frame: false,
+    transparent: true,
+    backgroundColor: "#00000000",
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    focusable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    show: false,
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  screenIndicatorWindow.setAlwaysOnTop(true, "screen-saver");
+  screenIndicatorWindow.setIgnoreMouseEvents(true);
+  screenIndicatorWindow.on("closed", () => { screenIndicatorWindow = undefined; });
+  await screenIndicatorWindow.loadFile(path.join(__dirname, "screen-indicator.html"), { query: { mode } });
+  if (!screenIndicatorWindow.isDestroyed()) screenIndicatorWindow.showInactive();
+}
+
+function hideScreenCaptureIndicator() {
+  if (screenIndicatorWindow && !screenIndicatorWindow.isDestroyed()) {
+    screenIndicatorWindow.close();
+  }
+  screenIndicatorWindow = undefined;
+}
+
+function closeScreenGuidanceOverlay() {
+  if (screenGuidanceOverlayExpiry) clearTimeout(screenGuidanceOverlayExpiry);
+  if (screenGuidanceOverlayRefresh) clearInterval(screenGuidanceOverlayRefresh);
+  screenGuidanceOverlayExpiry = undefined;
+  screenGuidanceOverlayRefresh = undefined;
+  screenGuidanceOverlayPayload = undefined;
+  screenGuidanceOverlayRefreshInFlight = false;
+  for (const entry of screenGuidanceOverlayWindows.values()) {
+    if (!entry.window.isDestroyed()) entry.window.close();
+  }
+  screenGuidanceOverlayWindows.clear();
+}
+
+async function renderScreenGuidanceOverlay({ resetExpiry = false } = {}) {
+  const payload = screenGuidanceOverlayPayload;
+  if (!payload) return;
+  if (typeof screen.screenToDipRect !== "function") {
+    closeScreenGuidanceOverlay();
+    throw new Error("This Electron version cannot map Windows UI Automation bounds to display coordinates.");
+  }
+  const displays = screen.getAllDisplays();
+  const activeIds = new Set(displays.map((display) => String(display.id)));
+  for (const [id, entry] of screenGuidanceOverlayWindows) {
+    if (!activeIds.has(id) && !entry.window.isDestroyed()) entry.window.close();
+  }
+  const seen = new Set();
+  for (const display of displays) {
+    const id = String(display.id);
+    const items = screenGuidance.mapPhysicalHighlightsToDisplay(
+      payload.elements,
+      display,
+      (window, rect) => screen.screenToDipRect(window, rect),
+    );
+    if (!items.length) continue;
+    seen.add(id);
+    let entry = screenGuidanceOverlayWindows.get(id);
+    if (!entry || entry.window.isDestroyed()) {
+      const overlayWindow = new BrowserWindow({
+        ...display.bounds,
+        frame: false,
+        transparent: true,
+        backgroundColor: "#00000000",
+        resizable: false,
+        movable: false,
+        minimizable: false,
+        maximizable: false,
+        focusable: false,
+        skipTaskbar: true,
+        alwaysOnTop: true,
+        show: false,
+        hasShadow: false,
+        webPreferences: {
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+          preload: path.join(__dirname, "screen-guidance-overlay-preload.cjs"),
+        },
+      });
+      overlayWindow.setAlwaysOnTop(true, "screen-saver");
+      overlayWindow.setIgnoreMouseEvents(true);
+      overlayWindow.setContentProtection?.(true);
+      entry = { window: overlayWindow, display, items: [] };
+      screenGuidanceOverlayWindows.set(id, entry);
+      overlayWindow.on("closed", () => {
+        if (screenGuidanceOverlayWindows.get(id)?.window === overlayWindow) {
+          screenGuidanceOverlayWindows.delete(id);
+        }
+      });
+      try {
+        await overlayWindow.loadFile(path.join(__dirname, "screen-guidance-overlay.html"));
+      } catch (error) {
+        if (!overlayWindow.isDestroyed()) overlayWindow.close();
+        throw error;
+      }
+      if (overlayWindow.isDestroyed()) continue;
+    } else {
+      entry.display = display;
+      entry.window.setBounds(display.bounds);
+    }
+    entry.items = items;
+    if (entry.window.isDestroyed()) continue;
+    entry.window.webContents.send("lisa:guidance-overlay-update", { elements: items });
+    entry.window.showInactive();
+  }
+  for (const [id, entry] of screenGuidanceOverlayWindows) {
+    if (!seen.has(id) && !entry.window.isDestroyed()) entry.window.close();
+  }
+  if (!seen.size) {
+    closeScreenGuidanceOverlay();
+    throw new Error("The verified UI Automation bounds do not overlap an available display.");
+  }
+  if (resetExpiry) {
+    if (screenGuidanceOverlayExpiry) clearTimeout(screenGuidanceOverlayExpiry);
+    screenGuidanceOverlayExpiry = setTimeout(closeScreenGuidanceOverlay, payload.durationMs);
+    screenGuidanceOverlayExpiry.unref?.();
+  }
+}
+
+async function applyScreenGuidanceOverlay(update, { overlayRefresh = false } = {}) {
+  const payload = screenGuidance.sanitizeOverlayPayload(update);
+  if (payload.action === "clear") {
+    closeScreenGuidanceOverlay();
+    return { ok: true, cleared: true };
+  }
+  screenGuidanceOverlayPayload = payload;
+  try {
+    await renderScreenGuidanceOverlay({ resetExpiry: !overlayRefresh });
+  } catch (error) {
+    closeScreenGuidanceOverlay();
+    screenObservationDiagnostic("OVERLAY", "A verified element could not be placed on the current display.");
+    throw error;
+  }
+  if (!overlayRefresh) {
+    if (screenGuidanceOverlayRefresh) clearInterval(screenGuidanceOverlayRefresh);
+    screenGuidanceOverlayRefresh = setInterval(async () => {
+      if (!screenGuidanceOverlayPayload || screenGuidanceOverlayRefreshInFlight) return;
+      screenGuidanceOverlayRefreshInFlight = true;
+      const current = screenGuidanceOverlayPayload;
+      const command = `highlight ${JSON.stringify(current.target)} in ${JSON.stringify(current.window)}`;
+      try {
+        const result = await executeCommand(command, false, {
+          skipDedup: true,
+          timeoutMs: 5_000,
+          overlayRefresh: true,
+        });
+        if (result?.data?.screenOverlay?.action === "show") {
+          screenGuidanceOverlayPayload = screenGuidance.sanitizeOverlayPayload(result.data.screenOverlay);
+          await renderScreenGuidanceOverlay();
+        } else {
+          closeScreenGuidanceOverlay();
+        }
+      } catch {
+        closeScreenGuidanceOverlay();
+      } finally {
+        screenGuidanceOverlayRefreshInFlight = false;
+      }
+    }, 1_600);
+    screenGuidanceOverlayRefresh.unref?.();
+    screenObservationDiagnostic("OVERLAY", "UI element highlighted using verified Windows UI Automation bounds.");
+  }
+  return { ok: true, displayed: true, durationMs: payload.durationMs };
+}
+
+function registerScreenDisplayEvents() {
+  screen.on("display-metrics-changed", () => {
+    if (screenGuidanceOverlayPayload) void renderScreenGuidanceOverlay().catch(() => closeScreenGuidanceOverlay());
+  });
+  screen.on("display-added", () => {
+    if (screenGuidanceOverlayPayload) void renderScreenGuidanceOverlay().catch(() => closeScreenGuidanceOverlay());
+  });
+  screen.on("display-removed", () => {
+    if (screenGuidanceOverlayPayload) void renderScreenGuidanceOverlay().catch(() => closeScreenGuidanceOverlay());
+  });
+}
+
+function maskLISAWndFromDisplay(image, displayId) {
+  const display = screen.getAllDisplays().find((item) => String(item.id) === String(displayId));
+  if (!display) {
+    throw new Error("Could not identify the selected monitor to exclude LISA's own window.");
+  }
+  const guidanceOverlayWindows = new Set(Array.from(screenGuidanceOverlayWindows.values(), (entry) => entry.window));
+  const appWindows = BrowserWindow.getAllWindows().filter((window) =>
+    !window.isDestroyed() && window.isVisible() && !guidanceOverlayWindows.has(window));
+  if (!appWindows.length) return image;
+  const size = image.getSize(1);
+  const bitmap = image.toBitmap({ scaleFactor: 1 });
+  if (bitmap.byteLength !== size.width * size.height * 4) {
+    throw new Error("Could not safely mask LISA's window from the display capture.");
+  }
+  for (const window of appWindows) {
+    const rect = screenVision.windowMaskRect(display.bounds, window.getBounds(), size);
+    if (!rect) continue;
+    for (let y = rect.y; y < rect.y + rect.height; y += 1) {
+      for (let x = rect.x; x < rect.x + rect.width; x += 1) {
+        const offset = (y * size.width + x) * 4;
+        bitmap[offset] = 0;
+        bitmap[offset + 1] = 0;
+        bitmap[offset + 2] = 0;
+        bitmap[offset + 3] = 255;
+      }
+    }
+  }
+  for (const entry of screenGuidanceOverlayWindows.values()) {
+    if (entry.display.id !== display.id) continue;
+    for (const item of entry.items) {
+      const centerX = display.bounds.x + item.x + item.width / 2;
+      const labelY = display.bounds.y + (item.y >= 44 ? item.y - 36 : item.y + item.height + 8);
+      const overlayRects = [
+        { x: display.bounds.x + item.x, y: display.bounds.y + item.y, width: item.width, height: item.height },
+        { x: centerX - 180, y: labelY - 2, width: 360, height: 34 },
+        {
+          x: centerX - 4,
+          y: Math.min(labelY, display.bounds.y + item.y),
+          width: 8,
+          height: Math.abs((display.bounds.y + item.y) - labelY) + Math.min(item.height, 18),
+        },
+      ];
+      for (const overlayRect of overlayRects) {
+        const rect = screenVision.windowMaskRect(display.bounds, overlayRect, size);
+        if (!rect) continue;
+        for (let y = rect.y; y < rect.y + rect.height; y += 1) {
+          for (let x = rect.x; x < rect.x + rect.width; x += 1) {
+            const offset = (y * size.width + x) * 4;
+            bitmap[offset] = 0;
+            bitmap[offset + 1] = 0;
+            bitmap[offset + 2] = 0;
+            bitmap[offset + 3] = 255;
+          }
+        }
+      }
+    }
+  }
+  return nativeImage.createFromBitmap(bitmap, { width: size.width, height: size.height });
+}
+
+async function captureScreenSource(sourceId) {
+  if (typeof sourceId !== "string" || sourceId.length > 512) {
+    throw new Error("Choose a valid screen or window first.");
+  }
+  const initialSources = await listScreenCaptureSources();
+  const selected = initialSources.find((source) => source.id === sourceId);
+  if (!selected) {
+    throw new Error("That screen or window is no longer available. Refresh the source list and try again.");
+  }
+
+  const captureOptions = { ...screenCaptureOptions, types: [selected.type] };
+  const sources = await desktopCapturer.getSources(captureOptions);
+  const currentSources = screenVision.safeCaptureSources(sources, screen.getAllDisplays(), mainWindow?.id);
+  const current = currentSources.find((source) => source.id === sourceId);
+  const capturedSource = sources.find((source) => source.id === sourceId);
+  if (!current || !capturedSource || capturedSource.thumbnail.isEmpty()) {
+    throw new Error("The selected screen or window did not provide an image. Refresh the source list and try again.");
+  }
+  const image = current.type === "screen"
+    ? maskLISAWndFromDisplay(capturedSource.thumbnail, current.displayId)
+    : capturedSource.thumbnail;
+  const bytes = Buffer.from(image.toJPEG(75));
+  screenVision.validateVisionImage(bytes);
+  for (const captureId of screenCaptures.keys()) {
+    if (screenCaptures.size < 2) break;
+    removeScreenCapture(captureId);
+  }
+  const captureId = randomUUID();
+  const capture = { bytes, source: current, createdAt: Date.now(), expiryTimer: undefined };
+  capture.expiryTimer = setTimeout(() => removeScreenCapture(captureId), 60_000);
+  capture.expiryTimer.unref?.();
+  screenCaptures.set(captureId, capture);
+  return {
+    captureId,
+    source: { name: current.name, label: current.label, type: current.type },
+    imageData: `data:image/jpeg;base64,${bytes.toString("base64")}`,
+    expiresInMs: 60_000,
+  };
+}
+
+function screenObservationStatus() {
+  const observerStatus = screenObserver?.snapshot || {
+    state: "stopped", config: null, metrics: {},
+  };
+  const now = Date.now();
+  const cpu = process.cpuUsage();
+  const elapsedMs = Math.max(1, now - screenResourceSample.at);
+  const cpuDelta = Math.max(0,
+    (cpu.user - screenResourceSample.cpu.user) + (cpu.system - screenResourceSample.cpu.system));
+  screenResourceSample = {
+    at: now,
+    cpu,
+    percent: Math.min(1000, cpuDelta / (elapsedMs * 1000) * 100),
+  };
+  return {
+    ...observerStatus,
+    context: screenContextStore.snapshot,
+    resources: {
+      cpuPercent: Number(screenResourceSample.percent.toFixed(1)),
+      memoryMB: Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(1)),
+    },
+  };
+}
+
+function publishScreenObservationStatus(detail = "") {
+  const status = { ...screenObservationStatus(), detail };
+  const contextKey = status.context.revision;
+  if (contextKey === lastPublishedScreenContextKey) {
+    delete status.context;
+  } else {
+    lastPublishedScreenContextKey = contextKey;
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("lisa:screen-observation-status", status);
+  }
+  const isRunning = status.state === "running";
+  if (isRunning !== trayScreenObservationRunning) {
+    trayScreenObservationRunning = isRunning;
+    updateTrayMenu();
+  }
+  return status;
+}
+
+function screenObservationDiagnostic(tag, message) {
+  console.info(`[${tag}] ${message}`);
+}
+
+function isExcludedScreenTarget(values, patterns) {
+  const haystack = values.filter((value) => typeof value === "string").join(" ").toLocaleLowerCase();
+  return patterns.some((pattern) => haystack.includes(pattern.toLocaleLowerCase()));
+}
+
+function isStopScreenObservationCommand(value) {
+  const normalized = voiceCore.normalizeSpeechText(String(value || ""));
+  return [
+    "stop screen observation", "stop observing screen", "stop observing the screen",
+    "stop screen monitoring", "stop watching the screen", "stop watching screen",
+    "screen observation band karo", "screen dekhna band karo",
+  ].some((phrase) => normalized === phrase || normalized.startsWith(`${phrase} `));
+}
+
+function sampleFrameSignature(image) {
+  const size = image.getSize(1);
+  const pixels = image.toBitmap({ scaleFactor: 1 });
+  if (size.width <= 0 || size.height <= 0 || pixels.byteLength !== size.width * size.height * 4) {
+    pixels.fill(0);
+    throw new Error("The display capture could not be sampled safely.");
+  }
+  const signatureWidth = 64;
+  const signatureHeight = 36;
+  const signature = Buffer.alloc(signatureWidth * signatureHeight * 4);
+  try {
+    for (let y = 0; y < signatureHeight; y += 1) {
+      const sourceY = Math.min(size.height - 1, Math.floor((y + 0.5) * size.height / signatureHeight));
+      for (let x = 0; x < signatureWidth; x += 1) {
+        const sourceX = Math.min(size.width - 1, Math.floor((x + 0.5) * size.width / signatureWidth));
+        const sourceOffset = (sourceY * size.width + sourceX) * 4;
+        const targetOffset = (y * signatureWidth + x) * 4;
+        signature[targetOffset] = pixels[sourceOffset];
+        signature[targetOffset + 1] = pixels[sourceOffset + 1];
+        signature[targetOffset + 2] = pixels[sourceOffset + 2];
+        signature[targetOffset + 3] = pixels[sourceOffset + 3];
+      }
+    }
+  } catch (error) {
+    signature.fill(0);
+    throw error;
+  } finally {
+    pixels.fill(0);
+  }
+  return signature;
+}
+
+async function getActiveScreenWindow() {
+  const result = await executeCommand("active window", false, { skipDedup: true, timeoutMs: 8_000 });
+  const window = result?.data?.window;
+  if (!window || typeof window.title !== "string" || !window.title.trim()) {
+    throw new Error("Windows UI Automation could not identify the active window.");
+  }
+  return window;
+}
+
+async function captureObservationFrame(config) {
+  if (powerMonitor.getSystemIdleState(30) === "locked") {
+    stopScreenObservation("paused", "Screen observation paused because Windows is locked.");
+    return null;
+  }
+  const permission = await executeCommand("check screen observation permission", false, {
+    skipDedup: true, timeoutMs: 8_000,
+  });
+  if (permission?.data?.permitted !== true) {
+    throw new Error("Screen observation permission is unavailable.");
+  }
+
+  const activeMode = config.targetMode === "active";
+  let activeWindow = null;
+  if (activeMode || config.source.type === "screen") {
+    activeWindow = await getActiveScreenWindow();
+    if (/\bLISA\b/i.test(activeWindow.title || "") || /\bLISA\b/i.test(activeWindow.process || "")) {
+      if (activeMode || config.source.type !== "screen") return null;
+      activeWindow = null;
+    }
+  }
+
+  const captureOptions = {
+    types: ["screen", "window"],
+    thumbnailSize: { width: 640, height: 360 },
+    fetchWindowIcons: false,
+  };
+  const [nativeSources, displays] = await Promise.all([
+    desktopCapturer.getSources(captureOptions),
+    Promise.resolve(screen.getAllDisplays()),
+  ]);
+  const available = screenVision.safeCaptureSources(nativeSources, displays, mainWindow?.id);
+  let source;
+  if (activeMode) {
+    source = screenVision.matchActiveWindowSource(available, activeWindow.title);
+    if (!source) return null;
+  } else {
+    source = available.find((item) => item.id === config.source.id);
+    if (!source) throw new Error("The selected screen or window is no longer available.");
+  }
+  if (isExcludedScreenTarget([source.name, source.label, activeWindow?.title, activeWindow?.process], config.exclusions)) {
+    return null;
+  }
+  const nativeSource = nativeSources.find((item) => item.id === source.id);
+  if (!nativeSource || nativeSource.thumbnail.isEmpty()) {
+    throw new Error("Windows did not return a screen frame.");
+  }
+  const image = source.type === "screen"
+    ? maskLISAWndFromDisplay(nativeSource.thumbnail, source.displayId)
+    : nativeSource.thumbnail;
+  const signature = sampleFrameSignature(image);
+  let capturedImage = image;
+  const prepare = () => {
+    if (!capturedImage) throw new Error("The captured screen frame is no longer available.");
+    const imageForEncoding = capturedImage;
+    capturedImage = null;
+    const encoded = imageForEncoding.toJPEG(60);
+    const bytes = Buffer.isBuffer(encoded) ? encoded : Buffer.from(encoded);
+    try {
+      screenVision.validateVisionImage(bytes);
+    } catch (error) {
+      bytes.fill(0);
+      throw error;
+    }
+    return bytes;
+  };
+  const contextTarget = source.type === "window" ? source.name : activeWindow?.title || "";
+  const contextWindow = source.type === "window" && !activeMode
+    ? { title: source.name, process: "" }
+    : activeWindow;
+  const contextKey = [source.id, contextWindow?.hwnd || "", contextWindow?.title || ""].join("|");
+  return {
+    signature,
+    contextKey,
+    source: { type: source.type, name: source.name, label: source.label },
+    window: contextWindow,
+    contextTarget,
+    prepare,
+    release: () => { capturedImage = null; },
+  };
+}
+
+async function analyzeObservedScreen(frame, { isCurrent, change }) {
+  if (!isCurrent()) return;
+  screenObservationDiagnostic("SCREEN", `Screen change detected (score=${change.score}).`);
+  if (!frame.contextTarget) {
+    screenContextStore.clear();
+    publishScreenObservationStatus("A selected display changed; its foreground UI context is unavailable while LISA is active.");
+    return;
+  }
+  const result = await executeCommand(`observe window ${frame.contextTarget}`, false, {
+    skipDedup: true,
+    timeoutMs: 10_000,
+  });
+  if (!isCurrent()) return;
+  const observed = result?.data?.screenContext;
+  if (!observed || typeof observed !== "object") {
+    throw new Error("Windows UI Automation returned no screen context.");
+  }
+  screenContextStore.update({
+    source: frame.source,
+    window: observed.window || frame.window,
+    visibleText: observed.visibleText,
+    ocrText: observed.ocrText,
+    selectedText: observed.selectedText,
+    elements: observed.elements,
+    change,
+  });
+  screenObservationDiagnostic("CONTEXT", "Active window context updated locally.");
+  screenObservationDiagnostic("OCR", observed.ocrText
+    ? `Local text extracted (${observed.ocrText.length} characters).`
+    : "No local OCR text was extracted.");
+  if (screenContextStore.snapshot.sensitiveContentDetected) {
+    screenObservationDiagnostic("PRIVACY", "Sensitive content detected; automatic external sharing is disabled.");
+  }
+  publishScreenObservationStatus();
+}
+
+function ensureScreenObserver() {
+  if (screenObserver) return screenObserver;
+  screenObserver = new ScreenObserver({
+    captureFrame: captureObservationFrame,
+    onChange: analyzeObservedScreen,
+    onStatus: (status) => {
+      if (status.state !== "running") hideScreenCaptureIndicator();
+      publishScreenObservationStatus(status.detail);
+    },
+    onError: () => {
+      screenObservationDiagnostic("VISION", "Observation paused after a capture or local analysis failure.");
+      screenObserver?.stop("error", "Local screen observation failed and was paused. Check Windows capture and UI Automation permissions, then start again.");
+    },
+  });
+  return screenObserver;
+}
+
+async function startScreenObservation(options) {
+  if (process.platform !== "win32") throw new Error("Desktop observation is available on Windows only.");
+  if (!options || typeof options !== "object") throw new Error("Choose screen observation settings first.");
+  if (screenObserver?.snapshot.state === "running") throw new Error("Screen observation is already running. Stop it before changing settings.");
+  if (powerMonitor.getSystemIdleState(30) === "locked") throw new Error("Unlock Windows before starting screen observation.");
+  const targetMode = options.targetMode === "active" ? "active" : "selected";
+  const intervalMs = Number(options.intervalMs);
+  if (!Number.isInteger(intervalMs) || intervalMs < MIN_INTERVAL_MS || intervalMs > MAX_INTERVAL_MS) {
+    throw new Error(`Choose a capture interval between ${MIN_INTERVAL_MS / 1000} and ${MAX_INTERVAL_MS / 1000} seconds.`);
+  }
+  const exclusions = Array.isArray(options.exclusions)
+    ? options.exclusions.slice(0, 20).map((value) => String(value).trim().slice(0, 100)).filter(Boolean)
+    : [];
+  let source;
+  if (targetMode === "active") {
+    source = { id: "active-window", type: "active", name: "Active window", label: "Active window" };
+  } else {
+    if (typeof options.sourceId !== "string" || options.sourceId.length > 512) {
+      throw new Error("Choose a window or display to observe.");
+    }
+    const sources = await listScreenCaptureSources();
+    source = sources.find((item) => item.id === options.sourceId);
+    if (!source) throw new Error("That window or display is no longer available. Refresh the source list.");
+    if (isExcludedScreenTarget([source.name, source.label], exclusions)) {
+      throw new Error("The selected source matches an application or window exclusion.");
+    }
+  }
+  const permission = await executeCommand("check screen observation permission", false, {
+    skipDedup: true, timeoutMs: 8_000,
+  });
+  if (permission?.data?.permitted !== true) throw new Error("Allow Windows UI Automation in Permissions before starting observation.");
+  const observer = ensureScreenObserver();
+  await showScreenCaptureIndicator("observation");
+  screenContextStore.clear();
+  observer.start({ targetMode, source, intervalMs, exclusions });
+  screenObservationDiagnostic("VISION", `Observation started (interval=${intervalMs}ms, source=${targetMode}).`);
+  publishScreenObservationStatus("Screen observation is active. No screenshots are sent to an AI provider.");
+  return screenObservationStatus();
+}
+
+function stopScreenObservation(state = "stopped", reason = "Screen observation stopped.") {
+  if (!screenObserver || screenObserver.snapshot.state === "stopped") {
+    hideScreenCaptureIndicator();
+    publishScreenObservationStatus(reason);
+    return screenObservationStatus();
+  }
+  screenObserver.stop(state, reason);
+  if (state === "stopped") screenObservationDiagnostic("VISION", "Observation stopped.");
+  return screenObservationStatus();
+}
+
+async function captureActiveWindowSource() {
+  if (screenObserver?.snapshot.state === "running") {
+    throw new Error("Stop continuous screen observation before taking a separate active-window preview.");
+  }
+  const restoreLISA = mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible();
+  await showScreenCaptureIndicator();
+  if (restoreLISA) mainWindow.hide();
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const activeWindowResult = await executeCommand("active window", false, { skipDedup: true });
+    const activeTitle = activeWindowResult?.data?.window?.title;
+    if (typeof activeTitle !== "string" || !activeTitle.trim()) {
+      throw new Error(activeWindowResult?.output || "Windows UI Automation could not identify the active window.");
+    }
+    const sources = await listScreenCaptureSources();
+    const selected = screenVision.matchActiveWindowSource(sources, activeTitle);
+    if (!selected) {
+      throw new Error("The previously active window could not be matched safely to one capture source. Choose its window from the list instead.");
+    }
+    return await captureScreenSource(selected.id);
+  } finally {
+    hideScreenCaptureIndicator();
+    if (restoreLISA && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.showInactive();
+    }
+  }
+}
+
+async function shareScreenCapture(captureId, prompt) {
+  if (typeof captureId !== "string" || captureId.length > 64) {
+    throw new Error("The selected screen capture expired. Capture it again before sharing.");
+  }
+  const capture = screenCaptures.get(captureId);
+  if (!capture || Date.now() - capture.createdAt > 60_000) {
+    removeScreenCapture(captureId);
+    throw new Error("The selected screen capture expired. Capture it again before sharing.");
+  }
+  if (pendingScreenShares.has(captureId)) {
+    throw new Error("This screen image is already awaiting a sharing decision.");
+  }
+  pendingScreenShares.add(captureId);
+  try {
+    const normalizedPrompt = screenVision.normalizeVisionPrompt(prompt);
+    const { apiKey } = geminiConfiguration();
+    if (!apiKey) {
+      throw new Error("Gemini is not configured. Add GEMINI_API_KEY in .env before sharing a screen capture.");
+    }
+    if (voicePreferences.voiceEngine === "offline") {
+      throw new Error("The voice engine is Offline. Switch to Online or Auto before sending an image to Gemini.");
+    }
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      throw new Error("LISA's window is unavailable; the screen was not shared.");
+    }
+    const approval = await dialog.showMessageBox(mainWindow, {
+      type: "warning",
+      title: "Send this screen capture to Gemini?",
+      message: `Share ${capture.source.label} with Google Gemini?`,
+      detail: "The image will leave this device and be sent to Google for analysis. Check the preview first. Do not share passwords, authentication codes, payment details, or other sensitive content. The capture is kept in memory only and is removed after this request or when it expires.",
+      buttons: ["Cancel", "Send screenshot"],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+    if (approval.response !== 1) {
+      return { ok: false, cancelled: true, message: "Screen sharing cancelled. The image was not sent." };
+    }
+    if (screenCaptures.get(captureId) !== capture || Date.now() - capture.createdAt > 60_000) {
+      removeScreenCapture(captureId);
+      throw new Error("The preview expired while awaiting confirmation. Capture it again before sharing.");
+    }
+
+    const status = await startGeminiSession();
+    if (!status.ok) {
+      throw new Error(status.message || "Gemini Live is unavailable; the image was not sent.");
+    }
+    if (!geminiBridge?.sendVision(capture.bytes, normalizedPrompt)) {
+      throw new Error("Gemini Live did not accept the screen image. The image was not sent.");
+    }
+    const sourceLabel = capture.source.label;
+    removeScreenCapture(captureId);
+    sendGeminiEvent({ type: "vision-input-sent", source: sourceLabel });
+    return { ok: true, message: `Screen image sent to Gemini from ${sourceLabel}.` };
+  } finally {
+    pendingScreenShares.delete(captureId);
+  }
 }
 
 function stopGeminiSession() {
@@ -391,6 +1132,7 @@ function rejectPendingRequests(message) {
   const pending = Array.from(pendingRequests.values());
   pendingRequests.clear();
   for (const request of pending) {
+    if (request.timeout) clearTimeout(request.timeout);
     request.reject(new Error(message));
   }
 }
@@ -481,6 +1223,12 @@ function startAssistant() {
       console.error(`Invalid assistant response: ${error.message}`);
       return;
     }
+    if (response.event === "screen_overlay") {
+      void applyScreenGuidanceOverlay(response.data).catch(() => {
+        screenObservationDiagnostic("OVERLAY", "The requested UI element could not be highlighted.");
+      });
+      return;
+    }
     if (response.event === "task_update") {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send("lisa:task-event", response.data);
@@ -506,6 +1254,7 @@ function startAssistant() {
       return;
     }
     pendingRequests.delete(request.id);
+    if (request.timeout) clearTimeout(request.timeout);
     if (request.streamError) {
       setVoiceState("Error", request.streamError.message);
       request.reject(request.streamError);
@@ -546,7 +1295,7 @@ function startAssistant() {
   return child;
 }
 
-function sendAssistantRequest(request, onStream) {
+function sendAssistantRequest(request, onStream, timeoutMs = 0) {
   const child = startAssistant();
   if (!child) {
     return Promise.reject(new Error("Could not start the Go assistant."));
@@ -554,12 +1303,22 @@ function sendAssistantRequest(request, onStream) {
   const id = `req-${++requestSeq}`;
   const payload = { ...request, id };
   return new Promise((resolve, reject) => {
-    pendingRequests.set(id, { id, resolve, reject, onStream });
+    const pending = { id, resolve, reject, onStream, timeout: undefined };
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      pending.timeout = setTimeout(() => {
+        if (pendingRequests.get(id) !== pending) return;
+        pendingRequests.delete(id);
+        reject(new Error("The local desktop operation timed out."));
+      }, timeoutMs);
+      pending.timeout.unref?.();
+    }
+    pendingRequests.set(id, pending);
     child.stdin.write(`${JSON.stringify(payload)}\n`, (error) => {
       if (!error) {
         return;
       }
       pendingRequests.delete(id);
+      if (pending.timeout) clearTimeout(pending.timeout);
       reject(new Error(`Could not send command to the Go assistant: ${error.message}`));
     });
   });
@@ -582,12 +1341,17 @@ async function executeCommand(command, stream = false, options = {}) {
           mainWindow.webContents.send("lisa:assistant-delta", { delta });
         }
       } : undefined,
+      options?.timeoutMs,
     );
   } catch (error) {
     if (options?.spoken === true) debugVoice("GO", `Command failed: ${voiceCore.sanitizeTranscript(error.message)}`);
     throw error;
   }
   if (options?.spoken === true) debugVoice("GO", "Command executed successfully");
+  publishScreenGuidanceContext(result);
+  if (result?.data?.screenOverlay && !options?.overlayRefresh) {
+    await applyScreenGuidanceOverlay(result.data.screenOverlay);
+  }
   if (!result.confirmation) {
     return result;
   }
@@ -612,7 +1376,18 @@ async function executeCommand(command, stream = false, options = {}) {
     await sendAssistantRequest({ command, cancelConfirmation: true });
     return { output: "Cancelled. No changes were made." };
   }
-  return sendAssistantRequest({ command, confirmed: true, skipDedup: true });
+  const confirmedResult = await sendAssistantRequest({ command, confirmed: true, skipDedup: true });
+  publishScreenGuidanceContext(confirmedResult);
+  if (confirmedResult?.data?.screenOverlay) {
+    await applyScreenGuidanceOverlay(confirmedResult.data.screenOverlay);
+  }
+  return confirmedResult;
+}
+
+function publishScreenGuidanceContext(result) {
+  const context = result?.data?.screenGuidance;
+  if (!context || !mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send("lisa:screen-guidance-context", context);
 }
 
 function isTrustedWindow(event) {
@@ -745,6 +1520,50 @@ function registerIPC() {
       throw new Error("Untrusted workspace request.");
     }
     return workspaceDirectory;
+  });
+  ipcMain.handle("lisa:screen-sources", async (event) => {
+    checkTrustedWindow(event);
+    return listScreenCaptureSources();
+  });
+  ipcMain.handle("lisa:screen-observation-status", (event) => {
+    checkTrustedWindow(event);
+    return screenObservationStatus();
+  });
+  ipcMain.handle("lisa:screen-observation-start", async (event, options) => {
+    checkTrustedWindow(event);
+    return startScreenObservation(options);
+  });
+  ipcMain.handle("lisa:screen-observation-stop", (event) => {
+    checkTrustedWindow(event);
+    return stopScreenObservation("stopped", "Screen observation stopped from the app.");
+  });
+  ipcMain.handle("lisa:screen-observation-clear", (event) => {
+    checkTrustedWindow(event);
+    screenContextStore.clear();
+    publishScreenObservationStatus("Local screen context cleared.");
+    return screenObservationStatus();
+  });
+  ipcMain.handle("lisa:screen-capture", async (event, sourceId) => {
+    checkTrustedWindow(event);
+    return captureScreenSource(sourceId);
+  });
+  ipcMain.handle("lisa:screen-capture-active", async (event) => {
+    checkTrustedWindow(event);
+    return captureActiveWindowSource();
+  });
+  ipcMain.handle("lisa:screen-clear-capture", (event, captureId) => {
+    checkTrustedWindow(event);
+    if (typeof captureId !== "string") return { ok: false };
+    return { ok: removeScreenCapture(captureId) };
+  });
+  ipcMain.handle("lisa:screen-share-capture", async (event, captureId, prompt) => {
+    checkTrustedWindow(event);
+    return shareScreenCapture(captureId, prompt);
+  });
+  ipcMain.handle("lisa:screen-read-text", async (event) => {
+    checkTrustedWindow(event);
+    const result = await sendAssistantRequest({ command: "read screen", skipDedup: true });
+    return { text: result?.output || "", localOnly: true };
   });
   ipcMain.handle("lisa:integrations", async (event) => {
     if (!isTrustedWindow(event)) {
@@ -1030,6 +1849,7 @@ function createWindow() {
   });
   mainWindow.on("show", () => {
     mainWindow.webContents.send("lisa:voice-state", { state: voiceState, detail: voiceDetail });
+    mainWindow.webContents.send("lisa:screen-observation-status", screenObservationStatus());
   });
   mainWindow.on("closed", () => {
     mainWindow = undefined;
@@ -1039,6 +1859,7 @@ function createWindow() {
 if (singleInstanceLock) {
   app.on("second-instance", () => showDashboard());
   app.whenReady().then(async () => {
+    registerScreenDisplayEvents();
     await loadVoicePreferences();
     workspaceDirectory = path.join(app.getPath("documents"), "LISA");
     await fs.mkdir(workspaceDirectory, { recursive: true });
@@ -1086,6 +1907,20 @@ if (singleInstanceLock) {
     });
 
     registerIPC();
+    if (process.platform === "win32") {
+      powerMonitor.on("lock-screen", () => {
+        closeScreenGuidanceOverlay();
+        if (screenObserver?.snapshot.state === "running") {
+          screenObservationDiagnostic("VISION", "Observation paused because Windows locked.");
+          stopScreenObservation("paused", "Screen observation paused because Windows is locked; it will not resume automatically.");
+        }
+      });
+      powerMonitor.on("unlock-screen", () => {
+        if (screenObserver?.snapshot.state === "paused") {
+          publishScreenObservationStatus("Windows is unlocked. Observation remains paused until you start it again.");
+        }
+      });
+    }
     createTray();
     createWindow();
     startAssistant();
@@ -1102,6 +1937,11 @@ if (singleInstanceLock) {
       restartTimer = undefined;
     }
     rejectPendingRequests("LISA is exiting.");
+    stopScreenObservation("stopped", "LISA is exiting.");
+    closeScreenGuidanceOverlay();
+    screenContextStore.clear();
+    clearAllScreenCaptures();
+    hideScreenCaptureIndicator();
     if (geminiBridge) {
       stopGeminiSession();
     }

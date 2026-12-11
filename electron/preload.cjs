@@ -27,6 +27,16 @@ contextBridge.exposeInMainWorld("lisa", {
   getAIStatus: () => ipcRenderer.invoke("lisa:ai-status"),
   setVoiceState: (state, detail) => ipcRenderer.send("lisa:voice-state", { state, detail }),
   getWorkspace: () => ipcRenderer.invoke("lisa:workspace"),
+  getScreenCaptureSources: () => ipcRenderer.invoke("lisa:screen-sources"),
+  getScreenObservationStatus: () => ipcRenderer.invoke("lisa:screen-observation-status"),
+  startScreenObservation: (options) => ipcRenderer.invoke("lisa:screen-observation-start", options),
+  stopScreenObservation: () => ipcRenderer.invoke("lisa:screen-observation-stop"),
+  clearScreenObservationContext: () => ipcRenderer.invoke("lisa:screen-observation-clear"),
+  captureScreenSource: (sourceId) => ipcRenderer.invoke("lisa:screen-capture", sourceId),
+  captureActiveWindow: () => ipcRenderer.invoke("lisa:screen-capture-active"),
+  clearScreenCapture: (captureId) => ipcRenderer.invoke("lisa:screen-clear-capture", captureId),
+  shareScreenCapture: (captureId, prompt) => ipcRenderer.invoke("lisa:screen-share-capture", captureId, prompt),
+  readScreenTextLocally: () => ipcRenderer.invoke("lisa:screen-read-text"),
   setWindowMode: (mode) => ipcRenderer.invoke("lisa:window-mode", mode),
   chooseWorkspace: () => ipcRenderer.invoke("lisa:choose-workspace"),
   onVoiceAction: (listener) => {
@@ -48,6 +58,16 @@ contextBridge.exposeInMainWorld("lisa", {
     const handler = (_event, update) => listener(update);
     ipcRenderer.on("lisa:gemini-event", handler);
     return () => ipcRenderer.removeListener("lisa:gemini-event", handler);
+  },
+  onScreenObservationStatus: (listener) => {
+    const handler = (_event, status) => listener(status);
+    ipcRenderer.on("lisa:screen-observation-status", handler);
+    return () => ipcRenderer.removeListener("lisa:screen-observation-status", handler);
+  },
+  onScreenGuidanceContext: (listener) => {
+    const handler = (_event, context) => listener(context);
+    ipcRenderer.on("lisa:screen-guidance-context", handler);
+    return () => ipcRenderer.removeListener("lisa:screen-guidance-context", handler);
   },
   onTaskEvent: (listener) => {
     const handler = (_event, task) => listener(task);
