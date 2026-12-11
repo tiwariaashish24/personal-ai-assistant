@@ -48,6 +48,26 @@ const countActiveEl = document.querySelector("#count-active");
 const countPendingEl = document.querySelector("#count-pending");
 const countCompletedEl = document.querySelector("#count-completed");
 const countFailedEl = document.querySelector("#count-failed");
+const screenSourcePicker = document.querySelector("#screen-source");
+const screenVisionStatus = document.querySelector("#screen-vision-status");
+const screenPreview = document.querySelector("#screen-preview");
+const screenQuestion = document.querySelector("#screen-question");
+const screenLocalText = document.querySelector("#screen-local-text");
+const screenObservationIndicator = document.querySelector("#screen-observation-indicator");
+const screenRefreshButton = document.querySelector("#screen-refresh-button");
+const screenCaptureActiveButton = document.querySelector("#screen-capture-active-button");
+const screenCaptureButton = document.querySelector("#screen-capture-button");
+const screenReadTextButton = document.querySelector("#screen-read-text-button");
+const screenShareButton = document.querySelector("#screen-share-button");
+const screenClearButton = document.querySelector("#screen-clear-button");
+const screenObservationTarget = document.querySelector("#screen-observation-target");
+const screenObservationInterval = document.querySelector("#screen-observation-interval");
+const screenObservationExclusions = document.querySelector("#screen-observation-exclusions");
+const screenObservationStartButton = document.querySelector("#screen-observation-start");
+const screenObservationStopButton = document.querySelector("#screen-observation-stop");
+const screenObservationClearButton = document.querySelector("#screen-observation-clear");
+const screenObservationMetrics = document.querySelector("#screen-observation-metrics");
+const screenObservationContext = document.querySelector("#screen-observation-context");
 
 let voiceSettings;
 let voiceState = "Offline";
@@ -160,6 +180,12 @@ let geminiFailures = 0;
 let geminiBroken = false;
 let geminiRetryTimer;
 let geminiRetryDelay = 5000;
+let currentScreenCaptureId;
+let screenPreviewExpiryTimer;
+let screenCaptureInFlight = false;
+let screenShareInFlight = false;
+let screenReadTextInFlight = false;
+let screenObservationState = "stopped";
 const DICTATION_CHUNK_MS = 24_000;
 const DICTATION_OVERLAP_MS = 1_500;
 const DICTATION_PREVIEW_WINDOW_MS = 8_000;
@@ -221,6 +247,248 @@ function updatePipelineDiagnostic(stage, status) {
   }
   pipelineDiagnostics[stage] = status;
   renderPipelineDiagnostics();
+}
+
+function setScreenVisionStatus(message, active = false) {
+  if (screenVisionStatus) screenVisionStatus.textContent = message;
+  if (screenObservationIndicator && screenObservationState !== "running") {
+    screenObservationIndicator.hidden = !active;
+    screenObservationIndicator.textContent = active ? `Screen: ${message}` : "";
+  }
+}
+
+function renderScreenObservationContext(context = {}) {
+  if (!screenObservationContext) return;
+  if (!context.updatedAt) {
+    screenObservationContext.textContent = "No screen context collected.";
+    return;
+  }
+  const controls = (Array.isArray(context.elements) ? context.elements : []).slice(0, 30)
+    .map((element) => `${element.controlType || "UI element"}: ${element.name || "(unnamed)"} [${element.x}, ${element.y}, ${element.width}×${element.height}]`);
+  const changes = (Array.isArray(context.recentChanges) ? context.recentChanges : []).slice(-5)
+    .map((change) => `${new Date(change.at).toLocaleTimeString()} — ${change.sourceLabel || change.sourceType} (score ${change.score})`);
+  const sections = [
+    `Application: ${context.processName || "unknown"}`,
+    `Window/page: ${context.pageOrDocumentTitle || context.windowTitle || "unknown"}`,
+    `Updated: ${new Date(context.updatedAt).toLocaleTimeString()}`,
+    context.sensitiveContentDetected ? "Privacy check: sensitive labels or patterns detected." : "Privacy check: no common sensitive patterns detected.",
+    context.selectedText ? `Selected text:\n${context.selectedText}` : "Selected text: none detected.",
+    context.visibleText ? `Accessible text:\n${context.visibleText}` : "Accessible text: none found.",
+    context.ocrText ? `Local OCR text:\n${context.ocrText}` : "Local OCR text: none found.",
+    controls.length ? `Visible controls:\n${controls.join("\n")}` : "Visible controls: none found.",
+    changes.length ? `Recent screen changes:\n${changes.join("\n")}` : "Recent screen changes: none.",
+  ];
+  screenObservationContext.textContent = sections.join("\n\n");
+}
+
+function applyScreenObservationStatus(status = {}) {
+  screenObservationState = status.state || "stopped";
+  const running = screenObservationState === "running";
+  if (screenObservationIndicator) {
+    screenObservationIndicator.hidden = !running;
+    screenObservationIndicator.textContent = running ? "Screen observation is active — Stop to end" : "";
+  }
+  if (screenObservationStartButton) screenObservationStartButton.disabled = running;
+  if (screenObservationStopButton) screenObservationStopButton.disabled = !running;
+  if (screenObservationTarget) screenObservationTarget.disabled = running;
+  if (screenObservationInterval) screenObservationInterval.disabled = running;
+  if (screenObservationExclusions) screenObservationExclusions.disabled = running;
+  if (screenSourcePicker) screenSourcePicker.disabled = running;
+  if (screenRefreshButton) screenRefreshButton.disabled = running;
+  if (screenCaptureActiveButton) screenCaptureActiveButton.disabled = running || screenCaptureInFlight || screenShareInFlight;
+  if (screenCaptureButton) screenCaptureButton.disabled = running || screenCaptureInFlight || screenShareInFlight || !screenSourcePicker?.value;
+  if (screenReadTextButton) screenReadTextButton.disabled = running || screenReadTextInFlight;
+  if (screenShareButton) screenShareButton.disabled = running || screenShareInFlight || !currentScreenCaptureId;
+  if (screenClearButton) screenClearButton.disabled = running || screenShareInFlight || !currentScreenCaptureId;
+  if (screenObservationMetrics) {
+    if (running) {
+      const metrics = status.metrics || {};
+      const resources = status.resources || {};
+      screenObservationMetrics.textContent = [
+        `State: active (${status.config?.targetMode || "selected"} target)`,
+        `Capture: ${metrics.captureLatencyMs ?? 0} ms; change check: ${metrics.diffLatencyMs ?? 0} ms; JPEG on change: ${metrics.jpegEncodeLatencyMs ?? 0} ms; local analysis: ${metrics.analysisLatencyMs ?? 0} ms`,
+        `Frames: ${metrics.captures ?? 0} captured, ${metrics.changes ?? 0} changes, ${metrics.duplicates ?? 0} unchanged`,
+        `Interval: ${metrics.currentIntervalMs ?? 0} ms; Electron main CPU: ${resources.cpuPercent ?? 0}%; RSS: ${resources.memoryMB ?? 0} MB`,
+      ].join(" | ");
+    } else {
+      screenObservationMetrics.textContent = status.detail ||
+        (screenObservationState === "paused" ? "Observation paused; start it again after reviewing the status." : "Observation is off. Capture and analysis metrics will appear here while it runs.");
+    }
+  }
+  if (Object.hasOwn(status, "context")) renderScreenObservationContext(status.context || {});
+  if (screenVisionStatus) {
+    screenVisionStatus.textContent = status.detail ||
+      (running ? "Local screen observation is active. No screenshots are sent to AI." : screenVisionStatus.textContent);
+  }
+}
+
+async function startScreenObservationFromUI() {
+  if (!window.lisa?.startScreenObservation) return;
+  if (screenCaptureInFlight || screenShareInFlight) {
+    setScreenVisionStatus("Finish the current screen preview or sharing request before starting observation.");
+    return;
+  }
+  if (screenObservationTarget?.value === "selected" && !screenSourcePicker?.value) {
+    setScreenVisionStatus("Choose a window or display before starting selected-source observation.");
+    return;
+  }
+  screenObservationStartButton.disabled = true;
+  setScreenVisionStatus("Starting local observation…", true);
+  try {
+    const exclusions = (screenObservationExclusions?.value || "")
+      .split(",").map((value) => value.trim()).filter(Boolean);
+    const status = await window.lisa.startScreenObservation({
+      targetMode: screenObservationTarget?.value || "active",
+      sourceId: screenSourcePicker?.value || "",
+      intervalMs: Number(screenObservationInterval?.value || 5000),
+      exclusions,
+    });
+    applyScreenObservationStatus(status);
+    setScreenVisionStatus("Local screen observation is active. No screenshots are being sent to an AI provider.", true);
+  } catch (error) {
+    setScreenVisionStatus(`Could not start screen observation: ${error.message}`);
+    applyScreenObservationStatus({ state: "stopped", detail: error.message });
+  }
+}
+
+async function stopScreenObservationFromUI() {
+  try {
+    const status = await window.lisa?.stopScreenObservation?.();
+    applyScreenObservationStatus(status || { state: "stopped" });
+    setScreenVisionStatus(status?.detail || "Screen observation stopped.");
+  } catch (error) {
+    setScreenVisionStatus(`Could not stop screen observation: ${error.message}`);
+  }
+}
+
+async function refreshScreenSources() {
+  if (!window.lisa?.getScreenCaptureSources) {
+    setScreenVisionStatus("Screen capture is unavailable in this build.");
+    return;
+  }
+  screenRefreshButton.disabled = true;
+  setScreenVisionStatus("Finding available windows and displays…", true);
+  try {
+    const sources = await window.lisa.getScreenCaptureSources();
+    const previousId = screenSourcePicker.value;
+    screenSourcePicker.replaceChildren(new Option("Choose a window or display…", ""));
+    for (const source of sources) {
+      const option = new Option(source.label, source.id);
+      option.dataset.captureType = source.type;
+      screenSourcePicker.add(option);
+    }
+    if (sources.some((source) => source.id === previousId)) screenSourcePicker.value = previousId;
+    screenCaptureButton.disabled = !screenSourcePicker.value;
+    setScreenVisionStatus(sources.length
+      ? `${sources.length} window or display source(s) ready. Nothing is being shared.`
+      : "No eligible windows or displays were found.");
+  } catch (error) {
+    setScreenVisionStatus(`Could not list screen sources: ${error.message}`);
+  } finally {
+    screenRefreshButton.disabled = screenObservationState === "running";
+  }
+}
+
+async function clearCurrentScreenCapture() {
+  window.clearTimeout(screenPreviewExpiryTimer);
+  screenPreviewExpiryTimer = undefined;
+  const captureId = currentScreenCaptureId;
+  currentScreenCaptureId = undefined;
+  if (screenPreview) {
+    screenPreview.removeAttribute("src");
+    screenPreview.hidden = true;
+  }
+  if (screenShareButton) screenShareButton.disabled = true;
+  if (screenClearButton) screenClearButton.disabled = true;
+  if (captureId) {
+    try { await window.lisa.clearScreenCapture(captureId); } catch { /* the capture may already have expired */ }
+  }
+}
+
+async function captureScreenPreview(activeWindow = false) {
+  if (screenCaptureInFlight) return;
+  const sourceId = screenSourcePicker?.value;
+  if (!activeWindow && !sourceId) {
+    setScreenVisionStatus("Choose a window or display first.");
+    return;
+  }
+  screenCaptureInFlight = true;
+  screenCaptureButton.disabled = true;
+  screenCaptureActiveButton.disabled = true;
+  setScreenVisionStatus("Capturing a local preview…", true);
+  try {
+    await clearCurrentScreenCapture();
+    const capture = activeWindow
+      ? await window.lisa.captureActiveWindow()
+      : await window.lisa.captureScreenSource(sourceId);
+    currentScreenCaptureId = capture.captureId;
+    screenPreview.src = capture.imageData;
+    screenPreview.alt = `Local preview of ${capture.source.label}`;
+    screenPreview.hidden = false;
+    screenShareButton.disabled = false;
+    screenClearButton.disabled = false;
+    window.clearTimeout(screenPreviewExpiryTimer);
+    screenPreviewExpiryTimer = window.setTimeout(() => {
+      void clearCurrentScreenCapture().then(() => setScreenVisionStatus("Preview expired and was cleared from memory."));
+    }, capture.expiresInMs || 60_000);
+    setScreenVisionStatus(`Preview ready for ${capture.source.label}. No image has been sent.`);
+  } catch (error) {
+    setScreenVisionStatus(`Capture failed: ${error.message}`);
+  } finally {
+    screenCaptureInFlight = false;
+    screenCaptureButton.disabled = !screenSourcePicker.value;
+    screenCaptureActiveButton.disabled = false;
+  }
+}
+
+async function readScreenTextLocally() {
+  screenReadTextInFlight = true;
+  screenReadTextButton.disabled = true;
+  screenLocalText.hidden = false;
+  screenLocalText.textContent = "Reading visible screen text locally…";
+  setScreenVisionStatus("Windows OCR is reading locally…", true);
+  try {
+    const result = await window.lisa.readScreenTextLocally();
+    screenLocalText.textContent = result?.text || "No readable text was found.";
+    setScreenVisionStatus("Local OCR finished. Its result was not sent to Gemini.");
+  } catch (error) {
+    screenLocalText.textContent = `Local OCR failed: ${error.message}`;
+    setScreenVisionStatus(`Local OCR failed: ${error.message}`);
+  } finally {
+    screenReadTextInFlight = false;
+    screenReadTextButton.disabled = screenObservationState === "running";
+  }
+}
+
+async function shareCurrentScreenCapture() {
+  if (screenShareInFlight) return;
+  if (!currentScreenCaptureId) {
+    setScreenVisionStatus("Capture a preview before sharing.");
+    return;
+  }
+  screenShareInFlight = true;
+  screenShareButton.disabled = true;
+  screenClearButton.disabled = true;
+  screenCaptureButton.disabled = true;
+  screenCaptureActiveButton.disabled = true;
+  setScreenVisionStatus("Waiting for your confirmation before sending…", true);
+  try {
+    const result = await window.lisa.shareScreenCapture(currentScreenCaptureId, screenQuestion.value);
+    if (result?.cancelled) {
+      setScreenVisionStatus(result.message || "Screen sharing cancelled. The image was not sent.");
+      return;
+    }
+    await clearCurrentScreenCapture();
+    setScreenVisionStatus(result?.message || "Image sent to Gemini. No live screen observation is active.");
+  } catch (error) {
+    setScreenVisionStatus(`Could not share the image: ${error.message}`);
+  } finally {
+    screenShareInFlight = false;
+    screenCaptureButton.disabled = !screenSourcePicker.value;
+    screenCaptureActiveButton.disabled = false;
+    screenShareButton.disabled = !currentScreenCaptureId;
+    screenClearButton.disabled = !currentScreenCaptureId;
+  }
 }
 
 function debugVoice(tag, message) {
@@ -1665,9 +1933,19 @@ function handleGeminiEvent(event) {
         setVoiceState("Listening", "Gemini Live — speak naturally, or say Bye for standby.");
       }
       break;
+    case "vision-input-sent":
+      setScreenVisionStatus(`Sent ${event.source || "the selected image"} to Gemini. No live screen observation is active.`);
+      break;
     case "user-transcript": {
       const text = voiceCore.sanitizeTranscript(event.text);
       if (!text) {
+        break;
+      }
+      if (screenObservationState === "running" && isStopScreenObservationPhrase(text)) {
+        if (event.final) addMessage("user", text);
+        void interruptCurrentSpeech();
+        void stopScreenObservationFromUI();
+        updatePipelineDiagnostic("wakeWord", "screen observation stopped from Gemini microphone transcript");
         break;
       }
       if (micBadge) {
@@ -2281,6 +2559,15 @@ function isPausePhrase(text) {
   ].some((phrase) => normalized.includes(phrase));
 }
 
+function isStopScreenObservationPhrase(text) {
+  const normalized = voiceCore.normalizeSpeechText(text);
+  return [
+    "stop screen observation", "stop observing screen", "stop observing the screen",
+    "stop screen monitoring", "stop watching the screen", "stop watching screen",
+    "screen observation band karo", "screen dekhna band karo",
+  ].some((phrase) => normalized === phrase || normalized.startsWith(`${phrase} `));
+}
+
 function isImmediateStopPhrase(text) {
   const normalized = voiceCore.normalizeSpeechText(text);
   return [
@@ -2430,6 +2717,18 @@ function queueTranscription(samples, sampleRate) {
 }
 
 function enqueueCommand(command, spoken = true, originalTranscript = command) {
+  if (isStopScreenObservationPhrase(command)) {
+    return (async () => {
+      addMessage("user", originalTranscript || command);
+      try {
+        const status = await window.lisa.stopScreenObservation();
+        applyScreenObservationStatus(status);
+        addMessage("assistant", status?.detail || "Screen observation stopped.");
+      } catch (error) {
+        addMessage("assistant", `Could not stop screen observation: ${error.message}`);
+      }
+    })();
+  }
   return executeCommand(command, spoken, originalTranscript);
 }
 
@@ -2444,6 +2743,11 @@ async function handleTranscript(transcript) {
   const command = resolvedCommand ? voiceCore.normalizeCommand(resolvedCommand) : "";
   if (!command) {
     return false;
+  }
+  if (isStopScreenObservationPhrase(command || safeTranscript)) {
+    await stopScreenObservationFromUI();
+    updatePipelineDiagnostic("wakeWord", "screen observation stopped by voice command");
+    return true;
   }
   if (clapWakeActive) {
     await mediaStatusPromise;
@@ -3126,7 +3430,88 @@ modeToggle?.addEventListener("click", async () => {
   }
 });
 
+function installScreenGuidanceControls() {
+  const panel = document.querySelector(".screen-vision-panel");
+  if (!panel || document.querySelector("#screen-guidance-target")) return;
+  const controls = document.createElement("div");
+  controls.className = "screen-guidance-controls";
+  const label = document.createElement("label");
+  label.htmlFor = "screen-guidance-target";
+  label.textContent = "Highlight a visible control";
+  const input = document.createElement("input");
+  input.id = "screen-guidance-target";
+  input.type = "text";
+  input.autocomplete = "off";
+  input.placeholder = "e.g. Save button or Settings";
+  const highlight = document.createElement("button");
+  highlight.type = "button";
+  highlight.className = "workspace-button";
+  highlight.textContent = "Highlight";
+  const clear = document.createElement("button");
+  clear.type = "button";
+  clear.className = "workspace-button";
+  clear.textContent = "Clear highlights";
+  const hint = document.createElement("p");
+  hint.className = "screen-guidance-hint";
+  hint.textContent = "Ask in Console or by voice: “What is showing on my screen?”, “What should I do next?”, or “Explain this error.” LISA gives guidance without clicking. Highlights use current UI Automation bounds, ignore mouse input, and clear after 12 seconds.";
+  controls.append(label, input, highlight, clear, hint);
+  const observationControls = panel.querySelector(".screen-vision-controls");
+  if (observationControls) observationControls.after(controls);
+  else panel.prepend(controls);
+  highlight.addEventListener("click", () => {
+    const target = input.value.trim();
+    if (!target) {
+      setScreenVisionStatus("Enter the accessible name of a visible button, field, or control.");
+      input.focus();
+      return;
+    }
+    void enqueueCommand(`highlight ${JSON.stringify(target)}`, false, `Highlight ${target}`);
+  });
+  clear.addEventListener("click", () => void enqueueCommand("clear highlights", false));
+}
+
+installScreenGuidanceControls();
+window.lisa.onScreenGuidanceContext?.((context) => {
+  renderScreenObservationContext({
+    sourceLabel: context?.window || "Active window",
+    windowTitle: context?.window || "Active window",
+    elements: Array.isArray(context?.elements) ? context.elements : [],
+    visibleText: "",
+    updatedAt: new Date().toISOString(),
+  });
+  if (Number.isFinite(context?.latencyMs)) {
+    setScreenVisionStatus(`Screen guidance context refreshed locally in ${context.latencyMs} ms.`);
+  }
+});
+
 window.lisa.onGeminiEvent?.(handleGeminiEvent);
+window.lisa.onScreenObservationStatus?.(applyScreenObservationStatus);
+void window.lisa.getScreenObservationStatus?.()
+  .then((status) => applyScreenObservationStatus(status))
+  .catch(() => {});
+
+screenRefreshButton?.addEventListener("click", () => void refreshScreenSources());
+screenSourcePicker?.addEventListener("change", () => {
+  screenCaptureButton.disabled = screenObservationState === "running" || !screenSourcePicker.value;
+});
+screenCaptureButton?.addEventListener("click", () => void captureScreenPreview());
+screenCaptureActiveButton?.addEventListener("click", () => void captureScreenPreview(true));
+screenReadTextButton?.addEventListener("click", () => void readScreenTextLocally());
+screenShareButton?.addEventListener("click", () => void shareCurrentScreenCapture());
+screenClearButton?.addEventListener("click", () => {
+  void clearCurrentScreenCapture().then(() => setScreenVisionStatus("Preview cleared from memory."));
+});
+screenObservationStartButton?.addEventListener("click", () => void startScreenObservationFromUI());
+screenObservationStopButton?.addEventListener("click", () => void stopScreenObservationFromUI());
+screenObservationClearButton?.addEventListener("click", async () => {
+  try {
+    const status = await window.lisa.clearScreenObservationContext();
+    applyScreenObservationStatus(status);
+    setScreenVisionStatus("Local screen context cleared.");
+  } catch (error) {
+    setScreenVisionStatus(`Could not clear local screen context: ${error.message}`);
+  }
+});
 
 window.lisa.onVoiceState((update) => {
   if (update?.state && update.state !== voiceState) {
@@ -3212,6 +3597,7 @@ async function initializeDesktop() {
     setStatus(`Could not load workspace: ${error.message}`);
   });
   void loadIntegrations();
+  void refreshScreenSources();
   await pollBackgroundTasks();
   taskPollTimer = window.setInterval(() => {
     void pollBackgroundTasks();
