@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>LISA Screen Observation</title>
+    <style>
+      :root { color-scheme: dark; font: 13px "Segoe UI", sans-serif; }
+      * { box-sizing: border-box; }
+      html, body { width: 100%; height: 100%; margin: 0; background: transparent; }
+      body { display: grid; place-items: center; }
+      .indicator {
+        display: flex; width: 100%; height: 100%; align-items: center; gap: 10px;
+        padding: 0 14px; border: 1px solid rgba(248,113,113,.7); border-radius: 12px;
+        color: #fff; background: rgba(34, 12, 18, .94); box-shadow: 0 8px 28px #0008;
+      }
+      .dot { width: 9px; height: 9px; flex: none; border-radius: 50%; background: #fb7185; box-shadow: 0 0 12px #fb7185; }
+      strong { display: block; font-size: 12px; }
+      small { display: block; margin-top: 2px; color: #fecdd3; font-size: 10px; }
+    </style>
+  </head>
+  <body>
+    <div class="indicator" role="status" aria-live="assertive">
+      <span class="dot" aria-hidden="true"></span>
+      <span><strong id="indicator-title">LISA screen capture active</strong><small id="indicator-detail">Local capture is in progress</small></span>
+    </div>
+    <script>
+      const observation = new URLSearchParams(location.search).get("mode") === "observation";
+      document.querySelector("#indicator-title").textContent = observation
+        ? "LISA screen observation active"
+        : "LISA screen capture active";
+      document.querySelector("#indicator-detail").textContent = observation
+        ? 'Local only — say “stop screen observation” to stop'
+        : "Local capture is in progress";
+    </script>
+  </body>
+</html>
