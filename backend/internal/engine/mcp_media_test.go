@@ -17,7 +17,7 @@ type recordedRunner struct {
 	fail  map[string]error
 }
 
-func (r *recordedRunner) Run(_ context.Context, app desktop.App, action string, _ map[string]any) (map[string]any, error) {
+func (r *recordedRunner) Run(_ context.Context, app desktop.App, action string, params map[string]any) (map[string]any, error) {
 	key := string(app) + "/" + action
 	r.calls = append(r.calls, key)
 	if err := r.fail[key]; err != nil {
@@ -25,6 +25,29 @@ func (r *recordedRunner) Run(_ context.Context, app desktop.App, action string, 
 	}
 	if action == "inspect_ui" {
 		return map[string]any{"ok": true, "window": "Notepad", "controls": []any{}}, nil
+	}
+	if app == desktop.WhatsApp && action == "search" {
+		contact, _ := params["contact"].(string)
+		return map[string]any{"ok": true, "verified": true, "matched": contact}, nil
+	}
+	if app == desktop.WhatsApp && action == "open" {
+		return map[string]any{"ok": true, "running": true, "visible": true}, nil
+	}
+	if app == desktop.WhatsApp && action == "status" {
+		return map[string]any{"ok": true, "installed": true, "running": true, "visible": true, "ready": true, "state": "ready", "window": "WhatsApp"}, nil
+	}
+	if app == desktop.WhatsApp && action == "read" {
+		contact, _ := params["contact"].(string)
+		if contact == "" {
+			contact = "Mom"
+		}
+		return map[string]any{"ok": true, "verified": true, "conversation": contact, "messages": []any{}}, nil
+	}
+	if app == desktop.WhatsApp && (action == "send" || action == "reply") {
+		return map[string]any{"ok": true, "sent": true, "verified": true}, nil
+	}
+	if app == desktop.Generic && action == "type" {
+		return map[string]any{"ok": true, "verified": true, "method": "send_input"}, nil
 	}
 	return map[string]any{"ok": true}, nil
 }
@@ -132,7 +155,7 @@ func TestMultiStepCommandSplittingAndLiteralQuotes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Execute multi-step: %v", err)
 	}
-	if !strings.Contains(res.Output, "Typed text.") {
+	if !strings.Contains(res.Output, "Typed text and verified") {
 		t.Fatalf("unexpected multi-step output: %q", res.Output)
 	}
 	foundType := false
@@ -316,7 +339,7 @@ func TestNaturalVoiceCleanupAndWhatsAppHinglish(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Execute(\"whatsapp kolo\"): %v", err)
 	}
-	if !strings.Contains(out.Output, "Opening WhatsApp Desktop") {
+	if !strings.Contains(strings.ToLower(out.Output), "ready") {
 		t.Fatalf("unexpected output: %q", out.Output)
 	}
 
@@ -348,7 +371,7 @@ func TestNaturalVoiceCleanupAndWhatsAppHinglish(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExecuteConfirmed compound send: %v", err)
 	}
-	if !strings.Contains(confirmedSendOut.Output, "Sent WhatsApp message to Rahul") {
+	if !strings.Contains(confirmedSendOut.Output, "Sent and verified WhatsApp message to Rahul") {
 		t.Fatalf("unexpected confirmed send output: %q", confirmedSendOut.Output)
 	}
 }

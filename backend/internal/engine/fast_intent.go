@@ -39,6 +39,8 @@ var (
 	reSelectOptionNum        = regexp.MustCompile(`(?i)^select\s+option\s+(\d+|first|second|third|fourth|fifth)$`)
 	reTypeText               = regexp.MustCompile(`(?i)^type\s+(.+)$`)
 	reClickTarget            = regexp.MustCompile(`(?i)^(double\s+click|right\s+click|click)\s+(?:on\s+)?(.+)$`)
+	reObserveWindow          = regexp.MustCompile(`(?i)^observe\s+window\s+(.+)$`)
+	reHighlightScreenElement = regexp.MustCompile(`(?i)^highlight\s+(?:the\s+)?(?:(first|second|third|fourth|fifth|[1-9]\d*)\s+)?(.+?)(?:\s+in\s+(.+))?$`)
 	rePressKey               = regexp.MustCompile(`(?i)^press\s+(.+)$`)
 	reCopyText               = regexp.MustCompile(`(?i)^copy\s+text\s+(.+)$`)
 	rePasteText              = regexp.MustCompile(`(?i)^paste\s+text\s+(.+)$`)
@@ -234,6 +236,62 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 	if lower == "" {
 		return Result{}, false, nil
 	}
+	memory := ScreenGuidanceMemory{}
+	if e.desktopCtx != nil {
+		memory = e.desktopCtx.ScreenGuidanceSnapshot()
+	}
+	hasRecentScreenContext := !memory.UpdatedAt.IsZero() && time.Since(memory.UpdatedAt) <= screenGuidanceMemoryLifetime
+	if question, readSelection, matched := screenGuidanceQuestion(cleaned, hasRecentScreenContext); matched {
+		if readSelection {
+			result, err := e.readSelectedScreenText(ctx)
+			return result, true, err
+		}
+		result, err := e.guideScreen(ctx, input, question, false)
+		return result, true, err
+	}
+	switch lower {
+	case "clear highlights", "clear highlight", "hide guidance overlay", "stop highlighting":
+		return e.clearScreenHighlights(), true, nil
+	}
+	if match := reHighlightScreenElement.FindStringSubmatch(cleaned); len(match) == 4 {
+		index := parseOrdinalIndex(match[1])
+		target, window := unquoteScreenHighlightPart(match[2]), unquoteScreenHighlightPart(match[3])
+		result, err := e.showScreenHighlight(ctx, target, window, index)
+		return result, true, err
+	}
+	if lower == "check screen observation permission" {
+		if e.desktop == nil || !e.desktop.Available() {
+			return Result{}, true, errors.New("screen observation is only available on Windows")
+		}
+		allowed, err := e.permissionAllowed("ui_automation", "*")
+		if err != nil {
+			return Result{}, true, err
+		}
+		if !allowed {
+			return Result{}, true, errors.New("screen observation requires an Allow decision for Windows UI Automation")
+		}
+		return Result{Output: "Screen observation permission is available.", Data: map[string]any{"permitted": true}}, true, nil
+	}
+	if matches := reObserveWindow.FindStringSubmatch(cleaned); len(matches) == 2 {
+		if e.desktop == nil || !e.desktop.Available() {
+			return Result{}, true, errors.New("screen context observation is only available on Windows")
+		}
+		allowed, err := e.permissionAllowed("ui_automation", "*")
+		if err != nil {
+			return Result{}, true, err
+		}
+		if !allowed {
+			return Result{}, true, errors.New("Windows UI Automation is not permitted")
+		}
+		observed, err := e.desktop.ObserveWindowContext(ctx, strings.TrimSpace(matches[1]), 60)
+		if err != nil {
+			return Result{}, true, err
+		}
+		return Result{
+			Output: "Local screen context updated.",
+			Data:   map[string]any{"screenContext": observed},
+		}, true, nil
+	}
 
 	// Power transitions are handled locally and always require a second confirmation.
 	powerAction, powerVerb := "", ""
@@ -344,9 +402,6 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 
 	// 0g. WhatsApp voice intents (validates recipient & remembers context)
 	if contact, body, matched := matchWhatsAppIntent(cleaned); matched {
-		if e.desktopCtx != nil && contact != "" {
-			e.desktopCtx.RecordContact(contact, body)
-		}
 		// If an E.164 phone number is targeted and cloud API is configured, defer to AI confirmation tool
 		if strings.HasPrefix(contact, "+") || (len(contact) > 0 && contact[0] >= '0' && contact[0] <= '9') {
 			if e.integrations != nil && e.integrations.WhatsAppConfigured() {
@@ -354,30 +409,30 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 			}
 		}
 		if isValidRecipientCandidate(contact) && body != "" {
-			if e.integrations != nil {
-				if decision, pErr := e.integrations.PermissionFor(integrations.WhatsAppDesktop, "default", "send_message", contact); pErr == nil && decision == integrations.Deny {
-					return Result{}, true, fmt.Errorf("sending WhatsApp messages to %s is denied by policy", contact)
-				} else if pErr == nil && decision == integrations.Confirm {
-					prompt := fmt.Sprintf("Send this WhatsApp message to %s?\n\n%s", contact, body)
-					_ = e.queueConfirmation(input, prompt, func() (string, error) {
-						if client, err := e.desktopAvailable(desktop.WhatsApp); err == nil && client != nil {
-							if err := client.WhatsAppSend(context.Background(), contact, body); err != nil {
-								return "", err
-							}
-							return fmt.Sprintf("Sent WhatsApp message to %s.", contact), nil
-						}
-						return "", fmt.Errorf("WhatsApp desktop automation is unavailable")
-					})
-					return Result{Confirmation: prompt}, true, nil
-				}
+			client, err := e.desktopAvailable(desktop.WhatsApp)
+			if err != nil {
+				return Result{}, true, err
 			}
-			if client, err := e.desktopAvailable(desktop.WhatsApp); err == nil && client != nil {
-				if err := client.WhatsAppSend(ctx, contact, body); err == nil {
-					return Result{Output: fmt.Sprintf("Sent WhatsApp message to %s.", contact)}, true, nil
-				} else {
-					return Result{}, true, err
+			prompt := fmt.Sprintf("Send this WhatsApp message to %s?\n\n%s", contact, body)
+			output, err := e.runDesktopConfirmed(input, integrations.WhatsAppDesktop, "default", "send_message", contact, prompt, func() (string, error) {
+				if err := client.WhatsAppSend(context.Background(), contact, body); err != nil {
+					return "", err
 				}
+				if e.desktopCtx != nil {
+					e.desktopCtx.RecordConversation("WhatsApp", contact, contact)
+					e.desktopCtx.RecordContact(contact, body)
+					e.desktopCtx.RecordWhatsAppDraft(contact, "")
+				}
+				return fmt.Sprintf("Sent and verified WhatsApp message to %s.", contact), nil
+			})
+			if err != nil {
+				var confirmation *confirmationRequiredError
+				if errors.As(err, &confirmation) {
+					return Result{Confirmation: confirmation.prompt}, true, nil
+				}
+				return Result{}, true, err
 			}
+			return Result{Output: output}, true, nil
 		}
 		// Search / open contact chat without sending when contact is valid and body is empty
 		if isValidRecipientCandidate(contact) && body == "" {
@@ -385,17 +440,20 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 				if sErr := client.WhatsAppSearch(ctx, contact); sErr != nil {
 					return Result{}, true, sErr
 				}
+				if e.desktopCtx != nil {
+					e.desktopCtx.RecordConversation("WhatsApp", contact, contact)
+				}
 				return Result{Output: fmt.Sprintf("Opened WhatsApp chat for %s.", contact)}, true, nil
 			}
 		}
-		if err := e.launch("whatsapp"); err == nil {
-			if contact != "" && isValidRecipientCandidate(contact) {
-				return Result{Output: fmt.Sprintf("Opened WhatsApp for %s.", contact)}, true, nil
-			}
-			return Result{Output: "Opened WhatsApp. Who would you like to message?"}, true, nil
+		if strings.Contains(strings.ToLower(cleaned), "send") && !isValidRecipientCandidate(contact) {
+			return Result{Output: "Who should I send the WhatsApp message to?"}, true, nil
 		}
-		_ = e.openURL("https://web.whatsapp.com")
-		return Result{Output: "Opened WhatsApp Web."}, true, nil
+		if client, err := e.desktopAvailable(desktop.WhatsApp); err == nil && client != nil {
+			output, err := e.openWhatsAppDesktop(ctx, client)
+			return Result{Output: output}, true, err
+		}
+		return Result{}, true, errors.New("WhatsApp Desktop automation is unavailable; no browser adapter was selected")
 	}
 
 	// Chained multi-step commands ("... and then ...", "...; ...", or compound "... and <verb> ...")
@@ -451,28 +509,30 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 			lastContact = e.desktopCtx.LastContact
 		}
 		if lastContact != "" && msgBody != "" {
-			if e.integrations != nil {
-				if decision, pErr := e.integrations.PermissionFor(integrations.WhatsAppDesktop, "default", "send_message", lastContact); pErr == nil && decision == integrations.Confirm {
-					prompt := fmt.Sprintf("Send this WhatsApp message to %s?\n\n%s", lastContact, msgBody)
-					_ = e.queueConfirmation(cleaned, prompt, func() (string, error) {
-						if client, cErr := e.desktopAvailable(desktop.WhatsApp); cErr == nil && client != nil {
-							if sErr := client.WhatsAppSend(context.Background(), lastContact, msgBody); sErr != nil {
-								return "", sErr
-							}
-							return fmt.Sprintf("Sent WhatsApp message to %s.", lastContact), nil
-						}
-						return "", fmt.Errorf("WhatsApp desktop automation is unavailable")
-					})
-					return Result{Confirmation: prompt}, true, nil
-				}
+			client, cErr := e.desktopAvailable(desktop.WhatsApp)
+			if cErr != nil {
+				return Result{}, true, cErr
 			}
-			if client, cErr := e.desktopAvailable(desktop.WhatsApp); cErr == nil && client != nil {
-				if sErr := client.WhatsAppSend(ctx, lastContact, msgBody); sErr == nil {
-					return Result{Output: fmt.Sprintf("Sent WhatsApp message to %s.", lastContact)}, true, nil
-				} else {
-					return Result{}, true, sErr
+			prompt := fmt.Sprintf("Send this WhatsApp message to %s?\n\n%s", lastContact, msgBody)
+			output, sendErr := e.runDesktopConfirmed(cleaned, integrations.WhatsAppDesktop, "default", "send_message", lastContact, prompt, func() (string, error) {
+				if err := client.WhatsAppSend(context.Background(), lastContact, msgBody); err != nil {
+					return "", err
 				}
+				if e.desktopCtx != nil {
+					e.desktopCtx.RecordConversation("WhatsApp", lastContact, lastContact)
+					e.desktopCtx.RecordContact(lastContact, msgBody)
+					e.desktopCtx.RecordWhatsAppDraft(lastContact, "")
+				}
+				return fmt.Sprintf("Sent and verified WhatsApp message to %s.", lastContact), nil
+			})
+			if sendErr != nil {
+				var confirmation *confirmationRequiredError
+				if errors.As(sendErr, &confirmation) {
+					return Result{Confirmation: confirmation.prompt}, true, nil
+				}
+				return Result{}, true, sendErr
 			}
+			return Result{Output: output}, true, nil
 		}
 		if lastContact != "" {
 			return Result{Output: fmt.Sprintf("What message would you like to send to %s?", lastContact)}, true, nil
@@ -533,11 +593,11 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 	// 1c. Single-word direct app or website trigger
 	switch lower {
 	case "whatsapp":
-		if err := e.launch("whatsapp"); err == nil {
-			return Result{Output: "Opened WhatsApp."}, true, nil
+		if client, err := e.desktopAvailable(desktop.WhatsApp); err == nil && client != nil {
+			output, err := e.openWhatsAppDesktop(ctx, client)
+			return Result{Output: output}, true, err
 		}
-		_ = e.openURL("https://web.whatsapp.com")
-		return Result{Output: "Opened WhatsApp Web."}, true, nil
+		return Result{}, true, errors.New("WhatsApp Desktop automation is unavailable; no browser adapter was selected")
 	case "youtube":
 		_ = e.openURL("https://www.youtube.com")
 		return Result{Output: "Opened YouTube."}, true, nil
@@ -608,6 +668,11 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 	}
 
 	// 2b. Direct UI / Keyboard / Mouse / Clipboard fast actions
+	switch lower {
+	case "click that button", "click the highlighted button", "click it", "click that", "press that button":
+		result, err := e.clickHighlightedScreenElement(input)
+		return result, true, err
+	}
 	if m := reClickTarget.FindStringSubmatch(cleaned); len(m) == 3 && e.desktop != nil && e.desktop.Available() {
 		kind := strings.ToLower(m[1])
 		target := strings.TrimSpace(m[2])
@@ -616,11 +681,14 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 		return Result{Output: out}, true, err
 	}
 	if m := reTypeText.FindStringSubmatch(cleaned); len(m) == 2 && e.desktop != nil && e.desktop.Available() {
-		err := e.desktop.TypeText(ctx, "", "", m[1], false)
+		verification, err := e.desktop.TypeTextDetailed(ctx, "", "", "", m[1], false)
 		if err != nil {
 			return Result{}, true, err
 		}
-		return Result{Output: "Typed text."}, true, nil
+		if verification.Verified {
+			return Result{Output: "Typed text and verified the target value."}, true, nil
+		}
+		return Result{Output: "Text input was dispatched, but the target value could not be verified. Inspect the application before retrying."}, true, nil
 	}
 	if m := rePressKey.FindStringSubmatch(cleaned); len(m) == 2 && e.desktop != nil && e.desktop.Available() {
 		err := e.desktop.PressKeys(ctx, "", strings.ReplaceAll(m[1], " ", "+"))
@@ -809,6 +877,25 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 			}
 			return Result{Output: ocr.Text}, true, nil
 		}
+	case "active window", "current window":
+		if e.desktop == nil || !e.desktop.Available() {
+			return Result{}, true, errors.New("active window inspection is only available on Windows")
+		}
+		allowed, err := e.permissionAllowed("ui_automation", "*")
+		if err != nil {
+			return Result{}, true, err
+		}
+		if !allowed {
+			return Result{}, true, errors.New("Windows UI Automation is not permitted")
+		}
+		window, err := e.desktop.ActiveWindow(ctx)
+		if err != nil {
+			return Result{}, true, err
+		}
+		return Result{
+			Output: fmt.Sprintf("%s: %s", window.Process, window.Title),
+			Data:   map[string]any{"window": window},
+		}, true, nil
 	case "running apps", "open windows", "list windows":
 		out, err := inspectDesktop("windows", "")
 		return Result{Output: out}, true, err
@@ -824,7 +911,8 @@ func (e *Engine) tryContextualCommand(ctx context.Context, cleaned, lower string
 	if e.desktopCtx == nil {
 		return Result{}, false, nil
 	}
-	_, previousApp, lastWindow, lastFile, lastFolder, lastContact, lastMessage := e.desktopCtx.Snapshot()
+	_, previousApp, lastWindow, lastFile, lastFolder, lastContact, _ := e.desktopCtx.Snapshot()
+	whatsAppDraft := e.desktopCtx.ContextSnapshot().WhatsAppDraft
 
 	switch lower {
 	case "open it":
@@ -880,17 +968,30 @@ func (e *Engine) tryContextualCommand(ctx context.Context, cleaned, lower string
 			return Result{Output: "Scrolled up."}, true, err
 		}
 	case "send it":
-		if isValidRecipientCandidate(lastContact) && lastMessage != "" {
-			if client, err := e.desktopAvailable(desktop.WhatsApp); err == nil && client != nil {
-				if err := client.WhatsAppSend(ctx, lastContact, lastMessage); err == nil {
-					return Result{Output: fmt.Sprintf("Sent message to %s.", lastContact)}, true, nil
-				}
+		if isValidRecipientCandidate(lastContact) && whatsAppDraft != "" {
+			client, err := e.desktopAvailable(desktop.WhatsApp)
+			if err != nil {
+				return Result{}, true, err
 			}
+			prompt := fmt.Sprintf("Send this WhatsApp draft to %s?\n\n%s", lastContact, whatsAppDraft)
+			output, err := e.runDesktopConfirmed(cleaned, integrations.WhatsAppDesktop, "default", "send_message", lastContact, prompt, func() (string, error) {
+				if err := client.WhatsAppSend(context.Background(), lastContact, whatsAppDraft); err != nil {
+					return "", err
+				}
+				e.desktopCtx.RecordConversation("WhatsApp", lastContact, lastContact)
+				e.desktopCtx.RecordWhatsAppDraft(lastContact, "")
+				return fmt.Sprintf("Sent and verified WhatsApp message to %s.", lastContact), nil
+			})
+			if err != nil {
+				var confirmation *confirmationRequiredError
+				if errors.As(err, &confirmation) {
+					return Result{Confirmation: confirmation.prompt}, true, nil
+				}
+				return Result{}, true, err
+			}
+			return Result{Output: output}, true, nil
 		}
-		if e.desktop != nil && e.desktop.Available() {
-			err := e.desktop.PressKeys(ctx, "", "enter")
-			return Result{Output: "Triggered send."}, true, err
-		}
+		return Result{Output: "There is no verified WhatsApp draft to send."}, true, nil
 	case "undo", "undo that", "undo the last action", "undo last action":
 		if act, ok := e.desktopCtx.PopUndo(); ok {
 			out, err := act.Undo()

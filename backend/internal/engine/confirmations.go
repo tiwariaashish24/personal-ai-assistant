@@ -16,6 +16,19 @@ func (e *Engine) queueConfirmation(input, prompt string, execute func() (string,
 	if input == "" || execute == nil {
 		return errors.New("cannot queue an incomplete confirmation")
 	}
+	return e.queueResultConfirmation(input, prompt, func() (Result, error) {
+		output, err := execute()
+		if err != nil {
+			return Result{}, err
+		}
+		return Result{Output: output}, nil
+	})
+}
+
+func (e *Engine) queueResultConfirmation(input, prompt string, execute func() (Result, error)) error {
+	if input == "" || execute == nil {
+		return errors.New("cannot queue an incomplete confirmation")
+	}
 	e.pendingMu.Lock()
 	defer e.pendingMu.Unlock()
 	if e.pending == nil {
@@ -29,13 +42,11 @@ func (e *Engine) queueConfirmation(input, prompt string, execute func() (string,
 	}
 	e.pending[input] = pendingAction{
 		createdAt: now,
-		execute: func() (Result, error) {
-			output, err := execute()
-			if err != nil {
-				return Result{}, err
-			}
-			return Result{Output: output}, nil
-		},
+		execute:   execute,
+	}
+	if e.desktopCtx != nil {
+		e.desktopCtx.RecordPendingApproval(prompt)
+		e.desktopCtx.RecordTask("waiting_for_approval", "confirmation")
 	}
 	return &confirmationRequiredError{prompt: prompt}
 }
@@ -50,10 +61,28 @@ func (e *Engine) executePendingConfirmation(input string) (Result, bool, error) 
 	if !found {
 		return Result{}, false, nil
 	}
+	if e.desktopCtx != nil {
+		e.desktopCtx.ClearPendingApproval()
+	}
 	if time.Since(pending.createdAt) > confirmationLifetime {
+		if e.desktopCtx != nil {
+			e.desktopCtx.RecordTask("approval_expired", "confirmation")
+		}
 		return Result{}, true, errors.New("confirmation expired; repeat the command to request a new confirmation")
 	}
 	result, err := pending.execute()
+	if e.desktopCtx != nil {
+		var confirmation *confirmationRequiredError
+		if errors.As(err, &confirmation) {
+			e.desktopCtx.RecordTask("waiting_for_approval", "confirmation")
+			return Result{Confirmation: confirmation.prompt}, true, nil
+		}
+		if err != nil {
+			e.desktopCtx.RecordTask("failed", "confirmed_action")
+		} else {
+			e.desktopCtx.RecordTask("completed", "confirmed_action")
+		}
+	}
 	return result, true, err
 }
 
