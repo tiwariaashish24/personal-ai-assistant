@@ -2,14 +2,14 @@ package engine
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 
 	"lisa/internal/reminders"
 )
@@ -22,12 +22,14 @@ const (
 type TaskStatus string
 
 const (
-	TaskQueued    TaskStatus = "queued"
-	TaskRunning   TaskStatus = "running"
-	TaskCompleted TaskStatus = "completed"
-	TaskFailed    TaskStatus = "failed"
-	TaskCancelled TaskStatus = "cancelled"
-	TaskTimedOut  TaskStatus = "timed_out"
+	TaskQueued           TaskStatus = "queued"
+	TaskRunning          TaskStatus = "running"
+	TaskAwaitingApproval TaskStatus = "waiting_for_approval"
+	TaskCompleted        TaskStatus = "completed"
+	TaskFailed           TaskStatus = "failed"
+	TaskCancelled        TaskStatus = "cancelled"
+	TaskTimedOut         TaskStatus = "timed_out"
+	TaskInterrupted      TaskStatus = "interrupted"
 )
 
 type BackgroundTask struct {
@@ -355,9 +357,9 @@ func (m *TaskManager) pruneLocked() {
 }
 
 func newTaskID() (string, error) {
-	var raw [16]byte
-	if _, err := rand.Read(raw[:]); err != nil {
+	id, err := uuid.NewRandom()
+	if err != nil {
 		return "", err
 	}
-	return hex.EncodeToString(raw[:]), nil
+	return id.String(), nil
 }

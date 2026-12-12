@@ -454,3 +454,12 @@ func (c *DesktopContext) PopUndo() (UndoAction, bool) {
 	c.UndoStack = c.UndoStack[:len(c.UndoStack)-1]
 	return last, true
 }
+
+func (c *DesktopContext) PeekUndo() (UndoAction, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if len(c.UndoStack) == 0 {
+		return UndoAction{}, false
+	}
+	return c.UndoStack[len(c.UndoStack)-1], true
+}
