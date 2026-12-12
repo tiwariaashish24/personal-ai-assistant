@@ -7,11 +7,13 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
 var ErrDuplicateCommand = errors.New("duplicate command suppressed")
+var ErrExecutionLimitReached = errors.New("assistant task execution limit reached")
+
+const maxConcurrentAssistantTasks = 8
 
 type TaskPriority int
 
@@ -74,7 +76,6 @@ type CommandScheduler struct {
 	rootCtx       context.Context
 	rootCancel    context.CancelFunc
 	wg            sync.WaitGroup
-	seq           atomic.Uint64
 	onEvent       func(ScheduledTask)
 	closed        bool
 }
@@ -154,7 +155,11 @@ func (s *CommandScheduler) Submit(opts SubmitOptions, runner func(context.Contex
 	if timeout <= 0 {
 		timeout = 90 * time.Second
 	}
-	id := fmt.Sprintf("cmd-%d", s.seq.Add(1))
+	idSuffix, err := newTaskID()
+	if err != nil {
+		return ScheduledTask{}, nil, nil, fmt.Errorf("create command task id: %w", err)
+	}
+	id := "cmd-" + idSuffix
 	ctx, cancel := context.WithTimeout(s.rootCtx, timeout)
 	now := time.Now().UTC()
 
@@ -165,6 +170,17 @@ func (s *CommandScheduler) Submit(opts SubmitOptions, runner func(context.Contex
 		return ScheduledTask{}, nil, nil, errors.New("command scheduler is closed")
 	}
 	fingerprint := commandFingerprint(opts.Command)
+	activeCount := 0
+	for _, existing := range s.tasks {
+		if existing.task.Status == TaskQueued || existing.task.Status == TaskRunning {
+			activeCount++
+		}
+	}
+	if activeCount >= maxConcurrentAssistantTasks {
+		s.mu.Unlock()
+		cancel()
+		return ScheduledTask{}, nil, nil, ErrExecutionLimitReached
+	}
 	if !opts.SkipDedup && opts.Priority < PriorityCritical && s.isDuplicateLocked(fingerprint) {
 		s.mu.Unlock()
 		cancel()
@@ -252,6 +268,12 @@ func (s *CommandScheduler) executeEntry(
 	s.emit(snapshot)
 
 	res, err := invokeScheduledSafe(ctx, &snapshot, runner)
+	if res.Confirmation != "" && ctx.Err() != nil {
+		if err == nil {
+			err = ctx.Err()
+		}
+		res = Result{}
+	}
 	s.mu.Lock()
 	entry.task.Route = snapshot.Route
 	entry.task.RouteMs = snapshot.RouteMs
@@ -314,6 +336,10 @@ func (s *CommandScheduler) finishEntry(entry *scheduledEntry, res Result, err er
 	case err != nil:
 		entry.task.Status = TaskFailed
 		entry.task.Error = err.Error()
+	case res.Confirmation != "":
+		entry.task.Status = TaskAwaitingApproval
+		entry.task.CompletedAt = time.Time{}
+		entry.task.Error = ""
 	default:
 		entry.task.Status = TaskCompleted
 		entry.task.Output = res.Output
@@ -323,12 +349,116 @@ func (s *CommandScheduler) finishEntry(entry *scheduledEntry, res Result, err er
 	s.emit(snapshot)
 }
 
+// ResolveAwaitingApproval updates the command task that was paused for a
+// confirmation. A second confirmation keeps it pending while a multi-step plan
+// continues; final success or failure closes its lifecycle.
+func (s *CommandScheduler) ResolveAwaitingApproval(command string, result Result, err error) bool {
+	if s == nil {
+		return false
+	}
+	fingerprint := commandFingerprint(command)
+	s.mu.Lock()
+	var entry *scheduledEntry
+	for _, candidate := range s.tasks {
+		if candidate.fingerprint != fingerprint || candidate.task.Status != TaskAwaitingApproval {
+			continue
+		}
+		if entry == nil || candidate.task.CreatedAt.After(entry.task.CreatedAt) {
+			entry = candidate
+		}
+	}
+	if entry == nil {
+		s.mu.Unlock()
+		return false
+	}
+	now := time.Now().UTC()
+	entry.result, entry.err = result, err
+	entry.task.TotalMs = now.Sub(entry.task.CreatedAt).Milliseconds()
+	switch {
+	case result.Confirmation != "" && err == nil:
+		entry.task.Status = TaskAwaitingApproval
+		entry.task.CompletedAt = time.Time{}
+		entry.task.Error = ""
+	case errors.Is(err, context.DeadlineExceeded):
+		entry.task.Status = TaskTimedOut
+		entry.task.CompletedAt = now
+		entry.task.Error = "approved task exceeded its time limit"
+	case errors.Is(err, context.Canceled):
+		entry.task.Status = TaskCancelled
+		entry.task.CompletedAt = now
+		entry.task.Error = "approved task was cancelled"
+	case err != nil:
+		entry.task.Status = TaskFailed
+		entry.task.CompletedAt = now
+		entry.task.Error = err.Error()
+	default:
+		entry.task.Status = TaskCompleted
+		entry.task.CompletedAt = now
+		entry.task.Error = ""
+		entry.task.Output = result.Output
+	}
+	snapshot := entry.task
+	s.mu.Unlock()
+	s.emit(snapshot)
+	return true
+}
+
+func (s *CommandScheduler) CancelAwaitingApproval(id string) error {
+	if s == nil {
+		return errors.New("task scheduler is unavailable")
+	}
+	s.mu.Lock()
+	entry, ok := s.tasks[id]
+	if !ok {
+		s.mu.Unlock()
+		return fmt.Errorf("task %q not found", id)
+	}
+	if entry.task.Status != TaskAwaitingApproval {
+		s.mu.Unlock()
+		return fmt.Errorf("task %q is not awaiting approval", id)
+	}
+	entry.task.Status = TaskCancelled
+	entry.task.Error = "pending approval was cancelled"
+	entry.task.CompletedAt = time.Now().UTC()
+	snapshot := entry.task
+	s.mu.Unlock()
+	s.emit(snapshot)
+	return nil
+}
+
+func (s *CommandScheduler) ExpireAwaitingApproval(id string) error {
+	if s == nil {
+		return errors.New("task scheduler is unavailable")
+	}
+	s.mu.Lock()
+	entry, ok := s.tasks[id]
+	if !ok {
+		s.mu.Unlock()
+		return fmt.Errorf("task %q not found", id)
+	}
+	if entry.task.Status != TaskAwaitingApproval {
+		s.mu.Unlock()
+		return fmt.Errorf("task %q is not awaiting approval", id)
+	}
+	entry.task.Status = TaskTimedOut
+	entry.task.Error = "approval expired"
+	entry.task.CompletedAt = time.Now().UTC()
+	snapshot := entry.task
+	s.mu.Unlock()
+	s.emit(snapshot)
+	return nil
+}
+
 func (s *CommandScheduler) CancelTask(id string) error {
 	s.mu.Lock()
 	entry, ok := s.tasks[id]
 	if !ok {
 		s.mu.Unlock()
 		return fmt.Errorf("task %q not found", id)
+	}
+	if entry.task.Status != TaskQueued && entry.task.Status != TaskRunning {
+		s.mu.Unlock()
+		return fmt.Errorf("task %q is no longer active", id)
 	}
 	cancel := entry.cancel
 	s.mu.Unlock()
@@ -369,13 +499,35 @@ func (s *CommandScheduler) List() []ScheduledTask {
 	return out
 }
 
+func (s *CommandScheduler) ActiveTaskID(command string) string {
+	if s == nil {
+		return ""
+	}
+	fingerprint := commandFingerprint(command)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var awaitingID string
+	for id, entry := range s.tasks {
+		if entry.fingerprint != fingerprint {
+			continue
+		}
+		if entry.task.Status == TaskQueued || entry.task.Status == TaskRunning {
+			return id
+		}
+		if entry.task.Status == TaskAwaitingApproval {
+			awaitingID = id
+		}
+	}
+	return awaitingID
+}
+
 func (s *CommandScheduler) pruneLocked() {
 	if len(s.tasks) <= 100 {
 		return
 	}
 	var finished []*scheduledEntry
 	for _, entry := range s.tasks {
-		if entry.task.Status != TaskQueued && entry.task.Status != TaskRunning {
+		if entry.task.Status != TaskQueued && entry.task.Status != TaskRunning && entry.task.Status != TaskAwaitingApproval {
 			finished = append(finished, entry)
 		}
 	}
