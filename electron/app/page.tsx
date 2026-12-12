@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import { legacyMarkup } from "./legacy-markup";
+import AgentTaskDashboard from "./agent-task-dashboard";
 
 const rendererScripts = [
   "./voice-core.js",
@@ -42,5 +43,10 @@ export default function Home() {
     });
   }, []);
 
-  return <div dangerouslySetInnerHTML={{ __html: legacyMarkup }} />;
+  return (
+    <>
+      <div dangerouslySetInnerHTML={{ __html: legacyMarkup }} />
+      <AgentTaskDashboard />
+    </>
+  );
 }

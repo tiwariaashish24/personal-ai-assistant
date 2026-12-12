@@ -2931,7 +2931,7 @@ function renderTasks(tasks) {
     status.textContent = `${task.status}${task.output ? ` — ${task.output}` : ""}${task.error ? ` — ${task.error}` : ""}`;
     details.append(title, status);
     row.append(details);
-    if (task.status === "queued" || task.status === "running") {
+    if (task.status === "queued" || task.status === "running" || task.status === "waiting_for_approval") {
       const cancel = document.createElement("button");
       cancel.type = "button";
       cancel.textContent = "Cancel";
