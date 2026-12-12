@@ -15,13 +15,17 @@ import (
 )
 
 func runPowerShellJSONOrText(script string, timeout time.Duration) (string, error) {
+	return runPowerShellJSONOrTextContext(context.Background(), script, timeout)
+}
+
+func runPowerShellJSONOrTextContext(parent context.Context, script string, timeout time.Duration) (string, error) {
 	if runtime.GOOS != "windows" {
 		return "", errors.New("Windows desktop operations are only available on Windows")
 	}
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
 	var stdout, stderr bytes.Buffer
@@ -163,34 +167,97 @@ func (e *Engine) resolvePermittedDesktopPath(raw string) (string, error) {
 	if cleaned == "" {
 		return "", errors.New("path is required")
 	}
-	if !filepath.IsAbs(cleaned) {
-		return filepath.Join(e.root, cleaned), nil
+	abs := cleaned
+	if !filepath.IsAbs(abs) {
+		abs = filepath.Join(e.root, abs)
 	}
-	abs, err := filepath.Abs(cleaned)
+	abs, err := filepath.Abs(abs)
 	if err != nil {
 		return "", err
 	}
-	if rel, err := filepath.Rel(e.root, abs); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return abs, nil
+	abs = filepath.Clean(abs)
+	if info, err := os.Lstat(abs); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return "", errors.New("symbolic links are not supported for desktop file operations")
+	} else if err != nil && !os.IsNotExist(err) {
+		return "", fmt.Errorf("inspect permitted file path: %w", err)
 	}
+	resolved, err := resolvePathThroughExistingParent(abs)
+	if err != nil {
+		return "", fmt.Errorf("resolve permitted file path: %w", err)
+	}
+	allowedRoots := []string{e.root}
 	home, err := os.UserHomeDir()
 	if err == nil {
 		for _, sub := range []string{"Desktop", "Downloads", "Documents", "Pictures", "Music", "Videos"} {
-			root := filepath.Join(home, sub)
-			if rel, err := filepath.Rel(root, abs); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				return abs, nil
-			}
+			allowedRoots = append(allowedRoots, filepath.Join(home, sub))
+		}
+	}
+	for _, allowedRoot := range allowedRoots {
+		root, resolveErr := resolvePathThroughExistingParent(allowedRoot)
+		if resolveErr == nil && withinRoot(root, resolved) {
+			return resolved, nil
 		}
 	}
 	if e.permissions != nil {
-		if decision, err := e.permissions.ReadFolderDecision(abs); err == nil && decision == "allow" {
-			return abs, nil
+		if decision, err := e.permissions.ReadFolderDecision(resolved); err == nil && decision == "allow" {
+			return resolved, nil
 		}
 	}
 	return "", fmt.Errorf("path %q is outside permitted workspace and user folders", abs)
 }
 
+// resolvePathThroughExistingParent resolves every existing path component,
+// then appends the not-yet-created suffix. This lets destination paths with new
+// parents be checked without allowing a symlinked parent to escape an approved
+// root.
+func resolvePathThroughExistingParent(path string) (string, error) {
+	current := filepath.Clean(path)
+	suffix := make([]string, 0, 4)
+	for {
+		_, err := os.Lstat(current)
+		if err == nil {
+			resolved, resolveErr := filepath.EvalSymlinks(current)
+			if resolveErr != nil {
+				return "", resolveErr
+			}
+			for index := len(suffix) - 1; index >= 0; index-- {
+				resolved = filepath.Join(resolved, suffix[index])
+			}
+			return filepath.Clean(resolved), nil
+		}
+		if !os.IsNotExist(err) {
+			return "", err
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return "", errors.New("path has no existing parent")
+		}
+		suffix = append(suffix, filepath.Base(current))
+		current = parent
+	}
+}
+
 func (e *Engine) runAdvancedFileOp(action, source, destination, pattern string) (string, error) {
+	return e.runAdvancedFileOpContext(context.Background(), action, source, destination, pattern)
+}
+
+func (e *Engine) runAdvancedFileOpContext(ctx context.Context, action, source, destination, pattern string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for !e.advancedFileMu.TryLock() {
+		timer := time.NewTimer(10 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return "", ctx.Err()
+		case <-timer.C:
+		}
+	}
+	defer e.advancedFileMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	action = strings.ToLower(strings.TrimSpace(action))
 	switch action {
 	case "move", "rename":
@@ -203,6 +270,14 @@ func (e *Engine) runAdvancedFileOp(action, source, destination, pattern string) 
 			return "", err
 		}
 		if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+			return "", err
+		}
+		if _, err := os.Lstat(dst); err == nil {
+			return "", errors.New("destination already exists; choose a new destination to prevent overwriting user data")
+		} else if !os.IsNotExist(err) {
+			return "", fmt.Errorf("inspect move destination: %w", err)
+		}
+		if err := ctx.Err(); err != nil {
 			return "", err
 		}
 		if err := os.Rename(src, dst); err != nil {
@@ -231,18 +306,28 @@ func (e *Engine) runAdvancedFileOp(action, source, destination, pattern string) 
 		if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
 			return "", err
 		}
+		if _, err := os.Lstat(dst); err == nil {
+			return "", errors.New("destination already exists; choose a new destination to prevent overwriting user data")
+		} else if !os.IsNotExist(err) {
+			return "", fmt.Errorf("inspect copy destination: %w", err)
+		}
 		in, err := os.Open(src)
 		if err != nil {
 			return "", err
 		}
 		defer in.Close()
-		out, err := os.Create(dst)
+		out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
 			return "", err
 		}
-		defer out.Close()
-		if _, err := io.Copy(out, in); err != nil {
+		if _, err := copyFileContext(ctx, out, in); err != nil {
+			_ = out.Close()
+			_ = os.Remove(dst)
 			return "", err
+		}
+		if err := out.Close(); err != nil {
+			_ = os.Remove(dst)
+			return "", fmt.Errorf("close copy destination: %w", err)
 		}
 		return fmt.Sprintf("Copied %s to %s.", src, dst), nil
 	case "search":
@@ -259,7 +344,10 @@ func (e *Engine) runAdvancedFileOp(action, source, destination, pattern string) 
 			pat = "*"
 		}
 		var matches []string
-		_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		walkErr := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+			if cancelErr := ctx.Err(); cancelErr != nil {
+				return cancelErr
+			}
 			if err != nil || len(matches) >= 25 {
 				return nil
 			}
@@ -281,6 +369,12 @@ func (e *Engine) runAdvancedFileOp(action, source, destination, pattern string) 
 			}
 			return nil
 		})
+		if walkErr != nil {
+			return "", walkErr
+		}
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		if len(matches) == 0 {
 			return "No matching files found.", nil
 		}
@@ -290,7 +384,45 @@ func (e *Engine) runAdvancedFileOp(action, source, destination, pattern string) 
 	}
 }
 
+func copyFileContext(ctx context.Context, destination io.Writer, source io.Reader) (int64, error) {
+	buffer := make([]byte, 64*1024)
+	var copied int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return copied, err
+		}
+		read, readErr := source.Read(buffer)
+		if read > 0 {
+			written := 0
+			for written < read {
+				if err := ctx.Err(); err != nil {
+					return copied, err
+				}
+				count, writeErr := destination.Write(buffer[written:read])
+				written += count
+				copied += int64(count)
+				if writeErr != nil {
+					return copied, writeErr
+				}
+				if count == 0 {
+					return copied, io.ErrShortWrite
+				}
+			}
+		}
+		if readErr == io.EOF {
+			return copied, nil
+		}
+		if readErr != nil {
+			return copied, readErr
+		}
+	}
+}
+
 func (e *Engine) runTerminalCommand(command string, elevated bool) (string, error) {
+	return e.runTerminalCommandContext(context.Background(), command, elevated)
+}
+
+func (e *Engine) runTerminalCommandContext(parent context.Context, command string, elevated bool) (string, error) {
 	command = strings.TrimSpace(command)
 	if command == "" {
 		return "", errors.New("command is required")
@@ -301,12 +433,12 @@ func (e *Engine) runTerminalCommand(command string, elevated bool) (string, erro
 		}
 		escaped := strings.ReplaceAll(command, `'`, `''`)
 		script := fmt.Sprintf(`Start-Process powershell.exe -Verb RunAs -Wait -ArgumentList '-NoProfile','-Command','%s'`, escaped)
-		if _, err := runPowerShellJSONOrText(script, 60*time.Second); err != nil {
+		if _, err := runPowerShellJSONOrTextContext(parent, script, 60*time.Second); err != nil {
 			return "", err
 		}
 		return "Executed elevated command with Windows Administrator privileges.", nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
