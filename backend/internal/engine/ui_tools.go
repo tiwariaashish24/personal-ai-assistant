@@ -22,10 +22,18 @@ func isUIPrivateReadAction(action string) bool {
 }
 
 func (e *Engine) runUIAutomateTool(input string, arguments json.RawMessage) (string, error) {
-	return e.runUIAutomateToolWithApproval(input, arguments, false)
+	return e.runUIAutomateToolContext(context.Background(), input, arguments)
 }
 
 func (e *Engine) runUIAutomateToolWithApproval(input string, arguments json.RawMessage, disclosureApproved bool) (output string, err error) {
+	return e.runUIAutomateToolWithApprovalContext(context.Background(), input, arguments, disclosureApproved)
+}
+
+func (e *Engine) runUIAutomateToolContext(ctx context.Context, input string, arguments json.RawMessage) (string, error) {
+	return e.runUIAutomateToolWithApprovalContext(ctx, input, arguments, false)
+}
+
+func (e *Engine) runUIAutomateToolWithApprovalContext(ctx context.Context, input string, arguments json.RawMessage, disclosureApproved bool) (output string, err error) {
 	var args struct {
 		Action       *string `json:"action"`
 		Window       *string `json:"window"`
@@ -65,7 +73,7 @@ func (e *Engine) runUIAutomateToolWithApproval(input string, arguments json.RawM
 	if action == "clipboard_get" || action == "clipboard_set" {
 		permCategory = "clipboard"
 	}
-	allowed, err := e.permissionAllowed(permCategory, "*")
+	allowed, err := e.permissionAllowedContext(ctx, permCategory, "*")
 	if err != nil {
 		logx.Error("[ACTION] ui action=%s permission check failed", action)
 		return "", err
@@ -85,8 +93,8 @@ func (e *Engine) runUIAutomateToolWithApproval(input string, arguments json.RawM
 		}
 		prompt := fmt.Sprintf("Allow LISA to share accessible text or UI content from %s with %s for this request? Application and clipboard content is private and untrusted.", window, provider)
 		logx.Info("[APPROVAL] desktop content disclosure approval requested for non-local AI provider")
-		return "", e.queueConfirmation(input, prompt, func() (string, error) {
-			return e.runUIAutomateToolWithApproval(input, arguments, true)
+		return "", e.queueConfirmationContext(ctx, input, prompt, func(approvedCtx context.Context) (string, error) {
+			return e.runUIAutomateToolWithApprovalContext(approvedCtx, input, arguments, true)
 		})
 	}
 	defer func() {
@@ -101,7 +109,7 @@ func (e *Engine) runUIAutomateToolWithApproval(input string, arguments json.RawM
 				if args.Window != nil && strings.TrimSpace(*args.Window) != "" {
 					e.desktopCtx.RecordApp(strings.TrimSpace(*args.Window), strings.TrimSpace(*args.Window))
 				} else if action != "active_window" && action != "list_windows" {
-					activeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+					activeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 					if active, activeErr := e.desktop.ActiveWindow(activeCtx); activeErr == nil {
 						e.desktopCtx.RecordApp(active.Process, active.Title)
 						logx.Info("[WINDOW] active window context refreshed")
@@ -127,7 +135,6 @@ func (e *Engine) runUIAutomateToolWithApproval(input string, arguments json.RawM
 		return "", errors.New("UI automation is only available on Windows")
 	}
 
-	ctx := context.Background()
 	windowTarget := ""
 	if args.Window != nil {
 		windowTarget = strings.TrimSpace(*args.Window)
@@ -169,8 +176,8 @@ func (e *Engine) runUIAutomateToolWithApproval(input string, arguments json.RawM
 			return "", errors.New("text is required")
 		}
 		submit := args.Submit != nil && *args.Submit
-		typeText := func() (string, error) {
-			result, err := e.desktop.TypeTextDetailed(ctx, windowTarget, target, automationID, *args.Text, submit)
+		typeText := func(actionCtx context.Context) (string, error) {
+			result, err := e.desktop.TypeTextDetailed(actionCtx, windowTarget, target, automationID, *args.Text, submit)
 			if err != nil {
 				return "", err
 			}
@@ -181,9 +188,16 @@ func (e *Engine) runUIAutomateToolWithApproval(input string, arguments json.RawM
 		}
 		if submit {
 			prompt := "Type this text and press Enter in the target application? Enter may submit a message, form, or command."
-			return "", e.queueConfirmation(input, prompt, typeText)
+			if permissionApprovedByRegistry(ctx, "ui_automation", "*") {
+				return typeText(ctx)
+			}
+			return "", e.queueConfirmationContext(ctx, input, prompt, func(approvedCtx context.Context) (string, error) {
+				approvedCtx, cancel := context.WithTimeout(approvedCtx, 15*time.Second)
+				defer cancel()
+				return typeText(approvedCtx)
+			})
 		}
-		return typeText()
+		return typeText(ctx)
 	case "press_keys":
 		if args.Keys == nil || strings.TrimSpace(*args.Keys) == "" {
 			return "", errors.New("keys is required")

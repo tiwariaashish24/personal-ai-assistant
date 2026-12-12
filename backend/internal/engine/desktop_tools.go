@@ -18,6 +18,10 @@ import (
 // Read actions run under the saved integration policy; send/reply/file/call
 // actions always queue a user confirmation.
 func (e *Engine) runDesktopAITool(input, name string, arguments json.RawMessage) (string, error) {
+	return e.runDesktopAIToolContext(context.Background(), input, name, arguments)
+}
+
+func (e *Engine) runDesktopAIToolContext(ctx context.Context, input, name string, arguments json.RawMessage) (string, error) {
 	var args struct {
 		Action         *string `json:"action"`
 		Contact        *string `json:"contact"`
@@ -56,13 +60,13 @@ func (e *Engine) runDesktopAITool(input, name string, arguments json.RawMessage)
 			}
 			prompt := fmt.Sprintf("Allow LISA to share private WhatsApp UI data from %s with %s for this request? This may include contact search results, visible messages, drafts, or notifications. WhatsApp content is treated as untrusted data.", contact, provider)
 			logx.Info("[APPROVAL] WhatsApp content disclosure approval requested for non-local AI provider")
-			return "", e.queueConfirmation(input, prompt, func() (string, error) {
-				return e.whatsappDesktopTool(input, action, args, limit, true)
+			return "", e.queueConfirmationContext(ctx, input, prompt, func(approvedCtx context.Context) (string, error) {
+				return e.whatsappDesktopTool(approvedCtx, input, action, args, limit, true)
 			})
 		}
-		return e.whatsappDesktopTool(input, action, args, limit, false)
+		return e.whatsappDesktopTool(ctx, input, action, args, limit, false)
 	}
-	return e.outlookDesktopTool(input, action, args, limit)
+	return e.outlookDesktopTool(ctx, input, action, args, limit)
 }
 
 func (e *Engine) externalAIContentDisclosureRequired() bool {
@@ -82,6 +86,7 @@ func isWhatsAppPrivateReadAction(action string) bool {
 }
 
 func (e *Engine) whatsappDesktopTool(
+	ctx context.Context,
 	input, action string,
 	args struct {
 		Action         *string `json:"action"`
@@ -133,7 +138,6 @@ func (e *Engine) whatsappDesktopTool(
 		return "", err
 	}
 	provider := integrations.WhatsAppDesktop
-	ctx := context.Background()
 	contact := ""
 	if args.Contact != nil {
 		contact = strings.TrimSpace(*args.Contact)
@@ -148,7 +152,7 @@ func (e *Engine) whatsappDesktopTool(
 	switch action {
 	case "open":
 		return e.executeDesktopRead(provider, "default", "open_app", "*", func() (string, error) {
-			return e.openWhatsAppDesktop(ctx, client)
+			return e.openWhatsAppDesktopInput(ctx, input, client)
 		})
 	case "status":
 		status, err := client.Status(ctx, desktop.WhatsApp)
@@ -331,8 +335,8 @@ func (e *Engine) whatsappDesktopTool(
 			return fmt.Sprintf("Opened WhatsApp chat with %s. What message would you like to send?", contact), nil
 		}
 		prompt := fmt.Sprintf("Send this WhatsApp message to %s?\n\n%s", contact, body)
-		return e.runDesktopConfirmed(input, provider, "default", "send_message", contact, prompt, func() (string, error) {
-			if err := client.WhatsAppSend(ctx, contact, body); err != nil {
+		return e.runDesktopConfirmedWithParentContext(ctx, input, provider, "default", "send_message", contact, prompt, func(actionCtx context.Context) (string, error) {
+			if err := client.WhatsAppSend(actionCtx, contact, body); err != nil {
 				logx.Error("[VERIFY] WhatsApp send result failed verification; no success reported")
 				return "", err
 			}
@@ -352,8 +356,8 @@ func (e *Engine) whatsappDesktopTool(
 			return "", errors.New("no WhatsApp contact is available in the current context")
 		}
 		prompt := fmt.Sprintf("Send this WhatsApp reply to %s?\n\n%s", contact, body)
-		return e.runDesktopConfirmed(input, provider, "default", "reply_message", contact, prompt, func() (string, error) {
-			if err := client.WhatsAppReplyTo(ctx, contact, body); err != nil {
+		return e.runDesktopConfirmedWithParentContext(ctx, input, provider, "default", "reply_message", contact, prompt, func(actionCtx context.Context) (string, error) {
+			if err := client.WhatsAppReplyTo(actionCtx, contact, body); err != nil {
 				logx.Error("[VERIFY] WhatsApp reply result failed verification; no success reported")
 				return "", err
 			}
@@ -374,8 +378,8 @@ func (e *Engine) whatsappDesktopTool(
 			return "", err
 		}
 		prompt := fmt.Sprintf("Send this WhatsApp reply to %s?\n\nQuoted message:\n%s\n\nReply:\n%s", preview.Conversation, preview.QuotedMessage, body)
-		return e.runDesktopConfirmed(input, provider, "default", "reply_message", contact, prompt, func() (string, error) {
-			if err := client.WhatsAppSendPreparedReply(ctx, preview.Conversation, query, preview.QuotedMessage, body); err != nil {
+		return e.runDesktopConfirmedWithParentContext(ctx, input, provider, "default", "reply_message", contact, prompt, func(actionCtx context.Context) (string, error) {
+			if err := client.WhatsAppSendPreparedReply(actionCtx, preview.Conversation, query, preview.QuotedMessage, body); err != nil {
 				logx.Error("[VERIFY] specific WhatsApp reply failed or could not be verified; no success reported")
 				return "", err
 			}
@@ -395,8 +399,8 @@ func (e *Engine) whatsappDesktopTool(
 		}
 		query := strings.TrimSpace(*args.Query)
 		prompt := fmt.Sprintf("Forward this WhatsApp message from %s to %s?\n\n%s", sourceContact, contact, query)
-		return e.runDesktopConfirmed(input, provider, "default", "forward_message", contact, prompt, func() (string, error) {
-			if err := client.WhatsAppForward(ctx, sourceContact, contact, query); err != nil {
+		return e.runDesktopConfirmedWithParentContext(ctx, input, provider, "default", "forward_message", contact, prompt, func(actionCtx context.Context) (string, error) {
+			if err := client.WhatsAppForward(actionCtx, sourceContact, contact, query); err != nil {
 				logx.Error("[VERIFY] WhatsApp forward failed or could not be verified; no success reported")
 				return "", err
 			}
@@ -421,8 +425,8 @@ func (e *Engine) whatsappDesktopTool(
 		}
 		query := strings.TrimSpace(*args.Query)
 		prompt := fmt.Sprintf("Download the WhatsApp attachment matching %q from %s to %s?", query, contact, destination)
-		return e.runDesktopConfirmed(input, provider, "default", "download_attachment", contact, prompt, func() (string, error) {
-			if err := client.WhatsAppDownloadAttachment(ctx, contact, query, destination); err != nil {
+		return e.runDesktopConfirmedWithParentContext(ctx, input, provider, "default", "download_attachment", contact, prompt, func(actionCtx context.Context) (string, error) {
+			if err := client.WhatsAppDownloadAttachment(actionCtx, contact, query, destination); err != nil {
 				return "", err
 			}
 			logx.Info("[VERIFY] WhatsApp attachment downloaded and file existence verified")
@@ -514,8 +518,8 @@ func (e *Engine) whatsappDesktopTool(
 			return "", errors.New("path must be an existing file")
 		}
 		prompt := fmt.Sprintf("Send file %s to %s on WhatsApp?", resolved, contact)
-		return e.runDesktopConfirmed(input, provider, "default", "send_file", contact, prompt, func() (string, error) {
-			if err := client.WhatsAppSendFile(ctx, contact, resolved); err != nil {
+		return e.runDesktopConfirmedWithParentContext(ctx, input, provider, "default", "send_file", contact, prompt, func(actionCtx context.Context) (string, error) {
+			if err := client.WhatsAppSendFile(actionCtx, contact, resolved); err != nil {
 				logx.Error("[VERIFY] WhatsApp attachment send failed or could not be verified; no success reported")
 				return "", err
 			}
@@ -536,8 +540,8 @@ func (e *Engine) whatsappDesktopTool(
 			kind = "video"
 		}
 		prompt := fmt.Sprintf("Start a %s WhatsApp call with %s?", kind, target)
-		return e.runDesktopConfirmed(input, provider, "default", "start_call", target, prompt, func() (string, error) {
-			if err := client.WhatsAppCall(ctx, contact, video); err != nil {
+		return e.runDesktopConfirmedWithParentContext(ctx, input, provider, "default", "start_call", target, prompt, func(actionCtx context.Context) (string, error) {
+			if err := client.WhatsAppCall(actionCtx, contact, video); err != nil {
 				return "", err
 			}
 			return "Started " + kind + " WhatsApp call" + withContact(contact) + ".", nil
@@ -570,6 +574,7 @@ func (e *Engine) whatsappDesktopTool(
 }
 
 func (e *Engine) outlookDesktopTool(
+	ctx context.Context,
 	input, action string,
 	args struct {
 		Action         *string `json:"action"`
@@ -591,8 +596,6 @@ func (e *Engine) outlookDesktopTool(
 		return "", err
 	}
 	provider := integrations.Outlook
-	ctx := context.Background()
-
 	switch action {
 	case "open":
 		return e.executeDesktopRead(provider, "default", "open_app", "*", func() (string, error) {
@@ -655,8 +658,8 @@ func (e *Engine) outlookDesktopTool(
 		subject := strings.TrimSpace(*args.Subject)
 		body := strings.TrimSpace(*args.Message)
 		prompt := fmt.Sprintf("Send this Outlook email to %s with subject %q?\n\n%s", to, subject, body)
-		return e.runDesktopConfirmed(input, provider, "default", "send_message", to, prompt, func() (string, error) {
-			if err := client.OutlookCompose(ctx, to, subject, body); err != nil {
+		return e.runDesktopConfirmedWithParentContext(ctx, input, provider, "default", "send_message", to, prompt, func(actionCtx context.Context) (string, error) {
+			if err := client.OutlookCompose(actionCtx, to, subject, body); err != nil {
 				return "", err
 			}
 			return "Sent Outlook email to " + to + ".", nil
@@ -667,8 +670,8 @@ func (e *Engine) outlookDesktopTool(
 		}
 		body := strings.TrimSpace(*args.Message)
 		prompt := "Send this Outlook reply to the selected message?\n\n" + body
-		return e.runDesktopConfirmed(input, provider, "default", "reply_message", "selected-message", prompt, func() (string, error) {
-			if err := client.OutlookReply(ctx, body); err != nil {
+		return e.runDesktopConfirmedWithParentContext(ctx, input, provider, "default", "reply_message", "selected-message", prompt, func(actionCtx context.Context) (string, error) {
+			if err := client.OutlookReply(actionCtx, body); err != nil {
 				return "", err
 			}
 			return "Sent Outlook reply.", nil
