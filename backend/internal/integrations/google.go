@@ -121,6 +121,52 @@ func (m *Manager) ReadEmail(ctx context.Context, account, messageID string) (Mes
 	return message, nil
 }
 
+// GetGmailMessageState reads only Gmail message metadata and selected headers.
+// It intentionally does not request the message body so callers can verify
+// labels, recipients, or thread membership without retaining private content.
+func (m *Manager) GetGmailMessageState(ctx context.Context, account, messageID string) (GmailMessageState, error) {
+	messageID = strings.TrimSpace(messageID)
+	if messageID == "" || len(messageID) > 256 || strings.ContainsAny(messageID, "\r\n") {
+		return GmailMessageState{}, errors.New("Gmail message ID is invalid")
+	}
+	client, err := m.GoogleClient(ctx, account)
+	if err != nil {
+		return GmailMessageState{}, err
+	}
+	endpoint, err := url.Parse(m.gmailBase() + "/messages/" + url.PathEscape(messageID))
+	if err != nil {
+		return GmailMessageState{}, err
+	}
+	query := endpoint.Query()
+	query.Set("format", "metadata")
+	for _, name := range []string{"To", "From", "Reply-To", "Subject"} {
+		query.Add("metadataHeaders", name)
+	}
+	endpoint.RawQuery = query.Encode()
+	var response struct {
+		ID       string   `json:"id"`
+		ThreadID string   `json:"threadId"`
+		LabelIDs []string `json:"labelIds"`
+		Payload  struct {
+			Headers []struct {
+				Name  string `json:"name"`
+				Value string `json:"value"`
+			} `json:"headers"`
+		} `json:"payload"`
+	}
+	if err := getJSON(ctx, client, endpoint.String(), &response); err != nil {
+		return GmailMessageState{}, fmt.Errorf("read Gmail message metadata: %w", err)
+	}
+	if response.ID == "" {
+		return GmailMessageState{}, errors.New("Gmail did not return message metadata")
+	}
+	return GmailMessageState{
+		ID: response.ID, ThreadID: response.ThreadID,
+		Labels: append([]string(nil), response.LabelIDs...), LabelsKnown: response.LabelIDs != nil,
+		Headers: headerMap(response.Payload.Headers),
+	}, nil
+}
+
 func (m *Manager) SendEmail(ctx context.Context, account, recipient, subject, body string) (string, error) {
 	return m.SendEmailTo(ctx, account, []string{recipient}, subject, body)
 }

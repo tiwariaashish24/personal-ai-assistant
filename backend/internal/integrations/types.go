@@ -38,6 +38,16 @@ type Message struct {
 	Labels   []string  `json:"labels,omitempty"`
 }
 
+// GmailMessageState contains metadata needed to verify a Gmail action without
+// fetching or retaining the message body.
+type GmailMessageState struct {
+	ID          string            `json:"id"`
+	ThreadID    string            `json:"threadId,omitempty"`
+	Labels      []string          `json:"labels,omitempty"`
+	LabelsKnown bool              `json:"-"`
+	Headers     map[string]string `json:"headers,omitempty"`
+}
+
 type Notification struct {
 	Provider string    `json:"provider"`
 	ID       string    `json:"id"`

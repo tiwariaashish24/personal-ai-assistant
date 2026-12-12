@@ -85,6 +85,40 @@ func TestGmailSearchSendAndArchiveUseGoogleAPI(t *testing.T) {
 	}
 }
 
+func TestGmailMessageStateUsesSelectedMetadataWithoutBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodGet || request.URL.Path != "/gmail/v1/users/me/messages/sent-1" {
+			http.NotFound(writer, request)
+			return
+		}
+		if request.URL.Query().Get("format") != "metadata" {
+			t.Errorf("metadata format = %q", request.URL.Query().Get("format"))
+		}
+		requestedHeaders := request.URL.Query()["metadataHeaders"]
+		for _, expected := range []string{"To", "From", "Reply-To", "Subject"} {
+			found := false
+			for _, value := range requestedHeaders {
+				found = found || value == expected
+			}
+			if !found {
+				t.Errorf("metadataHeaders %q was not requested: %v", expected, requestedHeaders)
+			}
+		}
+		_, _ = writer.Write([]byte(`{"id":"sent-1","threadId":"thread-1","labelIds":["SENT"],"payload":{"headers":[{"name":"To","value":"Bob <bob@example.com>"},{"name":"Subject","value":"Update"}]}}`))
+	}))
+	defer server.Close()
+	manager := newGoogleTestManager(t, server.URL)
+
+	state, err := manager.GetGmailMessageState(context.Background(), "owner@example.com", "sent-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.ID != "sent-1" || state.ThreadID != "thread-1" || !state.LabelsKnown || len(state.Labels) != 1 || state.Labels[0] != "SENT" ||
+		state.Headers["to"] != "Bob <bob@example.com>" || state.Headers["subject"] != "Update" {
+		t.Fatalf("unexpected Gmail metadata: %#v", state)
+	}
+}
+
 func TestGoogleCalendarCreateAndDelete(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.Header.Get("Authorization") != "Bearer test-access" {

@@ -17,6 +17,10 @@ import (
 var sensitiveMessagePattern = regexp.MustCompile(`(?i)\b(?:\d[ -]*?){7,19}\b|\b\d{3}-\d{2}-\d{4}\b`)
 
 func (e *Engine) runGoogleAITool(input, name string, arguments json.RawMessage) (string, error) {
+	return e.runGoogleAIToolContext(context.Background(), input, name, arguments)
+}
+
+func (e *Engine) runGoogleAIToolContext(ctx context.Context, input, name string, arguments json.RawMessage) (string, error) {
 	switch name {
 	case "search_gmail":
 		var args struct {
@@ -38,8 +42,8 @@ func (e *Engine) runGoogleAITool(input, name string, arguments json.RawMessage) 
 			}
 		}
 		prompt := fmt.Sprintf("Search Gmail in account %s for %q?", *args.Account, *args.Query)
-		return e.authorizeGoogleAction(input, *args.Account, "search_email", "*", prompt, false, func() (string, error) {
-			messages, err := e.integrations.SearchEmails(context.Background(), *args.Account, *args.Query, limit)
+		return e.authorizeGoogleActionContext(ctx, input, *args.Account, "search_email", "*", prompt, false, func(opCtx context.Context) (string, error) {
+			messages, err := e.integrations.SearchEmails(opCtx, *args.Account, *args.Query, limit)
 			if err != nil {
 				return "", err
 			}
@@ -57,8 +61,8 @@ func (e *Engine) runGoogleAITool(input, name string, arguments json.RawMessage) 
 			return "", errors.New("account and message_id are required")
 		}
 		prompt := fmt.Sprintf("Read Gmail message %s from %s?", *args.MessageID, *args.Account)
-		return e.authorizeGoogleAction(input, *args.Account, "read_email", "*", prompt, false, func() (string, error) {
-			message, err := e.integrations.ReadEmail(context.Background(), *args.Account, *args.MessageID)
+		return e.authorizeGoogleActionContext(ctx, input, *args.Account, "read_email", "*", prompt, false, func(opCtx context.Context) (string, error) {
+			message, err := e.integrations.ReadEmail(opCtx, *args.Account, *args.MessageID)
 			if err != nil {
 				return "", err
 			}
@@ -94,8 +98,8 @@ func (e *Engine) runGoogleAITool(input, name string, arguments json.RawMessage) 
 			resource = "*"
 		}
 		prompt := fmt.Sprintf("Send email from %s to %s with subject %q?", *args.Account, strings.Join(recipients, ", "), *args.Subject)
-		return e.authorizeGoogleAction(input, *args.Account, "send_email", resource, prompt, forced, func() (string, error) {
-			id, err := e.integrations.SendEmailTo(context.Background(), *args.Account, recipients, *args.Subject, *args.Body)
+		return e.authorizeGoogleActionContext(ctx, input, *args.Account, "send_email", resource, prompt, forced, func(opCtx context.Context) (string, error) {
+			id, err := e.integrations.SendEmailTo(opCtx, *args.Account, recipients, *args.Subject, *args.Body)
 			if err != nil {
 				return "", err
 			}
@@ -116,7 +120,7 @@ func (e *Engine) runGoogleAITool(input, name string, arguments json.RawMessage) 
 		if err := e.ensureGoogleReadAllowed(*args.Account); err != nil {
 			return "", err
 		}
-		original, err := e.integrations.ReadEmail(context.Background(), *args.Account, *args.MessageID)
+		original, err := e.integrations.ReadEmail(ctx, *args.Account, *args.MessageID)
 		if err != nil {
 			return "", err
 		}
@@ -126,8 +130,8 @@ func (e *Engine) runGoogleAITool(input, name string, arguments json.RawMessage) 
 		}
 		resource := strings.ToLower(recipient.Address)
 		prompt := fmt.Sprintf("Reply to %s from %s?", resource, *args.Account)
-		return e.authorizeGoogleAction(input, *args.Account, "reply_email", resource, prompt, containsSensitiveContent(*args.Body), func() (string, error) {
-			id, err := e.integrations.ReplyEmail(context.Background(), *args.Account, *args.MessageID, *args.Body)
+		return e.authorizeGoogleActionContext(ctx, input, *args.Account, "reply_email", resource, prompt, containsSensitiveContent(*args.Body), func(opCtx context.Context) (string, error) {
+			id, err := e.integrations.ReplyEmail(opCtx, *args.Account, *args.MessageID, *args.Body)
 			if err != nil {
 				return "", err
 			}
@@ -152,14 +156,14 @@ func (e *Engine) runGoogleAITool(input, name string, arguments json.RawMessage) 
 		if err := e.ensureGoogleReadAllowed(*args.Account); err != nil {
 			return "", err
 		}
-		original, err := e.integrations.ReadEmail(context.Background(), *args.Account, *args.MessageID)
+		original, err := e.integrations.ReadEmail(ctx, *args.Account, *args.MessageID)
 		if err != nil {
 			return "", err
 		}
 		resource := strings.ToLower(recipient.Address)
 		prompt := fmt.Sprintf("Forward %q to %s from %s?", original.Subject, resource, *args.Account)
-		return e.authorizeGoogleAction(input, *args.Account, "forward_email", resource, prompt, containsSensitiveContent(original.Body), func() (string, error) {
-			id, err := e.integrations.ForwardEmail(context.Background(), *args.Account, *args.MessageID, resource)
+		return e.authorizeGoogleActionContext(ctx, input, *args.Account, "forward_email", resource, prompt, containsSensitiveContent(original.Body), func(opCtx context.Context) (string, error) {
+			id, err := e.integrations.ForwardEmail(opCtx, *args.Account, *args.MessageID, resource)
 			if err != nil {
 				return "", err
 			}
@@ -177,8 +181,8 @@ func (e *Engine) runGoogleAITool(input, name string, arguments json.RawMessage) 
 			return "", errors.New("account and message_id are required")
 		}
 		action := "archive_email"
-		operation := func() (string, error) {
-			if err := e.integrations.ArchiveEmail(context.Background(), *args.Account, *args.MessageID); err != nil {
+		operation := func(opCtx context.Context) (string, error) {
+			if err := e.integrations.ArchiveEmail(opCtx, *args.Account, *args.MessageID); err != nil {
 				return "", err
 			}
 			return "Archived Gmail message " + *args.MessageID + ".", nil
@@ -186,15 +190,15 @@ func (e *Engine) runGoogleAITool(input, name string, arguments json.RawMessage) 
 		prompt := fmt.Sprintf("Archive Gmail message %s from %s?", *args.MessageID, *args.Account)
 		if name == "trash_gmail" {
 			action = "trash_email"
-			operation = func() (string, error) {
-				if err := e.integrations.TrashEmail(context.Background(), *args.Account, *args.MessageID); err != nil {
+			operation = func(opCtx context.Context) (string, error) {
+				if err := e.integrations.TrashEmail(opCtx, *args.Account, *args.MessageID); err != nil {
 					return "", err
 				}
 				return "Moved Gmail message " + *args.MessageID + " to Trash.", nil
 			}
 			prompt = fmt.Sprintf("Move Gmail message %s from %s to Trash?", *args.MessageID, *args.Account)
 		}
-		return e.authorizeGoogleAction(input, *args.Account, action, "*", prompt, action == "trash_email", operation)
+		return e.authorizeGoogleActionContext(ctx, input, *args.Account, action, "*", prompt, action == "trash_email", operation)
 	case "download_gmail_attachment":
 		var args struct {
 			Account     *string `json:"account"`
@@ -213,8 +217,8 @@ func (e *Engine) runGoogleAITool(input, name string, arguments json.RawMessage) 
 			destination = *args.Destination
 		}
 		prompt := fmt.Sprintf("Download attachment %q from Gmail message %s into the LISA workspace?", *args.Filename, *args.MessageID)
-		return e.authorizeGoogleAction(input, *args.Account, "download_attachment", "*", prompt, false, func() (string, error) {
-			attachment, err := e.integrations.DownloadAttachment(context.Background(), *args.Account, *args.MessageID, *args.Filename)
+		return e.authorizeGoogleActionContext(ctx, input, *args.Account, "download_attachment", "*", prompt, false, func(opCtx context.Context) (string, error) {
+			attachment, err := e.integrations.DownloadAttachment(opCtx, *args.Account, *args.MessageID, *args.Filename)
 			if err != nil {
 				return "", err
 			}
@@ -241,8 +245,8 @@ func (e *Engine) runGoogleAITool(input, name string, arguments json.RawMessage) 
 			return "", err
 		}
 		prompt := fmt.Sprintf("Read Google Calendar events for %s?", *args.Account)
-		return e.authorizeGoogleAction(input, *args.Account, "read_calendar", "*", prompt, false, func() (string, error) {
-			events, err := e.integrations.ListCalendarEvents(context.Background(), *args.Account, from, until)
+		return e.authorizeGoogleActionContext(ctx, input, *args.Account, "read_calendar", "*", prompt, false, func(opCtx context.Context) (string, error) {
+			events, err := e.integrations.ListCalendarEvents(opCtx, *args.Account, from, until)
 			if err != nil {
 				return "", err
 			}
@@ -295,13 +299,13 @@ func (e *Engine) runGoogleAITool(input, name string, arguments json.RawMessage) 
 			action = "update_event"
 			prompt = fmt.Sprintf("Update Google Calendar event %q (%s)?", event.Summary, event.ID)
 		}
-		return e.authorizeGoogleAction(input, *args.Account, action, "*", prompt,
-			containsSensitiveContent(event.Summary+"\n"+event.Description+"\n"+event.Location), func() (string, error) {
+		return e.authorizeGoogleActionContext(ctx, input, *args.Account, action, "*", prompt,
+			containsSensitiveContent(event.Summary+"\n"+event.Description+"\n"+event.Location), func(opCtx context.Context) (string, error) {
 				var saved integrations.CalendarEvent
 				if action == "create_event" {
-					saved, err = e.integrations.CreateCalendarEvent(context.Background(), *args.Account, event)
+					saved, err = e.integrations.CreateCalendarEvent(opCtx, *args.Account, event)
 				} else {
-					saved, err = e.integrations.UpdateCalendarEvent(context.Background(), *args.Account, event)
+					saved, err = e.integrations.UpdateCalendarEvent(opCtx, *args.Account, event)
 				}
 				if err != nil {
 					return "", err
@@ -320,8 +324,8 @@ func (e *Engine) runGoogleAITool(input, name string, arguments json.RawMessage) 
 			return "", errors.New("account and event_id are required")
 		}
 		prompt := fmt.Sprintf("Delete Google Calendar event %s from %s?", *args.EventID, *args.Account)
-		return e.authorizeGoogleAction(input, *args.Account, "delete_event", "*", prompt, true, func() (string, error) {
-			if err := e.integrations.DeleteCalendarEvent(context.Background(), *args.Account, *args.EventID); err != nil {
+		return e.authorizeGoogleActionContext(ctx, input, *args.Account, "delete_event", "*", prompt, true, func(opCtx context.Context) (string, error) {
+			if err := e.integrations.DeleteCalendarEvent(opCtx, *args.Account, *args.EventID); err != nil {
 				return "", err
 			}
 			return "Deleted Google Calendar event " + *args.EventID + ".", nil
@@ -331,10 +335,17 @@ func (e *Engine) runGoogleAITool(input, name string, arguments json.RawMessage) 
 	}
 }
 
-func (e *Engine) authorizeGoogleAction(
+func (e *Engine) authorizeGoogleAction(input, account, action, resource, prompt string, forceConfirmation bool, operation func() (string, error)) (string, error) {
+	return e.authorizeGoogleActionContext(context.Background(), input, account, action, resource, prompt, forceConfirmation, func(context.Context) (string, error) {
+		return operation()
+	})
+}
+
+func (e *Engine) authorizeGoogleActionContext(
+	ctx context.Context,
 	input, account, action, resource, prompt string,
 	forceConfirmation bool,
-	operation func() (string, error),
+	operation func(context.Context) (string, error),
 ) (string, error) {
 	account = strings.ToLower(strings.TrimSpace(account))
 	stopped, err := e.integrations.EmergencyStopped()
@@ -369,14 +380,44 @@ func (e *Engine) authorizeGoogleAction(
 		}
 	}
 	if forceConfirmation || decision == integrations.Confirm {
-		return "", e.queueConfirmation(input, prompt, func() (string, error) {
-			return e.executeAndAuditGoogleAction(account, action, resource, operation)
+		return "", e.queueConfirmationContext(ctx, input, prompt, func(approvedCtx context.Context) (string, error) {
+			stopped, checkErr := e.integrations.EmergencyStopped()
+			if checkErr != nil {
+				return "", checkErr
+			}
+			if stopped {
+				return "", e.recordGoogleActionFailure(account, action, resource,
+					errors.New("communication emergency stop is active"), "denied")
+			}
+			currentDecision, checkErr := e.integrations.PermissionFor(integrations.Google, account, action, resource)
+			if checkErr != nil {
+				return "", checkErr
+			}
+			if currentDecision == integrations.Deny {
+				return "", e.recordGoogleActionFailure(account, action, resource,
+					fmt.Errorf("%s is denied by the saved Google permission policy", action), "denied")
+			}
+			if action == "send_email" || action == "reply_email" || action == "forward_email" {
+				contactDecision, exists, permissionErr := e.integrations.AccountPermission(integrations.Google, account, action, resource)
+				if permissionErr != nil {
+					return "", permissionErr
+				}
+				if exists && contactDecision == integrations.Deny {
+					return "", e.recordGoogleActionFailure(account, action, resource,
+						fmt.Errorf("%s to %s is denied by the saved Google permission policy", action, resource), "denied")
+				}
+			}
+			return e.executeAndAuditGoogleAction(account, action, resource, func() (string, error) {
+				return operation(approvedCtx)
+			})
 		})
 	}
 	if decision != integrations.Allow {
 		return "", fmt.Errorf("%s is not allowed by the saved Google permission policy", action)
 	}
-	return e.executeAndAuditGoogleAction(account, action, resource, operation)
+	return e.executeAndAuditGoogleAction(account, action, resource, func() (string, error) {
+		return operation(ctx)
+	})
 }
 
 func (e *Engine) executeAndAuditGoogleAction(
