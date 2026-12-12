@@ -225,6 +225,32 @@ func (e *Engine) tryFastLocalCommand(input string) (Result, bool, error) {
 	return e.tryFastLocalCommandCtx(context.Background(), input)
 }
 
+func (e *Engine) fastDeviceAction(ctx context.Context, input, action, value string) (string, error) {
+	return e.executeAuthorizedOperation(ctx, input, "device_control", "*", "Allow LISA to perform this device action?", false, func(actionCtx context.Context) (string, error) {
+		return runDeviceControlContext(actionCtx, action, value)
+	})
+}
+
+func (e *Engine) fastDeviceScript(ctx context.Context, input, script string, forceConfirmation bool, prompt string) (string, error) {
+	return e.executeAuthorizedOperation(ctx, input, "device_control", "*", prompt, forceConfirmation, func(actionCtx context.Context) (string, error) {
+		return runPowerShellDeviceScriptContext(actionCtx, script)
+	})
+}
+
+func (e *Engine) fastAuthorizedScript(ctx context.Context, input, permission, prompt string, forceConfirmation bool, script string) (string, error) {
+	return e.executeAuthorizedOperation(ctx, input, permission, "*", prompt, forceConfirmation, func(actionCtx context.Context) (string, error) {
+		return runPowerShellDeviceScriptContext(actionCtx, script)
+	})
+}
+
+func (e *Engine) fastUIAction(ctx context.Context, input string, forceConfirmation bool, prompt string, action func(context.Context) (string, error)) (string, error) {
+	return e.executeAuthorizedOperation(ctx, input, "ui_automation", "*", prompt, forceConfirmation, action)
+}
+
+func (e *Engine) fastClipboardAction(ctx context.Context, input string, action func(context.Context) (string, error)) (string, error) {
+	return e.executeAuthorizedOperation(ctx, input, "clipboard", "*", "Allow LISA to access the clipboard?", false, action)
+}
+
 // tryFastLocalCommandCtx handles deterministic voice/desktop commands directly
 // in Go without waiting for an LLM round-trip.
 func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Result, bool, error) {
@@ -302,23 +328,18 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 		powerAction, powerVerb = "restart_pc", "restart"
 	}
 	if powerAction != "" {
-		allowed, err := e.permissionAllowed("device_control", "*")
-		if err != nil {
-			return Result{}, true, err
-		}
-		if !allowed {
-			return Result{}, true, errors.New("device control is not permitted")
-		}
 		prompt := "Are you sure you want to " + powerVerb + " this PC?"
-		if err := e.queueConfirmation(input, prompt, func() (string, error) {
-			return runDeviceControl(powerAction, "")
-		}); err != nil {
+		out, err := e.executeAuthorizedOperation(ctx, input, "device_control", "*", prompt, true, func(actionCtx context.Context) (string, error) {
+			return runDeviceControlContext(actionCtx, powerAction, "")
+		})
+		if err != nil {
 			var required *confirmationRequiredError
 			if errors.As(err, &required) {
 				return Result{Confirmation: required.prompt}, true, nil
 			}
 			return Result{}, true, err
 		}
+		return Result{Output: out}, true, nil
 	}
 
 	// -1. Immediate Stop / Cancel / Abort
@@ -353,7 +374,7 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 			ok = true
 		}
 		if ok {
-			res, err := e.browseInBrowser(browser, targetURL)
+			res, err := e.browseContext(ctx, input, browser, targetURL)
 			return res, true, err
 		}
 	}
@@ -395,7 +416,7 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 			ok = true
 		}
 		if ok {
-			res, err := e.browseInBrowser(browser, targetURL)
+			res, err := e.browseContext(ctx, input, browser, targetURL)
 			return res, true, err
 		}
 	}
@@ -414,8 +435,8 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 				return Result{}, true, err
 			}
 			prompt := fmt.Sprintf("Send this WhatsApp message to %s?\n\n%s", contact, body)
-			output, err := e.runDesktopConfirmed(input, integrations.WhatsAppDesktop, "default", "send_message", contact, prompt, func() (string, error) {
-				if err := client.WhatsAppSend(context.Background(), contact, body); err != nil {
+			output, err := e.runDesktopConfirmedContext(input, integrations.WhatsAppDesktop, "default", "send_message", contact, prompt, func(actionCtx context.Context) (string, error) {
+				if err := client.WhatsAppSend(actionCtx, contact, body); err != nil {
 					return "", err
 				}
 				if e.desktopCtx != nil {
@@ -450,7 +471,7 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 			return Result{Output: "Who should I send the WhatsApp message to?"}, true, nil
 		}
 		if client, err := e.desktopAvailable(desktop.WhatsApp); err == nil && client != nil {
-			output, err := e.openWhatsAppDesktop(ctx, client)
+			output, err := e.openWhatsAppDesktopInput(ctx, input, client)
 			return Result{Output: output}, true, err
 		}
 		return Result{}, true, errors.New("WhatsApp Desktop automation is unavailable; no browser adapter was selected")
@@ -514,8 +535,8 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 				return Result{}, true, cErr
 			}
 			prompt := fmt.Sprintf("Send this WhatsApp message to %s?\n\n%s", lastContact, msgBody)
-			output, sendErr := e.runDesktopConfirmed(cleaned, integrations.WhatsAppDesktop, "default", "send_message", lastContact, prompt, func() (string, error) {
-				if err := client.WhatsAppSend(context.Background(), lastContact, msgBody); err != nil {
+			output, sendErr := e.runDesktopConfirmedContext(cleaned, integrations.WhatsAppDesktop, "default", "send_message", lastContact, prompt, func(actionCtx context.Context) (string, error) {
+				if err := client.WhatsAppSend(actionCtx, lastContact, msgBody); err != nil {
 					return "", err
 				}
 				if e.desktopCtx != nil {
@@ -546,15 +567,13 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 		target := strings.ToLower(rawTarget)
 		switch target {
 		case "desktop", "downloads", "documents", "pictures", "music", "videos", "home":
-			if allowed, err := e.permissionAllowed("device_control", "*"); err == nil && allowed {
-				out, err := runDeviceControl("open_folder", target)
-				if err == nil && e.desktopCtx != nil {
-					if home, hErr := os.UserHomeDir(); hErr == nil {
-						e.desktopCtx.RecordFolder(filepath.Join(home, strings.Title(target)))
-					}
+			out, err := e.fastDeviceAction(ctx, input, "open_folder", target)
+			if err == nil && e.desktopCtx != nil {
+				if home, hErr := os.UserHomeDir(); hErr == nil {
+					e.desktopCtx.RecordFolder(filepath.Join(home, strings.Title(target)))
 				}
-				return Result{Output: out}, true, err
 			}
+			return Result{Output: out}, true, err
 		case "file explorer", "files":
 			target = "explorer"
 		case "task manager":
@@ -564,10 +583,9 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 		case "vs code", "visual studio code":
 			target = "vscode"
 		}
-		if allowed, err := e.permissionAllowed("open_app", "*"); err == nil && allowed {
-			if out, err := e.launchWithDiscovery(ctx, target); err == nil {
-				return Result{Output: out}, true, nil
-			}
+		out, err := e.launchWithDiscoveryInput(ctx, input, target)
+		if err == nil || errors.As(err, new(*confirmationRequiredError)) {
+			return Result{Output: out}, true, err
 		}
 	}
 
@@ -575,18 +593,15 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 	if m := reHinglishOpen.FindStringSubmatch(cleaned); len(m) == 2 {
 		appName := strings.TrimSpace(m[1])
 		if appName != "" {
-			if out, err := e.launchWithDiscovery(ctx, appName); err == nil {
-				return Result{Output: out}, true, nil
-			}
+			out, err := e.launchWithDiscoveryInput(ctx, input, appName)
+			return Result{Output: out}, true, err
 		}
 	}
 	if m := reHinglishClose.FindStringSubmatch(cleaned); len(m) == 2 {
 		appName := strings.TrimSpace(m[1])
 		if appName != "" {
-			if allowed, err := e.permissionAllowed("manage_apps", "*"); err == nil && allowed {
-				out, err := manageApplication("close", appName)
-				return Result{Output: out}, true, err
-			}
+			out, err := e.manageApplicationContext(ctx, input, "close", appName)
+			return Result{Output: out}, true, err
 		}
 	}
 
@@ -594,26 +609,26 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 	switch lower {
 	case "whatsapp":
 		if client, err := e.desktopAvailable(desktop.WhatsApp); err == nil && client != nil {
-			output, err := e.openWhatsAppDesktop(ctx, client)
+			output, err := e.openWhatsAppDesktopInput(ctx, input, client)
 			return Result{Output: output}, true, err
 		}
 		return Result{}, true, errors.New("WhatsApp Desktop automation is unavailable; no browser adapter was selected")
 	case "youtube":
-		_ = e.openURL("https://www.youtube.com")
-		return Result{Output: "Opened YouTube."}, true, nil
+		res, err := e.browseContext(ctx, input, "", "https://www.youtube.com")
+		return res, true, err
 	case "gmail", "calendar", "settings", "downloads":
 		if lower == "downloads" {
-			out, err := runDeviceControl("open_folder", "downloads")
+			out, err := e.fastDeviceAction(ctx, input, "open_folder", "downloads")
 			return Result{Output: out}, true, err
 		}
-		out, err := e.launchWithDiscovery(ctx, lower)
+		out, err := e.launchWithDiscoveryInput(ctx, input, lower)
 		return Result{Output: out}, true, err
 	case "chrome", "brave", "edge", "firefox", "notepad", "calculator", "calc", "vscode", "spotify", "explorer":
 		appName := lower
 		if appName == "calc" {
 			appName = "calculator"
 		}
-		if err := e.launch(appName); err != nil {
+		if err := e.launchAppContext(ctx, input, appName); err != nil {
 			return Result{}, true, fmt.Errorf("open %s: %w", appName, err)
 		}
 		if e.desktopCtx != nil {
@@ -626,7 +641,7 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 	if m := reNavigateSite.FindStringSubmatch(cleaned); len(m) == 2 {
 		site := strings.TrimSpace(m[1])
 		if targetURL, ok := webAppURL(site); ok {
-			res, err := e.browse(targetURL)
+			res, err := e.browseContext(ctx, input, "", targetURL)
 			return res, true, err
 		}
 		if strings.Contains(site, ".") && !strings.Contains(site, " ") {
@@ -634,7 +649,7 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 			if !strings.HasPrefix(strings.ToLower(site), "http") {
 				targetURL = "https://" + site
 			}
-			res, err := e.browse(targetURL)
+			res, err := e.browseContext(ctx, input, "", targetURL)
 			return res, true, err
 		}
 	}
@@ -657,13 +672,11 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 			if appName == "" || strings.EqualFold(appName, "tab") || strings.EqualFold(appName, "this") || strings.EqualFold(appName, "window") {
 				continue
 			}
-			if allowed, err := e.permissionAllowed("manage_apps", "*"); err == nil && allowed {
-				out, err := manageApplication(spec.action, appName)
-				if err == nil && e.desktopCtx != nil && spec.action == "focus" {
-					e.desktopCtx.RecordApp(appName, appName)
-				}
-				return Result{Output: out}, true, err
+			out, err := e.manageApplicationContext(ctx, input, spec.action, appName)
+			if err == nil && e.desktopCtx != nil && spec.action == "focus" {
+				e.desktopCtx.RecordApp(appName, appName)
 			}
+			return Result{Output: out}, true, err
 		}
 	}
 
@@ -676,38 +689,64 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 	if m := reClickTarget.FindStringSubmatch(cleaned); len(m) == 3 && e.desktop != nil && e.desktop.Available() {
 		kind := strings.ToLower(m[1])
 		target := strings.TrimSpace(m[2])
-		out, err := e.desktop.ClickElement(ctx, "", target, "", 0, true)
+		forceConfirmation := containsSensitiveActionWord(target)
+		prompt := ""
+		if forceConfirmation {
+			prompt = "Confirm activating the " + target + " control?"
+		}
+		out, err := e.fastUIAction(ctx, input, forceConfirmation, prompt, func(actionCtx context.Context) (string, error) {
+			return e.desktop.ClickElement(actionCtx, "", target, "", 0, true)
+		})
 		_ = kind
 		return Result{Output: out}, true, err
 	}
 	if m := reTypeText.FindStringSubmatch(cleaned); len(m) == 2 && e.desktop != nil && e.desktop.Available() {
-		verification, err := e.desktop.TypeTextDetailed(ctx, "", "", "", m[1], false)
+		verified := false
+		_, err := e.fastUIAction(ctx, input, false, "", func(actionCtx context.Context) (string, error) {
+			verification, typeErr := e.desktop.TypeTextDetailed(actionCtx, "", "", "", m[1], false)
+			verified = verification.Verified
+			return "", typeErr
+		})
 		if err != nil {
 			return Result{}, true, err
 		}
-		if verification.Verified {
+		if verified {
 			return Result{Output: "Typed text and verified the target value."}, true, nil
 		}
 		return Result{Output: "Text input was dispatched, but the target value could not be verified. Inspect the application before retrying."}, true, nil
 	}
 	if m := rePressKey.FindStringSubmatch(cleaned); len(m) == 2 && e.desktop != nil && e.desktop.Available() {
-		err := e.desktop.PressKeys(ctx, "", strings.ReplaceAll(m[1], " ", "+"))
+		keys := strings.ReplaceAll(m[1], " ", "+")
+		normalizedKeys := strings.NewReplacer(" ", "", "+", "", "-", "", "_", "").Replace(strings.ToLower(keys))
+		forceConfirmation := strings.Contains("|enter|return|delete|backspace|altf4|ctrlw|ctrlshiftw|ctrlshiftdelete|ctrlx|ctrls|ctrlenter|", "|"+normalizedKeys+"|")
+		_, err := e.fastUIAction(ctx, input, forceConfirmation, "Confirm sending this key combination?", func(actionCtx context.Context) (string, error) {
+			return "", e.desktop.PressKeys(actionCtx, "", keys)
+		})
 		if err != nil {
 			return Result{}, true, err
 		}
 		return Result{Output: "Pressed " + m[1] + "."}, true, nil
 	}
 	if m := reCopyText.FindStringSubmatch(cleaned); len(m) == 2 && e.desktop != nil && e.desktop.Available() {
-		if err := e.desktop.ClipboardSet(ctx, m[1]); err != nil {
+		_, err := e.fastClipboardAction(ctx, input, func(actionCtx context.Context) (string, error) {
+			return "", e.desktop.ClipboardSet(actionCtx, m[1])
+		})
+		if err != nil {
 			return Result{}, true, err
 		}
 		return Result{Output: "Copied to clipboard."}, true, nil
 	}
 	if m := rePasteText.FindStringSubmatch(cleaned); len(m) == 2 && e.desktop != nil && e.desktop.Available() {
-		if err := e.desktop.ClipboardSet(ctx, m[1]); err != nil {
-			return Result{}, true, err
-		}
-		if err := e.desktop.PressKeys(ctx, "", "ctrl+v"); err != nil {
+		_, err := e.fastUIAction(ctx, input, false, "", func(actionCtx context.Context) (string, error) {
+			_, clipErr := e.fastClipboardAction(actionCtx, input, func(clipCtx context.Context) (string, error) {
+				return "", e.desktop.ClipboardSet(clipCtx, m[1])
+			})
+			if clipErr != nil {
+				return "", clipErr
+			}
+			return "", e.desktop.PressKeys(actionCtx, "", "ctrl+v")
+		})
+		if err != nil {
 			return Result{}, true, err
 		}
 		return Result{Output: "Pasted text."}, true, nil
@@ -737,10 +776,11 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 	}
 	if m := reSearchGoogle.FindStringSubmatch(cleaned); len(m) == 2 {
 		query := strings.TrimSpace(m[1])
-		if err := e.openURL("https://www.google.com/search?q=" + url.QueryEscape(query)); err != nil {
-			return Result{}, true, err
+		res, err := e.browseContext(ctx, input, "", "https://www.google.com/search?q="+url.QueryEscape(query))
+		if err == nil && res.Output == "" && res.Confirmation == "" {
+			res.Output = "Searching Google for " + query + "."
 		}
-		return Result{Output: "Searching Google for " + query + "."}, true, nil
+		return res, true, err
 	}
 
 	// 4. Quick answers for time & installed apps
@@ -749,7 +789,14 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 		return Result{Output: "The current time is " + time.Now().Format("3:04 PM") + "."}, true, nil
 	case "list installed apps", "installed apps", "discover apps":
 		if e.discovery != nil {
-			apps := e.discovery.Apps(ctx)
+			var apps []desktop.AppEntry
+			_, err := e.executeAuthorizedOperation(ctx, input, "system_access", "*", "Allow LISA to inspect installed applications?", false, func(actionCtx context.Context) (string, error) {
+				apps = e.discovery.Apps(actionCtx)
+				return "", nil
+			})
+			if err != nil {
+				return Result{}, true, err
+			}
 			if len(apps) > 0 {
 				var names []string
 				for i, a := range apps {
@@ -765,25 +812,25 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 
 	// 5. Volume, media, brightness, screenshot, lock, battery, clipboard, desktop shortcuts, Hindi/Hinglish
 	if m := reSetVolume.FindStringSubmatch(cleaned); len(m) == 2 {
-		out, err := runDeviceControl("set_volume", m[1])
+		out, err := e.fastDeviceAction(ctx, input, "set_volume", m[1])
 		return Result{Output: out}, true, err
 	}
 	if m := reSetBrightness.FindStringSubmatch(cleaned); len(m) == 2 {
-		out, err := runDeviceControl("set_brightness", m[1])
+		out, err := e.fastDeviceAction(ctx, input, "set_brightness", m[1])
 		return Result{Output: out}, true, err
 	}
 	switch lower {
 	case "volume up", "increase volume", "increase the volume", "turn up volume", "turn up the volume", "louder", "awaaz badhao", "awaz badhao", "sound badhao":
-		out, err := runDeviceControl("volume_up", "")
+		out, err := e.fastDeviceAction(ctx, input, "volume_up", "")
 		return Result{Output: out}, true, err
 	case "volume down", "decrease volume", "decrease the volume", "turn down volume", "turn down the volume", "quieter", "awaaz kam karo", "awaz kam karo", "sound kam karo":
-		out, err := runDeviceControl("volume_down", "")
+		out, err := e.fastDeviceAction(ctx, input, "volume_down", "")
 		return Result{Output: out}, true, err
 	case "mute", "mute volume", "mute the volume", "mute audio", "awaaz band karo":
-		out, err := runDeviceControl("volume_mute", "")
+		out, err := e.fastDeviceAction(ctx, input, "volume_mute", "")
 		return Result{Output: out}, true, err
 	case "unmute", "unmute volume", "unmute the volume", "unmute audio", "turn off mute":
-		out, err := runDeviceControl("volume_unmute", "")
+		out, err := e.fastDeviceAction(ctx, input, "volume_unmute", "")
 		return Result{Output: out}, true, err
 	case "pause", "pause music", "pause song", "pause video", "pause media", "gaana roko", "music roko":
 		out, err := e.controlMediaPlayback(ctx, "pause", "")
@@ -804,63 +851,84 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 		out, err := e.controlMediaPlayback(ctx, "previous", "")
 		return Result{Output: out}, true, err
 	case "brightness up", "increase brightness":
-		out, err := runDeviceControl("brightness_up", "")
+		out, err := e.fastDeviceAction(ctx, input, "brightness_up", "")
 		return Result{Output: out}, true, err
 	case "brightness down", "decrease brightness":
-		out, err := runDeviceControl("brightness_down", "")
+		out, err := e.fastDeviceAction(ctx, input, "brightness_down", "")
 		return Result{Output: out}, true, err
 	case "take a screenshot", "take screenshot", "screenshot", "screenshot lo":
-		out, err := runDeviceControl("screenshot", "")
+		out, err := e.fastDeviceAction(ctx, input, "screenshot", "")
 		return Result{Output: out}, true, err
 	case "lock screen", "lock my pc", "lock computer":
-		out, err := runDeviceControl("lock_screen", "")
+		out, err := e.fastDeviceAction(ctx, input, "lock_screen", "")
 		return Result{Output: out}, true, err
 	case "battery", "battery status", "check battery":
-		out, err := runDeviceControl("battery_status", "")
+		out, err := e.fastDeviceAction(ctx, input, "battery_status", "")
 		return Result{Output: out}, true, err
 	case "minimize all", "show desktop":
-		_, err := runPowerShellDeviceScript(`(New-Object -ComObject Shell.Application).MinimizeAll()`)
+		_, err := e.fastAuthorizedScript(ctx, input, "ui_automation", "", false, `(New-Object -ComObject Shell.Application).MinimizeAll()`)
 		return Result{Output: "Showing desktop."}, true, err
 	case "switch window":
-		_, err := runPowerShellDeviceScript(`$w = New-Object -ComObject WScript.Shell; $w.SendKeys('%{TAB}')`)
+		_, err := e.fastAuthorizedScript(ctx, input, "ui_automation", "", false, `$w = New-Object -ComObject WScript.Shell; $w.SendKeys('%{TAB}')`)
 		return Result{Output: "Switched window."}, true, err
 	case "new tab":
-		_, err := runPowerShellDeviceScript(`$w = New-Object -ComObject WScript.Shell; $w.SendKeys('^t')`)
+		_, err := e.fastAuthorizedScript(ctx, input, "browser_automation", "Open a new tab in the active browser?", true, `$w = New-Object -ComObject WScript.Shell; $w.SendKeys('^t')`)
 		return Result{Output: "Opened a new tab."}, true, err
 	case "close tab":
-		_, err := runPowerShellDeviceScript(`$w = New-Object -ComObject WScript.Shell; $w.SendKeys('^w')`)
+		_, err := e.fastAuthorizedScript(ctx, input, "browser_automation", "Close the active browser tab? Unsaved changes may be lost.", true, `$w = New-Object -ComObject WScript.Shell; $w.SendKeys('^w')`)
 		return Result{Output: "Closed the tab."}, true, err
 	case "refresh", "refresh page", "reload page":
-		_, err := runPowerShellDeviceScript(`$w = New-Object -ComObject WScript.Shell; $w.SendKeys('{F5}')`)
+		_, err := e.fastAuthorizedScript(ctx, input, "browser_automation", "Reload the active browser page?", true, `$w = New-Object -ComObject WScript.Shell; $w.SendKeys('{F5}')`)
 		return Result{Output: "Refreshed."}, true, err
 	case "copy", "copy this", "copy that":
 		if e.desktop != nil && e.desktop.Available() {
-			err := e.desktop.PressKeys(ctx, "", "ctrl+c")
+			_, err := e.fastUIAction(ctx, input, false, "", func(actionCtx context.Context) (string, error) {
+				_, clipErr := e.fastClipboardAction(actionCtx, input, func(clipCtx context.Context) (string, error) {
+					return "", e.desktop.PressKeys(clipCtx, "", "ctrl+c")
+				})
+				return "", clipErr
+			})
 			return Result{Output: "Copied selection."}, true, err
 		}
 	case "paste", "paste it", "paste that":
 		if e.desktop != nil && e.desktop.Available() {
-			err := e.desktop.PressKeys(ctx, "", "ctrl+v")
+			_, err := e.fastUIAction(ctx, input, false, "", func(actionCtx context.Context) (string, error) {
+				_, clipErr := e.fastClipboardAction(actionCtx, input, func(clipCtx context.Context) (string, error) {
+					return "", e.desktop.PressKeys(clipCtx, "", "ctrl+v")
+				})
+				return "", clipErr
+			})
 			return Result{Output: "Pasted."}, true, err
 		}
 	case "cut":
 		if e.desktop != nil && e.desktop.Available() {
-			err := e.desktop.PressKeys(ctx, "", "ctrl+x")
+			_, err := e.fastUIAction(ctx, input, true, "Cut the selected content?", func(actionCtx context.Context) (string, error) {
+				_, clipErr := e.fastClipboardAction(actionCtx, input, func(clipCtx context.Context) (string, error) {
+					return "", e.desktop.PressKeys(clipCtx, "", "ctrl+x")
+				})
+				return "", clipErr
+			})
 			return Result{Output: "Cut selection."}, true, err
 		}
 	case "redo", "redo that", "redo last action":
 		if e.desktop != nil && e.desktop.Available() {
-			err := e.desktop.PressKeys(ctx, "", "ctrl+y")
+			_, err := e.fastUIAction(ctx, input, false, "", func(actionCtx context.Context) (string, error) {
+				return "", e.desktop.PressKeys(actionCtx, "", "ctrl+y")
+			})
 			return Result{Output: "Redid last action."}, true, err
 		}
 	case "select all", "select everything":
 		if e.desktop != nil && e.desktop.Available() {
-			err := e.desktop.PressKeys(ctx, "", "ctrl+a")
+			_, err := e.fastUIAction(ctx, input, false, "", func(actionCtx context.Context) (string, error) {
+				return "", e.desktop.PressKeys(actionCtx, "", "ctrl+a")
+			})
 			return Result{Output: "Selected all."}, true, err
 		}
 	case "read clipboard", "what is in clipboard", "clipboard":
 		if e.desktop != nil && e.desktop.Available() {
-			txt, err := e.desktop.ClipboardGet(ctx)
+			txt, err := e.fastClipboardAction(ctx, input, func(actionCtx context.Context) (string, error) {
+				return e.desktop.ClipboardGet(actionCtx)
+			})
 			if err != nil {
 				return Result{}, true, err
 			}
@@ -871,24 +939,25 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 		}
 	case "read screen", "screen ocr", "what is on screen":
 		if e.desktop != nil && e.desktop.Available() {
-			ocr, err := e.desktop.RunOCR(ctx, "")
+			ocrText, err := e.executeAuthorizedOperation(ctx, input, "ui_automation", "*", "Allow LISA to read visible text from the screen?", false, func(actionCtx context.Context) (string, error) {
+				ocr, ocrErr := e.desktop.RunOCR(actionCtx, "")
+				return ocr.Text, ocrErr
+			})
 			if err != nil {
 				return Result{}, true, err
 			}
-			return Result{Output: ocr.Text}, true, nil
+			return Result{Output: ocrText}, true, nil
 		}
 	case "active window", "current window":
 		if e.desktop == nil || !e.desktop.Available() {
 			return Result{}, true, errors.New("active window inspection is only available on Windows")
 		}
-		allowed, err := e.permissionAllowed("ui_automation", "*")
-		if err != nil {
-			return Result{}, true, err
-		}
-		if !allowed {
-			return Result{}, true, errors.New("Windows UI Automation is not permitted")
-		}
-		window, err := e.desktop.ActiveWindow(ctx)
+		var window desktop.WindowInfo
+		_, err := e.fastUIAction(ctx, input, false, "", func(actionCtx context.Context) (string, error) {
+			var innerErr error
+			window, innerErr = e.desktop.ActiveWindow(actionCtx)
+			return "", innerErr
+		})
 		if err != nil {
 			return Result{}, true, err
 		}
@@ -897,10 +966,14 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 			Data:   map[string]any{"window": window},
 		}, true, nil
 	case "running apps", "open windows", "list windows":
-		out, err := inspectDesktop("windows", "")
+		out, err := e.executeAuthorizedOperation(ctx, input, "system_access", "*", "Allow LISA to inspect open application windows?", false, func(context.Context) (string, error) {
+			return inspectDesktop("windows", "")
+		})
 		return Result{Output: out}, true, err
 	case "storage", "disk space", "check storage":
-		out, err := inspectDesktop("storage", "")
+		out, err := e.executeAuthorizedOperation(ctx, input, "system_access", "*", "Allow LISA to inspect disk usage?", false, func(context.Context) (string, error) {
+			return inspectDesktop("storage", "")
+		})
 		return Result{Output: out}, true, err
 	}
 
@@ -917,13 +990,25 @@ func (e *Engine) tryContextualCommand(ctx context.Context, cleaned, lower string
 	switch lower {
 	case "open it":
 		if lastFile != "" {
-			if err := e.openURL(lastFile); err != nil {
+			_, err := e.executeAuthorizedOperation(ctx, cleaned, "open_app", "*", "Allow LISA to open the recent file locally?", false, func(actionCtx context.Context) (string, error) {
+				if actionErr := actionCtx.Err(); actionErr != nil {
+					return "", actionErr
+				}
+				return "", e.openURL(lastFile)
+			})
+			if err != nil {
 				return Result{}, true, err
 			}
 			return Result{Output: "Opened " + filepath.Base(lastFile) + "."}, true, nil
 		}
 		if lastFolder != "" {
-			if err := e.openURL(lastFolder); err != nil {
+			_, err := e.executeAuthorizedOperation(ctx, cleaned, "open_app", "*", "Allow LISA to open the recent folder locally?", false, func(actionCtx context.Context) (string, error) {
+				if actionErr := actionCtx.Err(); actionErr != nil {
+					return "", actionErr
+				}
+				return "", e.openURL(lastFolder)
+			})
+			if err != nil {
 				return Result{}, true, err
 			}
 			return Result{Output: "Opened " + lastFolder + "."}, true, nil
@@ -931,17 +1016,23 @@ func (e *Engine) tryContextualCommand(ctx context.Context, cleaned, lower string
 		return Result{Output: "Nothing recent in context to open."}, true, nil
 	case "close this", "close window", "close active window":
 		if e.desktop != nil && e.desktop.Available() {
-			err := e.desktop.WindowAction(ctx, "close", "foreground")
+			_, err := e.fastUIAction(ctx, cleaned, true, "Close the active window? Unsaved work may be lost.", func(actionCtx context.Context) (string, error) {
+				return "", e.desktop.WindowAction(actionCtx, "close", "foreground")
+			})
 			return Result{Output: "Closed active window."}, true, err
 		}
 	case "minimize this", "minimize window":
 		if e.desktop != nil && e.desktop.Available() {
-			err := e.desktop.WindowAction(ctx, "minimize", "foreground")
+			_, err := e.fastUIAction(ctx, cleaned, false, "", func(actionCtx context.Context) (string, error) {
+				return "", e.desktop.WindowAction(actionCtx, "minimize", "foreground")
+			})
 			return Result{Output: "Minimized active window."}, true, err
 		}
 	case "maximize this", "maximize window":
 		if e.desktop != nil && e.desktop.Available() {
-			err := e.desktop.WindowAction(ctx, "maximize", "foreground")
+			_, err := e.fastUIAction(ctx, cleaned, false, "", func(actionCtx context.Context) (string, error) {
+				return "", e.desktop.WindowAction(actionCtx, "maximize", "foreground")
+			})
 			return Result{Output: "Maximized active window."}, true, err
 		}
 	case "open the previous application", "previous application", "previous app", "switch back", "pichla app kholo":
@@ -950,21 +1041,27 @@ func (e *Engine) tryContextualCommand(ctx context.Context, cleaned, lower string
 			target = lastWindow
 		}
 		if target != "" {
-			out, err := e.launchWithDiscovery(ctx, target)
+			out, err := e.launchWithDiscoveryInput(ctx, cleaned, target)
 			return Result{Output: out}, true, err
 		}
 		if e.desktop != nil && e.desktop.Available() {
-			err := e.desktop.PressKeys(ctx, "", "alt+tab")
+			_, err := e.fastUIAction(ctx, cleaned, false, "", func(actionCtx context.Context) (string, error) {
+				return "", e.desktop.PressKeys(actionCtx, "", "alt+tab")
+			})
 			return Result{Output: "Switched to previous application."}, true, err
 		}
 	case "scroll down", "niche scroll karo":
 		if e.desktop != nil && e.desktop.Available() {
-			err := e.desktop.Scroll(ctx, "", "down", 5)
+			_, err := e.fastUIAction(ctx, cleaned, false, "", func(actionCtx context.Context) (string, error) {
+				return "", e.desktop.Scroll(actionCtx, "", "down", 5)
+			})
 			return Result{Output: "Scrolled down."}, true, err
 		}
 	case "scroll up", "upar scroll karo":
 		if e.desktop != nil && e.desktop.Available() {
-			err := e.desktop.Scroll(ctx, "", "up", 5)
+			_, err := e.fastUIAction(ctx, cleaned, false, "", func(actionCtx context.Context) (string, error) {
+				return "", e.desktop.Scroll(actionCtx, "", "up", 5)
+			})
 			return Result{Output: "Scrolled up."}, true, err
 		}
 	case "send it":
@@ -974,8 +1071,8 @@ func (e *Engine) tryContextualCommand(ctx context.Context, cleaned, lower string
 				return Result{}, true, err
 			}
 			prompt := fmt.Sprintf("Send this WhatsApp draft to %s?\n\n%s", lastContact, whatsAppDraft)
-			output, err := e.runDesktopConfirmed(cleaned, integrations.WhatsAppDesktop, "default", "send_message", lastContact, prompt, func() (string, error) {
-				if err := client.WhatsAppSend(context.Background(), lastContact, whatsAppDraft); err != nil {
+			output, err := e.runDesktopConfirmedContext(cleaned, integrations.WhatsAppDesktop, "default", "send_message", lastContact, prompt, func(actionCtx context.Context) (string, error) {
+				if err := client.WhatsAppSend(actionCtx, lastContact, whatsAppDraft); err != nil {
 					return "", err
 				}
 				e.desktopCtx.RecordConversation("WhatsApp", lastContact, lastContact)
@@ -993,12 +1090,23 @@ func (e *Engine) tryContextualCommand(ctx context.Context, cleaned, lower string
 		}
 		return Result{Output: "There is no verified WhatsApp draft to send."}, true, nil
 	case "undo", "undo that", "undo the last action", "undo last action":
-		if act, ok := e.desktopCtx.PopUndo(); ok {
-			out, err := act.Undo()
+		if act, ok := e.desktopCtx.PeekUndo(); ok {
+			out, err := e.executeAuthorizedOperation(ctx, cleaned, "file_operations", "*", "Undo the recent file operation: "+act.Description+"?", false, func(actionCtx context.Context) (string, error) {
+				if err := actionCtx.Err(); err != nil {
+					return "", err
+				}
+				current, exists := e.desktopCtx.PopUndo()
+				if !exists || current.Description != act.Description {
+					return "", errors.New("the pending undo action changed; inspect the task history and retry")
+				}
+				return current.Undo()
+			})
 			return Result{Output: out}, true, err
 		}
 		if e.desktop != nil && e.desktop.Available() {
-			err := e.desktop.PressKeys(ctx, "", "ctrl+z")
+			_, err := e.fastUIAction(ctx, cleaned, true, "Undo the active application's last action?", func(actionCtx context.Context) (string, error) {
+				return "", e.desktop.PressKeys(actionCtx, "", "ctrl+z")
+			})
 			return Result{Output: "Sent Undo (Ctrl+Z)."}, true, err
 		}
 	}
@@ -1006,14 +1114,24 @@ func (e *Engine) tryContextualCommand(ctx context.Context, cleaned, lower string
 	if m := reSelectOrdinal.FindStringSubmatch(cleaned); len(m) == 2 {
 		idx := parseOrdinalIndex(m[1])
 		if idx > 0 && e.desktop != nil && e.desktop.Available() {
-			out, err := e.desktop.SelectOption(ctx, "", "", idx)
+			var out string
+			_, err := e.fastUIAction(ctx, cleaned, false, "", func(actionCtx context.Context) (string, error) {
+				var innerErr error
+				out, innerErr = e.desktop.SelectOption(actionCtx, "", "", idx)
+				return out, innerErr
+			})
 			return Result{Output: out}, true, err
 		}
 	}
 	if m := reSelectOptionNum.FindStringSubmatch(cleaned); len(m) == 2 {
 		idx := parseOrdinalIndex(m[1])
 		if idx > 0 && e.desktop != nil && e.desktop.Available() {
-			out, err := e.desktop.SelectOption(ctx, "", "", idx)
+			var out string
+			_, err := e.fastUIAction(ctx, cleaned, false, "", func(actionCtx context.Context) (string, error) {
+				var innerErr error
+				out, innerErr = e.desktop.SelectOption(actionCtx, "", "", idx)
+				return out, innerErr
+			})
 			return Result{Output: out}, true, err
 		}
 	}

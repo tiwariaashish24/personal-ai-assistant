@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -73,6 +74,16 @@ type Result struct {
 	Data         any
 }
 
+func resultFromOperationError(result Result, err error) (Result, error) {
+	var confirmation *confirmationRequiredError
+	if errors.As(err, &confirmation) {
+		result.Output = ""
+		result.Confirmation = confirmation.prompt
+		return result, nil
+	}
+	return result, err
+}
+
 type Engine struct {
 	root                 string
 	launch               func(string, ...string) error
@@ -82,6 +93,9 @@ type Engine struct {
 	integrations         *integrations.Manager
 	tasks                *TaskManager
 	reminders            *reminders.Store
+	agentTasks           *AgentTaskStore
+	taskEventMu          sync.RWMutex
+	taskEventHandler     func(ScheduledTask)
 	pendingMu            sync.Mutex
 	pending              map[string]pendingAction
 	desktop              *desktop.Client
@@ -91,6 +105,9 @@ type Engine struct {
 	mcpHub               *mcpbridge.Hub
 	screenOverlayHandler func(ScreenOverlayUpdate)
 	scheduler            *CommandScheduler
+	toolRegistry         *ToolRegistry
+	planner              AgentPlanner
+	advancedFileMu       sync.Mutex
 	desktopCtx           *DesktopContext
 	desktopStateMu       sync.Mutex
 	desktopState         *desktopState
@@ -98,13 +115,32 @@ type Engine struct {
 }
 
 func (e *Engine) SetTaskEventHandler(handler func(ScheduledTask)) {
-	if e.scheduler != nil {
-		e.scheduler.SetEventHandler(handler)
+	e.taskEventMu.Lock()
+	e.taskEventHandler = handler
+	e.taskEventMu.Unlock()
+}
+
+func (e *Engine) handleScheduledTaskEvent(task ScheduledTask) {
+	if e.agentTasks != nil {
+		if err := e.agentTasks.SaveScheduledTask(task); err != nil {
+			slog.Error("[TASK] unable to persist task lifecycle", "task_id", task.ID, "error", err)
+		}
+	}
+	e.notifyTaskChanged(task)
+}
+
+func (e *Engine) notifyTaskChanged(task ScheduledTask) {
+	e.taskEventMu.RLock()
+	handler := e.taskEventHandler
+	e.taskEventMu.RUnlock()
+	if handler != nil {
+		handler(task)
 	}
 }
 
 func (e *Engine) CancelAll() int {
 	count := 0
+	count += e.cancelPendingConfirmations()
 	if e.scheduler != nil {
 		count += e.scheduler.CancelAll()
 	}
@@ -118,6 +154,63 @@ func (e *Engine) CancelAll() int {
 		}
 	}
 	return count
+}
+
+func (e *Engine) ListAgentTasks(limit int) ([]AgentTaskRecord, error) {
+	if e.agentTasks == nil {
+		return nil, nil
+	}
+	return e.agentTasks.ListTasks(limit)
+}
+
+func (e *Engine) ListAgentApprovals(limit int) ([]AgentTaskApproval, error) {
+	if e.agentTasks == nil {
+		return nil, nil
+	}
+	return e.agentTasks.ListApprovals(limit)
+}
+
+// AgentDashboardSnapshot exposes persisted task state and registry health without
+// returning raw command text, tool arguments, or execution output.
+type AgentDashboardSnapshot struct {
+	Tasks     []AgentTaskRecord   `json:"tasks"`
+	Approvals []AgentTaskApproval `json:"approvals"`
+	Tools     []ToolHealth        `json:"tools"`
+}
+
+func (e *Engine) AgentDashboardSnapshot(limit int) (AgentDashboardSnapshot, error) {
+	tasks, err := e.ListAgentTasks(limit)
+	if err != nil {
+		return AgentDashboardSnapshot{}, err
+	}
+	approvals, err := e.ListAgentApprovals(limit)
+	if err != nil {
+		return AgentDashboardSnapshot{}, err
+	}
+	if tasks == nil {
+		tasks = make([]AgentTaskRecord, 0)
+	}
+	if approvals == nil {
+		approvals = make([]AgentTaskApproval, 0)
+	}
+	tools := e.ToolHealth()
+	if tools == nil {
+		tools = make([]ToolHealth, 0)
+	}
+	return AgentDashboardSnapshot{Tasks: tasks, Approvals: approvals, Tools: tools}, nil
+}
+
+func (e *Engine) CancelScheduledTask(id string) error {
+	if e == nil || e.scheduler == nil {
+		return errors.New("task scheduler is unavailable")
+	}
+	id = strings.TrimSpace(id)
+	schedulerErr := e.scheduler.CancelTask(id)
+	pendingErr := e.cancelPendingApprovalTask(id)
+	if schedulerErr == nil || pendingErr == nil {
+		return nil
+	}
+	return schedulerErr
 }
 
 func (e *Engine) recordAudit(action, target, decision, status, detail string, latencyMs int64) {
@@ -191,6 +284,13 @@ func New(workspace string) (*Engine, error) {
 		_ = permissionStore.Close()
 		return nil, fmt.Errorf("initialize reminders: %w", err)
 	}
+	agentTaskStore, err := OpenAgentTaskStore(cfg.DBPath)
+	if err != nil {
+		_ = reminderStore.Close()
+		_ = integrationManager.Close()
+		_ = permissionStore.Close()
+		return nil, fmt.Errorf("initialize agent task history: %w", err)
+	}
 	desktopClient := desktop.NewClient()
 	assistant := &Engine{
 		root:         root,
@@ -201,14 +301,23 @@ func New(workspace string) (*Engine, error) {
 		integrations: integrationManager,
 		tasks:        NewTaskManager(),
 		reminders:    reminderStore,
+		agentTasks:   agentTaskStore,
 		desktop:      desktopClient,
 		discovery:    desktop.NewDiscoveryIndex(desktopClient, permissionStore),
 		mediaCtrl:    desktop.NewMediaController(),
 		mediaTracker: &mediaStateTracker{},
-		scheduler:    NewCommandScheduler(nil),
 		desktopCtx:   &DesktopContext{},
 		desktopDone:  make(chan struct{}),
 	}
+	assistant.scheduler = NewCommandScheduler(assistant.handleScheduledTaskEvent)
+	if err := assistant.initializeToolRegistry(); err != nil {
+		_ = assistant.agentTasks.Close()
+		_ = assistant.reminders.Close()
+		_ = assistant.integrations.Close()
+		_ = assistant.permissions.Close()
+		return nil, fmt.Errorf("initialize AI tool registry: %w", err)
+	}
+	assistant.planner = NewAgentPlanner(assistant.ai, cfg.AgentPlannerProvider, cfg.GeminiAPIKey, cfg.GeminiPlannerModel)
 	if hub, hubErr := mcpbridge.NewHub(root); hubErr == nil {
 		assistant.mcpHub = hub
 		assistant.registerBuiltinMCPTools()
@@ -247,6 +356,15 @@ func (e *Engine) ExecuteScheduled(input string, confirmed, skipDedup bool, onDel
 		}
 		return Result{Output: fmt.Sprintf("Stopped %d active task(s).", n), Data: map[string]any{"route": "fast", "cancelled": n}}, nil
 	}
+	if confirmed {
+		if result, found, confirmErr := e.executePendingConfirmation(input); found {
+			e.scheduler.ResolveAwaitingApproval(input, result, confirmErr)
+			return result, confirmErr
+		}
+		if err := e.consumePersistedConfirmation(input); err != nil {
+			return Result{}, err
+		}
+	}
 
 	_, done, entry, err := e.scheduler.Submit(SubmitOptions{
 		Command:     input,
@@ -261,6 +379,11 @@ func (e *Engine) ExecuteScheduled(input string, confirmed, skipDedup bool, onDel
 			return Result{}, err
 		}
 		res, execErr := e.executeWithStreamContext(ctx, input, confirmed, onDelta, task)
+		if execErr == nil && res.Confirmation != "" {
+			if persistErr := e.persistInlineConfirmation(input, task.ID); persistErr != nil {
+				return Result{}, persistErr
+			}
+		}
 		task.TotalMs = time.Since(routeStart).Milliseconds()
 		return res, execErr
 	})
@@ -310,18 +433,32 @@ func (e *Engine) ExecuteStreaming(input string, onDelta func(string) error) (Res
 
 func (e *Engine) ExecuteConfirmed(input string) (Result, error) {
 	if result, found, err := e.executePendingConfirmation(input); found {
+		if e.scheduler != nil {
+			e.scheduler.ResolveAwaitingApproval(input, result, err)
+		}
 		return result, err
+	}
+	if err := e.consumePersistedConfirmation(input); err != nil {
+		return Result{}, err
 	}
 	return e.execute(input, true)
 }
 
 func (e *Engine) CancelConfirmation(input string) {
 	e.pendingMu.Lock()
-	defer e.pendingMu.Unlock()
-	delete(e.pending, input)
+	pending, ok := e.pending[input]
+	if ok {
+		delete(e.pending, input)
+	}
+	e.pendingMu.Unlock()
+	if !ok {
+		return
+	}
+	e.resolvePendingAction(pending, "cancelled")
 }
 
 func (e *Engine) Close() error {
+	e.CancelAll()
 	if e.desktopDone != nil {
 		close(e.desktopDone)
 	}
@@ -333,6 +470,11 @@ func (e *Engine) Close() error {
 	}
 	if e.scheduler != nil {
 		e.scheduler.Close()
+	}
+	if e.agentTasks != nil {
+		if err := e.agentTasks.Close(); err != nil {
+			closeErrors = append(closeErrors, err)
+		}
 	}
 	if e.tasks != nil {
 		e.tasks.Close()
@@ -360,7 +502,13 @@ func (e *Engine) execute(input string, confirmed bool) (Result, error) {
 }
 
 func (e *Engine) executeWithStream(input string, confirmed bool, onDelta func(string) error) (Result, error) {
-	return e.executeWithStreamContext(context.Background(), input, confirmed, onDelta, nil)
+	result, err := e.executeWithStreamContext(context.Background(), input, confirmed, onDelta, nil)
+	if err == nil && result.Confirmation != "" {
+		if persistErr := e.persistInlineConfirmation(input, ""); persistErr != nil {
+			return Result{}, persistErr
+		}
+	}
+	return result, err
 }
 
 func (e *Engine) executeWithStreamContext(ctx context.Context, input string, confirmed bool, onDelta func(string) error, task *ScheduledTask) (Result, error) {
@@ -382,6 +530,17 @@ func (e *Engine) executeWithStreamContext(ctx context.Context, input string, con
 			task.Route = route
 			task.RouteMs = time.Since(routeStart).Milliseconds()
 		}
+	}
+	respondAIOrPlan := func() (Result, error) {
+		if task != nil && shouldUseAutonomousPlanner(originalInput) {
+			setTaskRoute("agent_planner")
+			started := time.Now()
+			result, planErr := e.planAndExecute(ctx, originalInput, task)
+			task.ExecMs = time.Since(started).Milliseconds()
+			return result, planErr
+		}
+		setTaskRoute("ai")
+		return e.respondToAIStreamContext(ctx, originalInput, onDelta)
 	}
 
 	switch strings.ToLower(fields[0]) {
@@ -409,25 +568,22 @@ func (e *Engine) executeWithStreamContext(ctx context.Context, input string, con
 	case "open":
 		if len(fields) == 2 {
 			target := strings.ToLower(fields[1])
-			allowed, err := e.permissionAllowed("open_app", "*")
-			if err != nil {
-				return Result{}, err
-			}
-			if !allowed {
-				return Result{}, errors.New("opening applications is not permitted")
-			}
 			if target == "whatsapp" {
 				client, err := e.desktopAvailable(desktop.WhatsApp)
 				if err != nil {
 					return Result{}, err
 				}
-				out, err := e.openWhatsAppDesktop(ctx, client)
+				out, err := e.openWhatsAppDesktopInput(ctx, originalInput, client)
 				setTaskRoute("fast")
-				return Result{Output: out}, err
+				return resultFromOperationError(Result{Output: out}, err)
 			}
 			if isSupportedApp(target) {
-				if err := e.launch(target); err != nil {
-					return Result{}, fmt.Errorf("open %s: %w", target, err)
+				if err := e.launchAppContext(ctx, originalInput, target); err != nil {
+					result, resultErr := resultFromOperationError(Result{}, err)
+					if resultErr != nil {
+						return Result{}, fmt.Errorf("open %s: %w", target, resultErr)
+					}
+					return result, nil
 				}
 				e.desktopCtx.RecordApp(target, target)
 				setTaskRoute("fast")
@@ -435,7 +591,7 @@ func (e *Engine) executeWithStreamContext(ctx context.Context, input string, con
 			}
 			if siteURL, ok := webAppURL(target); ok {
 				setTaskRoute("fast")
-				res, err := e.browse(siteURL)
+				res, err := e.browseContext(ctx, originalInput, "", siteURL)
 				if err == nil {
 					e.desktopCtx.RecordApp(target, siteURL)
 				}
@@ -444,35 +600,46 @@ func (e *Engine) executeWithStreamContext(ctx context.Context, input string, con
 			// Dynamic discovery for installed apps when present (skip automatic PowerShell scan in test mode)
 			if e.discovery != nil {
 				if entry, ok := e.discovery.FindCachedApp(fields[1]); ok {
-					if out, lErr := e.launchWithDiscovery(ctx, entry.Name); lErr == nil {
+					if out, lErr := e.launchWithDiscoveryInput(ctx, originalInput, entry.Name); lErr == nil {
 						setTaskRoute("discovery")
 						return Result{Output: out}, nil
+					} else {
+						result, resultErr := resultFromOperationError(Result{Output: out}, lErr)
+						if resultErr == nil {
+							return result, nil
+						}
+						return Result{}, resultErr
 					}
 				} else if os.Getenv("LISA_DISABLE_DESKTOP_WATCHER") == "" {
-					if out, lErr := e.launchWithDiscovery(ctx, fields[1]); lErr == nil {
+					if out, lErr := e.launchWithDiscoveryInput(ctx, originalInput, fields[1]); lErr == nil {
 						setTaskRoute("discovery")
 						return Result{Output: out}, nil
+					} else {
+						result, resultErr := resultFromOperationError(Result{Output: out}, lErr)
+						if resultErr == nil {
+							return result, nil
+						}
+						return Result{}, resultErr
 					}
 				}
 			}
 			if fastRes, handled, fErr := e.tryFastLocalCommandCtx(ctx, originalInput); handled {
 				setTaskRoute("fast")
-				return fastRes, fErr
+				return resultFromOperationError(fastRes, fErr)
 			}
 			return Result{}, fmt.Errorf("application %q is not installed or supported", fields[1])
 		}
 		if fastRes, handled, fErr := e.tryFastLocalCommandCtx(ctx, originalInput); handled {
 			setTaskRoute("fast")
-			return fastRes, fErr
+			return resultFromOperationError(fastRes, fErr)
 		}
-		setTaskRoute("ai")
-		return e.respondToAIStream(originalInput, onDelta)
+		return respondAIOrPlan()
 	case "browse":
 		if len(fields) == 2 {
-			return e.browse(fields[1])
+			return e.browseContext(ctx, originalInput, "", fields[1])
 		}
 		if len(fields) == 3 {
-			return e.browseInBrowser(fields[1], fields[2])
+			return e.browseContext(ctx, originalInput, fields[1], fields[2])
 		}
 		return Result{}, errors.New("usage: browse [browser] <http(s)-url>")
 	case "list":
@@ -492,22 +659,22 @@ func (e *Engine) executeWithStreamContext(ctx context.Context, input string, con
 	case "create":
 		if len(fields) < 3 || (len(fields) > 3 && originalInput == input) ||
 			(len(fields) > 1 && (strings.EqualFold(fields[1], "a") || strings.EqualFold(fields[1], "an") || strings.EqualFold(fields[1], "the"))) {
-			return e.respondToAIStream(originalInput, onDelta)
+			return respondAIOrPlan()
 		}
 		return e.create(fields[1], strings.Join(fields[2:], " "))
 	case "read":
 		if len(fields) != 2 {
-			return e.respondToAIStream(originalInput, onDelta)
+			return respondAIOrPlan()
 		}
 		return e.read(fields[1])
 	case "append":
 		if len(fields) < 3 || (len(fields) > 3 && originalInput == input) {
-			return e.respondToAIStream(originalInput, onDelta)
+			return respondAIOrPlan()
 		}
 		return e.append(fields[1], strings.Join(fields[2:], " "))
 	case "delete":
 		if len(fields) != 2 {
-			return e.respondToAIStream(originalInput, onDelta)
+			return respondAIOrPlan()
 		}
 		return e.delete(fields[1], confirmed)
 	case "trash":
@@ -599,7 +766,7 @@ func (e *Engine) executeWithStreamContext(ctx context.Context, input string, con
 		return e.managePermission(fields)
 	case "system":
 		if len(fields) != 1 {
-			return e.respondToAIStream(originalInput, onDelta)
+			return respondAIOrPlan()
 		}
 		allowed, err := e.permissionAllowed("system_monitor", "*")
 		if err != nil {
@@ -610,7 +777,7 @@ func (e *Engine) executeWithStreamContext(ctx context.Context, input string, con
 		}
 		return Result{Output: systemSummary(platformStats())}, nil
 	case "whatsapp":
-		return e.whatsappCommand(fields, confirmed)
+		return e.whatsappCommand(fields, confirmed, originalInput)
 	case "outlook":
 		return e.outlookCommand(fields, confirmed)
 	case "media":
@@ -630,13 +797,12 @@ func (e *Engine) executeWithStreamContext(ctx context.Context, input string, con
 			if task != nil {
 				task.ExecMs = time.Since(execStart).Milliseconds()
 			}
-			return fastRes, err
+			return resultFromOperationError(fastRes, err)
 		}
 		if e.ai == nil {
 			return Result{}, fmt.Errorf("%w: %s (type help for commands)", ErrUnknownCommand, fields[0])
 		}
-		setTaskRoute("ai")
-		res, err := e.respondToAIStream(originalInput, onDelta)
+		res, err := respondAIOrPlan()
 		if task != nil {
 			task.ExecMs = time.Since(execStart).Milliseconds()
 		}
@@ -645,6 +811,16 @@ func (e *Engine) executeWithStreamContext(ctx context.Context, input string, con
 }
 
 func (e *Engine) permissionAllowed(action, resource string) (bool, error) {
+	return e.permissionAllowedContext(context.Background(), action, resource)
+}
+
+func (e *Engine) permissionAllowedContext(ctx context.Context, action, resource string) (bool, error) {
+	if permissionApprovedByRegistry(ctx, action, resource) {
+		return true, nil
+	}
+	if e == nil || e.permissions == nil {
+		return false, errors.New("permission manager is unavailable")
+	}
 	decision, err := e.permissions.Decision(action, resource)
 	if err != nil {
 		return false, err
@@ -657,6 +833,68 @@ func (e *Engine) permissionAllowed(action, resource string) (bool, error) {
 	default:
 		return false, nil
 	}
+}
+
+// executeAuthorizedOperation is the common authorization boundary for direct
+// command, scheduled, and tool execution. Confirmation decisions are persisted
+// through the existing approval queue and rechecked against the saved policy
+// before the operation is allowed to run.
+func (e *Engine) executeAuthorizedOperation(
+	ctx context.Context,
+	input, action, resource, prompt string,
+	forceConfirmation bool,
+	execute func(context.Context) (string, error),
+) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if execute == nil {
+		return "", errors.New("authorized operation is unavailable")
+	}
+	if permissionApprovedByRegistry(ctx, action, resource) {
+		return execute(ctx)
+	}
+	if e == nil || e.permissions == nil {
+		return "", errors.New("permission manager is unavailable")
+	}
+	decision, err := e.permissions.Decision(action, resource)
+	if err != nil {
+		return "", err
+	}
+	if decision != permissions.Allow && decision != permissions.Confirm {
+		slog.Info("[AUTH] operation denied", "action", action, "resource", resource, "decision", decision)
+		return "", fmt.Errorf("%s is not permitted", action)
+	}
+	if decision == permissions.Allow && !forceConfirmation {
+		slog.Info("[AUTH] operation authorized", "action", action, "resource", resource, "decision", decision)
+		return execute(ctx)
+	}
+	if strings.TrimSpace(input) == "" {
+		input = action + " " + resource
+	}
+	if strings.TrimSpace(prompt) == "" {
+		prompt = "Allow LISA to perform " + action + " on " + resource + "?"
+	}
+	slog.Info("[AUTH] operation requires approval", "action", action, "resource", resource, "decision", decision)
+	return "", e.queueConfirmationContext(ctx, input, prompt, func(approvedCtx context.Context) (string, error) {
+		if e.permissions == nil {
+			return "", errors.New("permission manager is unavailable")
+		}
+		current, checkErr := e.permissions.Decision(action, resource)
+		if checkErr != nil {
+			return "", checkErr
+		}
+		if current == permissions.Deny {
+			return "", fmt.Errorf("%s was denied while awaiting confirmation", action)
+		}
+		approvedCtx = context.WithValue(approvedCtx, registeredPermissionApprovalKey{}, registeredPermissionApproval{
+			Action: action, Resource: resource,
+		})
+		return execute(approvedCtx)
+	})
 }
 
 func (e *Engine) listPermissions() (Result, error) {
@@ -1023,16 +1261,46 @@ func (e *Engine) respondToAI(input string) (Result, error) {
 }
 
 func (e *Engine) respondToAIStream(input string, onDelta func(string) error) (Result, error) {
+	return e.respondToAIStreamContext(context.Background(), input, onDelta)
+}
+
+func (e *Engine) respondToAIStreamContext(ctx context.Context, input string, onDelta func(string) error) (Result, error) {
 	if e.ai == nil {
 		return Result{}, fmt.Errorf("%w: type help for commands", ErrUnknownCommand)
 	}
-	reply, err := e.ai.respondStreaming(input, func(name string, arguments json.RawMessage) (string, error) {
-		return e.runAITool(input, name, arguments)
+	reply, err := e.ai.respondStreamingContext(ctx, input, func(name string, arguments json.RawMessage) (string, error) {
+		result, err := e.toolRegistry.ExecuteWithVerification(ctx, input, name, arguments)
+		if err != nil {
+			var attempted *ToolExecutionAttemptError
+			if errors.As(err, &attempted) {
+				return "", &ToolOutcomeBoundaryError{
+					Tool: name, Status: "unverified", Attempted: true, Cause: err,
+				}
+			}
+			return "", err
+		}
+		if result.Verification.Status != "verified" && result.Verification.Status != "observed" {
+			return "", &ToolOutcomeBoundaryError{
+				Tool: name, Status: result.Verification.Status, Summary: result.Verification.Summary, Attempted: true,
+			}
+		}
+		encoded, err := json.Marshal(result)
+		if err != nil {
+			return "", fmt.Errorf("encode verified tool result: %w", err)
+		}
+		return string(encoded), nil
 	}, onDelta)
 	if err != nil {
 		var confirmation *confirmationRequiredError
 		if errors.As(err, &confirmation) {
 			return Result{Confirmation: confirmation.prompt}, nil
+		}
+		var outcome *ToolOutcomeBoundaryError
+		if errors.As(err, &outcome) {
+			return Result{
+				Output: outcome.UserMessage(),
+				Data:   map[string]any{"verification": outcome.Status, "tool": outcome.Tool},
+			}, outcome
 		}
 		return Result{}, err
 	}
@@ -1040,6 +1308,10 @@ func (e *Engine) respondToAIStream(input string, onDelta func(string) error) (Re
 }
 
 func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (string, error) {
+	return e.runAIToolContext(context.Background(), input, name, arguments)
+}
+
+func (e *Engine) runAIToolContext(ctx context.Context, input, name string, arguments json.RawMessage) (string, error) {
 	switch name {
 	case "open_app":
 		var args struct {
@@ -1065,13 +1337,13 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 			launchArgs = append(launchArgs, directory)
 		}
 		if isSupportedApp(app) {
-			if err := e.launch(app, launchArgs...); err != nil {
+			if err := e.launchAppContext(ctx, input, app, launchArgs...); err != nil {
 				return "", fmt.Errorf("open %s: %w", app, err)
 			}
 			e.desktopCtx.RecordApp(app, app)
 			return "Opening " + app + ".", nil
 		}
-		return e.launchWithDiscovery(context.Background(), *args.App, launchArgs...)
+		return e.launchWithDiscoveryInput(ctx, input, *args.App, launchArgs...)
 	case "open_website":
 		var args struct {
 			URL     *string `json:"url"`
@@ -1087,7 +1359,7 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 		if args.Browser != nil {
 			browser = *args.Browser
 		}
-		result, err := e.browseInBrowser(browser, *args.URL)
+		result, err := e.browseContext(ctx, input, browser, *args.URL)
 		return result.Output, err
 	case "device_control":
 		var args struct {
@@ -1100,7 +1372,7 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 		if args.Action == nil {
 			return "", errors.New("action is required")
 		}
-		allowed, err := e.permissionAllowed("device_control", "*")
+		allowed, err := e.permissionAllowedContext(ctx, "device_control", "*")
 		if err != nil {
 			return "", err
 		}
@@ -1109,19 +1381,25 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 		}
 		if *args.Action == "shutdown_pc" || *args.Action == "restart_pc" {
 			action := *args.Action
+			if permissionApprovedByRegistry(ctx, "device_control", "*") {
+				return runDeviceControlContext(ctx, action, "")
+			}
 			verb := "shut down"
 			if action == "restart_pc" {
 				verb = "restart"
 			}
-			return "", e.queueConfirmation(input, "Are you sure you want to "+verb+" this PC?", func() (string, error) {
-				return runDeviceControl(action, "")
+			return "", e.queueConfirmationContext(ctx, input, "Are you sure you want to "+verb+" this PC?", func(actionCtx context.Context) (string, error) {
+				if err := actionCtx.Err(); err != nil {
+					return "", err
+				}
+				return runDeviceControlContext(actionCtx, action, "")
 			})
 		}
 		value := ""
 		if args.Value != nil {
 			value = *args.Value
 		}
-		return runDeviceControl(*args.Action, value)
+		return runDeviceControlContext(ctx, *args.Action, value)
 	case "inspect_desktop":
 		var args struct {
 			Kind   *string `json:"kind"`
@@ -1133,7 +1411,7 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 		if args.Kind == nil {
 			return "", errors.New("kind is required")
 		}
-		allowed, err := e.permissionAllowed("system_access", "*")
+		allowed, err := e.permissionAllowedContext(ctx, "system_access", "*")
 		if err != nil {
 			return "", err
 		}
@@ -1156,7 +1434,7 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 		if args.Action == nil {
 			return "", errors.New("action is required")
 		}
-		allowed, err := e.permissionAllowed("manage_apps", "*")
+		allowed, err := e.permissionAllowedContext(ctx, "manage_apps", "*")
 		if err != nil {
 			return "", err
 		}
@@ -1168,11 +1446,11 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 			appName = *args.AppName
 		}
 		if strings.EqualFold(*args.Action, "launch") && appName != "" {
-			return e.launchWithDiscovery(context.Background(), appName)
+			return e.launchWithDiscoveryInput(ctx, input, appName)
 		}
-		return manageApplication(*args.Action, appName)
+		return e.manageApplicationContext(ctx, input, *args.Action, appName)
 	case "ui_automate":
-		return e.runUIAutomateTool(input, arguments)
+		return e.runUIAutomateToolContext(ctx, input, arguments)
 	case "manage_files_advanced":
 		var args struct {
 			Action      *string `json:"action"`
@@ -1186,7 +1464,7 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 		if args.Action == nil {
 			return "", errors.New("action is required")
 		}
-		allowed, err := e.permissionAllowed("file_operations", "*")
+		allowed, err := e.permissionAllowedContext(ctx, "file_operations", "*")
 		if err != nil {
 			return "", err
 		}
@@ -1203,7 +1481,7 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 		if args.Pattern != nil {
 			pat = *args.Pattern
 		}
-		return e.runAdvancedFileOp(*args.Action, src, dst, pat)
+		return e.runAdvancedFileOpContext(ctx, *args.Action, src, dst, pat)
 	case "run_terminal_command":
 		var args struct {
 			Command  *string `json:"command"`
@@ -1220,14 +1498,14 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 		if elevated {
 			permAction = "admin_elevation"
 		}
-		allowed, err := e.permissionAllowed(permAction, "*")
+		allowed, err := e.permissionAllowedContext(ctx, permAction, "*")
 		if err != nil {
 			return "", err
 		}
 		if !allowed {
 			return fmt.Sprintf("%s is not permitted.", permAction), nil
 		}
-		return e.runTerminalCommand(*args.Command, elevated)
+		return e.runTerminalCommandContext(ctx, *args.Command, elevated)
 	case "manage_permissions":
 		var args struct {
 			Action   *string `json:"action"`
@@ -1257,7 +1535,7 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 			return "", fmt.Errorf("unsupported manage_permissions action %q", *args.Action)
 		}
 	case "send_whatsapp", "send_sms":
-		return e.runMessagingAITool(input, name, arguments)
+		return e.runMessagingAIToolContext(ctx, input, name, arguments)
 	case "create_file":
 		var args struct {
 			File *string `json:"file"`
@@ -1272,7 +1550,7 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 		if args.Text == nil {
 			return "", errors.New("text is required")
 		}
-		result, err := e.create(*args.File, *args.Text)
+		result, err := e.createContext(ctx, *args.File, *args.Text)
 		return result.Output, err
 	case "read_file":
 		var args struct {
@@ -1284,7 +1562,7 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 		if args.File == nil || *args.File == "" {
 			return "", errors.New("file is required")
 		}
-		result, err := e.read(*args.File)
+		result, err := e.readContext(ctx, *args.File)
 		return result.Output, err
 	case "list_files":
 		var args struct {
@@ -1309,7 +1587,7 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 		if args.Directory == nil || *args.Directory == "" {
 			return "", errors.New("directory is required")
 		}
-		result, err := e.createDirectory(*args.Directory)
+		result, err := e.createDirectoryContext(ctx, *args.Directory)
 		return result.Output, err
 	case "append_file":
 		var args struct {
@@ -1325,7 +1603,7 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 		if args.Text == nil {
 			return "", errors.New("text is required")
 		}
-		result, err := e.append(*args.File, *args.Text)
+		result, err := e.appendContext(ctx, *args.File, *args.Text)
 		return result.Output, err
 	case "create_react_project":
 		var args struct {
@@ -1337,13 +1615,13 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 		if args.ProjectName == nil {
 			return "", errors.New("project_name is required")
 		}
-		return e.startReactProject(*args.ProjectName)
+		return e.createReactProjectContext(ctx, *args.ProjectName)
 	case "system_info":
 		var args struct{}
 		if err := decodeToolArguments(arguments, &args); err != nil {
 			return "", err
 		}
-		allowed, err := e.permissionAllowed("system_monitor", "*")
+		allowed, err := e.permissionAllowedContext(ctx, "system_monitor", "*")
 		if err != nil {
 			return "", err
 		}
@@ -1366,14 +1644,14 @@ func (e *Engine) runAITool(input, name string, arguments json.RawMessage) (strin
 	case "search_gmail", "read_gmail_message", "send_gmail", "reply_gmail", "forward_gmail",
 		"archive_gmail", "trash_gmail", "download_gmail_attachment", "list_google_calendar",
 		"create_google_event", "update_google_event", "delete_google_event":
-		return e.runGoogleAITool(input, name, arguments)
+		return e.runGoogleAIToolContext(ctx, input, name, arguments)
 	case "whatsapp_desktop", "outlook_desktop":
-		return e.runDesktopAITool(input, name, arguments)
+		return e.runDesktopAIToolContext(ctx, input, name, arguments)
 	case "media_control":
-		return e.runMediaAITool(arguments)
+		return e.runMediaAIToolContext(ctx, arguments)
 	default:
 		if e.mcpHub != nil {
-			if out, err := e.mcpHub.CallTool(context.Background(), name, arguments); err == nil {
+			if out, err := e.mcpHub.CallTool(ctx, name, arguments); err == nil {
 				return out, nil
 			} else if strings.HasPrefix(name, "browser_") {
 				return "", err
@@ -1409,11 +1687,15 @@ func (e *Engine) workspaceDirectory(name string) (string, error) {
 }
 
 func (e *Engine) createReactProject(name string) (string, error) {
-	name, projectPath, err := e.prepareReactProject(name)
+	return e.createReactProjectContext(context.Background(), name)
+}
+
+func (e *Engine) createReactProjectContext(ctx context.Context, name string) (string, error) {
+	name, projectPath, err := e.prepareReactProjectContext(ctx, name)
 	if err != nil {
 		return "", err
 	}
-	return e.createReactProjectFiles(context.Background(), name, projectPath)
+	return e.createReactProjectFiles(ctx, name, projectPath)
 }
 
 func (e *Engine) startReactProject(name string) (string, error) {
@@ -1431,11 +1713,15 @@ func (e *Engine) startReactProject(name string) (string, error) {
 }
 
 func (e *Engine) prepareReactProject(name string) (string, string, error) {
+	return e.prepareReactProjectContext(context.Background(), name)
+}
+
+func (e *Engine) prepareReactProjectContext(ctx context.Context, name string) (string, string, error) {
 	name, err := normalizeReactProjectName(name)
 	if err != nil {
 		return "", "", err
 	}
-	allowed, err := e.permissionAllowed("create_file", e.root)
+	allowed, err := e.permissionAllowedContext(ctx, "create_file", e.root)
 	if err != nil {
 		return "", "", err
 	}
@@ -1653,20 +1939,28 @@ func normalizeHindiCommand(input string) string {
 }
 
 func (e *Engine) create(name, content string) (Result, error) {
-	return e.createBytes(name, []byte(content))
+	return e.createContext(context.Background(), name, content)
+}
+
+func (e *Engine) createContext(ctx context.Context, name, content string) (Result, error) {
+	return e.createBytesContext(ctx, name, []byte(content))
 }
 
 func (e *Engine) createBytes(name string, content []byte) (Result, error) {
-	allowed, err := e.permissionAllowed("create_file", e.root)
+	return e.createBytesContext(context.Background(), name, content)
+}
+
+func (e *Engine) createBytesContext(ctx context.Context, name string, content []byte) (Result, error) {
+	allowed, err := e.permissionAllowedContext(ctx, "create_file", e.root)
 	if err != nil {
-		return Result{}, err
+		return Result{}, &ToolPreconditionError{Code: "permission_check_failed", Err: err}
 	}
 	if !allowed {
-		return Result{}, errors.New("creating files is not permitted in this workspace")
+		return Result{}, &ToolPreconditionError{Code: "permission_denied", Err: errors.New("creating files is not permitted in this workspace")}
 	}
 	path, err := e.newFilePath(name)
 	if err != nil {
-		return Result{}, err
+		return Result{}, &ToolPreconditionError{Code: "path_invalid", Err: err}
 	}
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
 	if err != nil {
@@ -1699,6 +1993,10 @@ func (e *Engine) createBytes(name string, content []byte) (Result, error) {
 }
 
 func (e *Engine) read(name string) (Result, error) {
+	return e.readContext(context.Background(), name)
+}
+
+func (e *Engine) readContext(_ context.Context, name string) (Result, error) {
 	path, err := e.readableFilePath(name)
 	if err != nil {
 		return Result{}, err
@@ -1756,10 +2054,41 @@ func (e *Engine) listFiles(directory string) (Result, error) {
 }
 
 func (e *Engine) browse(value string) (Result, error) {
-	return e.browseInBrowser("", value)
+	return e.browseContext(context.Background(), "browse "+value, "", value)
 }
 
 func (e *Engine) browseInBrowser(browser, value string) (Result, error) {
+	return e.browseContext(context.Background(), "browse "+browser+" "+value, browser, value)
+}
+
+func (e *Engine) browseContext(ctx context.Context, input, browser, value string) (Result, error) {
+	var result Result
+	prompt := "Allow LISA to open this webpage?"
+	if browser = strings.TrimSpace(browser); browser != "" {
+		prompt = "Allow LISA to open this webpage in " + browser + "?"
+	}
+	output, err := e.executeAuthorizedOperation(ctx, input, "open_app", "*", prompt, false, func(actionCtx context.Context) (string, error) {
+		opened, openErr := e.browseInBrowserAuthorized(actionCtx, browser, value)
+		if openErr != nil {
+			return "", openErr
+		}
+		result = opened
+		return opened.Output, nil
+	})
+	if err != nil {
+		var confirmation *confirmationRequiredError
+		if errors.As(err, &confirmation) {
+			return Result{Confirmation: confirmation.prompt}, nil
+		}
+		return Result{}, err
+	}
+	if result.Output == "" {
+		result.Output = output
+	}
+	return result, nil
+}
+
+func (e *Engine) browseInBrowserAuthorized(ctx context.Context, browser, value string) (Result, error) {
 	target, err := url.ParseRequestURI(value)
 	if err != nil || target.Host == "" || target.User != nil {
 		return Result{}, errors.New("URL must be an absolute HTTP or HTTPS address")
@@ -1784,7 +2113,11 @@ func (e *Engine) browseInBrowser(browser, value string) (Result, error) {
 }
 
 func (e *Engine) createDirectory(name string) (Result, error) {
-	allowed, err := e.permissionAllowed("create_file", e.root)
+	return e.createDirectoryContext(context.Background(), name)
+}
+
+func (e *Engine) createDirectoryContext(ctx context.Context, name string) (Result, error) {
+	allowed, err := e.permissionAllowedContext(ctx, "create_file", e.root)
 	if err != nil {
 		return Result{}, err
 	}
@@ -1810,7 +2143,11 @@ func (e *Engine) createDirectory(name string) (Result, error) {
 }
 
 func (e *Engine) append(name, content string) (Result, error) {
-	allowed, err := e.permissionAllowed("append_file", e.root)
+	return e.appendContext(context.Background(), name, content)
+}
+
+func (e *Engine) appendContext(ctx context.Context, name, content string) (Result, error) {
+	allowed, err := e.permissionAllowedContext(ctx, "append_file", e.root)
 	if err != nil {
 		return Result{}, err
 	}
