@@ -96,6 +96,7 @@ public static class LisaWin32 {
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr hWnd);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
@@ -294,6 +295,7 @@ public static class LisaWin32 {
     public long pid;
     public string title;
     public bool minimized;
+    public bool maximized;
     public bool foreground;
     public int x, y, width, height;
   }
@@ -318,6 +320,7 @@ public static class LisaWin32 {
         pid = (long)pid,
         title = title,
         minimized = IsIconic(hWnd),
+        maximized = IsZoomed(hWnd),
         foreground = (hWnd == fg),
         x = r.Left, y = r.Top,
         width = r.Right - r.Left,
@@ -435,19 +438,37 @@ function Get-Rect($el) {
 }
 
 function Invoke-Element($el) {
-  try {
-    $pattern = $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-    if ($pattern) { $pattern.Invoke(); return $true }
-  } catch {}
+	$pattern = $null
+	try { $pattern = $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern) } catch {}
+	if ($pattern) {
+		try { $pattern.Invoke(); return $true }
+		catch { throw 'UIA_ACTION_OUTCOME_UNKNOWN: the accessible action may have been dispatched; inspect the window before retrying' }
+	}
   $rect = Get-Rect $el
   if ($rect -and $rect.Width -gt 0 -and $rect.Height -gt 0) {
-    try {
-      [LisaMouse]::Click([int]($rect.X + $rect.Width / 2), [int]($rect.Y + $rect.Height / 2))
-      return $true
-    } catch {}
+		try { [LisaMouse]::Click([int]($rect.X + $rect.Width / 2), [int]($rect.Y + $rect.Height / 2)); return $true }
+		catch { throw 'UIA_ACTION_OUTCOME_UNKNOWN: the pointer action may have been dispatched; inspect the window before retrying' }
   }
-  try { $el.SetFocus(); Start-Sleep -Milliseconds 100; [System.Windows.Forms.SendKeys]::SendWait("{ENTER}"); return $true } catch {}
+	try { $el.SetFocus() } catch { return $false }
+	try { Start-Sleep -Milliseconds 100; [System.Windows.Forms.SendKeys]::SendWait("{ENTER}"); return $true }
+	catch { throw 'UIA_ACTION_OUTCOME_UNKNOWN: the keyboard action may have been dispatched; inspect the window before retrying' }
   return $false
+}
+
+function Try-InvokeElementPattern($el, $patternId, $method) {
+	$pattern = $null
+	try { $pattern = $el.GetCurrentPattern($patternId) } catch { return $null }
+	if (-not $pattern) { return $null }
+	try {
+		switch ($method) {
+			'uia_selection' { $pattern.Select() }
+			'uia_invoke' { $pattern.Invoke() }
+			'uia_toggle' { $pattern.Toggle() }
+		}
+		return @{ method = $method; attempted = $true; verified = $true }
+	} catch {
+		return @{ method = $method; attempted = $true; verified = $false }
+	}
 }
 
 function Send-Text($text) {
@@ -458,6 +479,11 @@ function Send-Text($text) {
   Start-Sleep -Milliseconds 120
   [System.Windows.Forms.SendKeys]::SendWait("^v")
   Start-Sleep -Milliseconds 150
+}
+
+function Send-ActionKeyOnce($keys, $description) {
+  try { [System.Windows.Forms.SendKeys]::SendWait($keys) }
+  catch { throw "UIA_ACTION_OUTCOME_UNKNOWN: $description may have been dispatched; inspect the application before retrying" }
 }
 
 function Focus-AndType($el, $text) {
@@ -794,11 +820,14 @@ function Open-WhatsAppChat($contact, [bool]$select = $true, [int]$choiceIndex = 
   $target = $targetChoice.element
   $matchedTitle = $targetChoice.label
   $selected = $false
-  try {
-    $selection = $target.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
-    if ($selection) { $selection.Select(); Start-Sleep -Milliseconds 250; $selected = [bool]$selection.Current.IsSelected }
-  } catch {}
-  if (-not $selected -and (Invoke-Element $target)) { Start-Sleep -Milliseconds 300 }
+  $selection = $null
+  try { $selection = $target.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern) } catch {}
+  if ($selection) {
+    try { $selection.Select(); Start-Sleep -Milliseconds 250; $selected = [bool]$selection.Current.IsSelected }
+    catch { throw 'UIA_ACTION_OUTCOME_UNKNOWN: WhatsApp conversation selection may have been dispatched; verify the active chat before retrying' }
+  } elseif (Invoke-Element $target) {
+    Start-Sleep -Milliseconds 300
+  }
   $verified = $false
   $active = ''
   $loadDeadline = (Get-Date).AddSeconds(5)
@@ -905,15 +934,21 @@ function Send-WhatsAppText($body, $expectedContact) {
   if (-not $draft.available -or -not [string]::Equals(([string]$draft.value).Replace("`r`n", "`n"), $body.Replace("`r`n", "`n"), [StringComparison]::Ordinal)) { throw 'Exact draft text could not be verified; no message was sent' }
   # Dispatch Enter exactly once. If the post-send UI check is unavailable the
   # caller receives an explicit unverified result and must not auto-retry.
-  [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
-  Start-Sleep -Milliseconds 700
+  Send-ActionKeyOnce "{ENTER}" 'WhatsApp message send'
   $sent = $false
-  foreach ($item in (Get-WhatsAppMessages 100)) {
-    if ($item.outgoing -and [string]::Equals([string]$item.body, $body, [StringComparison]::Ordinal)) { $sent = $true; break }
+  $cleared = $false
+  try {
+    Start-Sleep -Milliseconds 700
+    foreach ($item in (Get-WhatsAppMessages 100)) {
+      if ($item.outgoing -and [string]::Equals([string]$item.body, $body, [StringComparison]::Ordinal)) { $sent = $true; break }
+    }
+    $afterSend = Read-WhatsAppDraftValue $box
+    $cleared = $afterSend.available -and [string]::IsNullOrEmpty([string]$afterSend.value)
+  } catch {
+    # Dispatch already happened. Report an unverified outcome, never a retryable
+    # generic error that could cause the caller to send the message again.
   }
-  $afterSend = Read-WhatsAppDraftValue $box
-  $cleared = $afterSend.available -and [string]::IsNullOrEmpty([string]$afterSend.value)
-  return @{ sent = $true; verified = [bool]($sent -and $cleared); conversation = $active }
+  return @{ sent = $true; actionAttempted = $true; verified = [bool]($sent -and $cleared); conversation = $active }
 }
 
 function Get-ExactWhatsAppMessageElement($win, $query) {
@@ -947,7 +982,9 @@ function Invoke-WhatsAppMessageMenuAction($win, $messageElement, $actionName) {
       if ($item.Current.Name -match "(?i)^$([regex]::Escape($actionName))$") {
         if (Invoke-Element $item) { Start-Sleep -Milliseconds 250; return $true }
       }
-    } catch {}
+    } catch {
+      if ($_.Exception.Message.StartsWith('UIA_ACTION_OUTCOME_UNKNOWN:')) { throw }
+    }
   }
   throw "WhatsApp did not expose the '$actionName' message action in its accessible context menu"
 }
@@ -1028,15 +1065,20 @@ function Send-WhatsAppPreparedReply($contact, $query, $body, $expectedQuote) {
   if ($recent.Count -gt 0 -and $recent[0].outgoing -and [string]::Equals([string]$recent[0].body, $body, [StringComparison]::Ordinal)) {
     return @{ sent = $false; verified = $false; duplicate = $true; conversation = $active }
   }
-  [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-  Start-Sleep -Milliseconds 700
+  Send-ActionKeyOnce '{ENTER}' 'WhatsApp reply send'
   $sent = $false
-  foreach ($item in (Get-WhatsAppMessages 100)) {
-    if ($item.outgoing -and [string]::Equals([string]$item.body, $body, [StringComparison]::Ordinal)) { $sent = $true; break }
+  $cleared = $false
+  try {
+    Start-Sleep -Milliseconds 700
+    foreach ($item in (Get-WhatsAppMessages 100)) {
+      if ($item.outgoing -and [string]::Equals([string]$item.body, $body, [StringComparison]::Ordinal)) { $sent = $true; break }
+    }
+    $after = Read-WhatsAppDraftValue $box
+    $cleared = $after.available -and [string]::IsNullOrEmpty([string]$after.value)
+  } catch {
+    # Do not turn a post-dispatch readback failure into a retryable send error.
   }
-  $after = Read-WhatsAppDraftValue $box
-  $cleared = $after.available -and [string]::IsNullOrEmpty([string]$after.value)
-  return @{ sent = $true; verified = [bool]($sent -and $cleared); conversation = $active }
+  return @{ sent = $true; actionAttempted = $true; verified = [bool]($sent -and $cleared); conversation = $active }
 }
 
 function Invoke-WhatsAppSpecificReply($contact, $query, $body) {
@@ -1101,14 +1143,19 @@ function Invoke-WhatsAppForward($sourceContact, $destinationContact, $query) {
     try { if ($button.Current.Name -match '(?i)^forward$') { $finalForward = $button; break } } catch {}
   }
   if (-not $finalForward -or -not (Invoke-Element $finalForward)) { throw 'WhatsApp did not expose a final Forward action; the message was not dispatched' }
-  Start-Sleep -Milliseconds 700
-  $target = Open-WhatsAppChat $destinationContact
-  if (-not $target.verified) { return @{ sent = $true; verified = $false; conversation = $destinationContact } }
   $verified = $false
-  foreach ($item in (Get-WhatsAppMessages 100)) {
-    if ($item.outgoing -and ([string]$item.body).IndexOf($query, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $verified = $true; break }
+  try {
+    Start-Sleep -Milliseconds 700
+    $target = Open-WhatsAppChat $destinationContact
+    if ($target.verified) {
+      foreach ($item in (Get-WhatsAppMessages 100)) {
+        if ($item.outgoing -and ([string]$item.body).IndexOf($query, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $verified = $true; break }
+      }
+    }
+  } catch {
+    # The final Forward button was dispatched; preserve an uncertain outcome.
   }
-  return @{ sent = $true; verified = [bool]$verified; conversation = $target.matched }
+  return @{ sent = $true; actionAttempted = $true; verified = [bool]$verified; conversation = $destinationContact }
 }
 
 function Invoke-WhatsAppDownloadAttachment($contact, $query, $destination) {
@@ -1255,7 +1302,7 @@ function Invoke-WhatsAppFileSend($contact, $path) {
   if (-not $nameEdit) { throw "Could not locate the file name field" }
   Focus-AndType $nameEdit $path | Out-Null
   Start-Sleep -Milliseconds 300
-  [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+  Send-ActionKeyOnce "{ENTER}" 'WhatsApp file picker selection'
   Start-Sleep -Milliseconds 1500
   # Dispatch one send action only. Prefer the accessible button; use Enter if
   # the button is unavailable. Never try the second route after the first.
@@ -1271,17 +1318,21 @@ function Invoke-WhatsAppFileSend($contact, $path) {
     if ($sendBtn) { $sendDispatched = [bool](Invoke-Element $sendBtn) }
   }
   if (-not $sendDispatched) {
-    [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+    Send-ActionKeyOnce "{ENTER}" 'WhatsApp attachment send'
     $sendDispatched = $true
   }
   if (-not $sendDispatched) { throw 'Could not dispatch attachment send' }
-  Start-Sleep -Milliseconds 700
   $fileName = [System.IO.Path]::GetFileName($path)
   $verified = $false
-  foreach ($item in (Get-WhatsAppMessages 100)) {
-    if ($item.outgoing -and ([string]$item.body).Contains($fileName)) { $verified = $true; break }
+  try {
+    Start-Sleep -Milliseconds 700
+    foreach ($item in (Get-WhatsAppMessages 100)) {
+      if ($item.outgoing -and ([string]$item.body).Contains($fileName)) { $verified = $true; break }
+    }
+  } catch {
+    # The attachment send was dispatched; preserve the uncertain result.
   }
-  return @{ sent = $true; verified = [bool]$verified; conversation = $active; fileName = $fileName }
+  return @{ sent = $true; actionAttempted = $true; verified = [bool]$verified; conversation = $active; fileName = $fileName }
 }
 
 function Invoke-WhatsAppCall($contact, $video) {
@@ -1315,6 +1366,92 @@ function Invoke-WhatsAppCall($contact, $video) {
 # ---------- Outlook ----------
 
 function Get-OutlookWindow { return Find-Window '(?i)outlook|inbox' 0 }
+
+function Get-ActiveOutlookApplication {
+  try { return [System.Runtime.InteropServices.Marshal]::GetActiveObject('Outlook.Application') }
+  catch { return $null }
+}
+
+function Get-OutlookSelectedConversationId {
+  $application = Get-ActiveOutlookApplication
+  if (-not $application) { return '' }
+  try {
+    $explorer = $application.ActiveExplorer()
+    if (-not $explorer -or $explorer.Selection.Count -ne 1) { return '' }
+    $selected = $explorer.Selection.Item(1)
+    if ($selected.Class -ne 43) { return '' } # olMail
+    return [string]$selected.ConversationID
+  } catch { return '' }
+}
+
+function Get-OutlookItemRecipientAddresses($item) {
+  $addresses = New-Object System.Collections.ArrayList
+  try {
+    $recipients = $item.Recipients
+    for ($index = 1; $index -le $recipients.Count; $index++) {
+      $recipient = $recipients.Item($index)
+      $address = ''
+      try { $address = [string]$recipient.Address } catch {}
+      try {
+        $entry = $recipient.AddressEntry
+        if ($entry -and [string]$entry.Type -eq 'EX') {
+          $exchangeUser = $entry.GetExchangeUser()
+          if ($exchangeUser -and $exchangeUser.PrimarySmtpAddress) { $address = [string]$exchangeUser.PrimarySmtpAddress }
+        }
+      } catch {}
+      if (-not [string]::IsNullOrWhiteSpace($address)) { [void]$addresses.Add($address.Trim().ToLowerInvariant()) }
+    }
+  } catch {}
+  return @($addresses | Sort-Object -Unique)
+}
+
+function Get-OutlookSentItemsSnapshot($expectedRecipients, $expectedSubject, $conversationId) {
+  $application = Get-ActiveOutlookApplication
+  if (-not $application) { return @{ available = $false; ids = @() } }
+  try {
+    $namespace = $application.GetNamespace('MAPI')
+    $sentFolder = $namespace.GetDefaultFolder(5) # olFolderSentMail
+    $items = $sentFolder.Items
+    $items.Sort('[SentOn]', $true)
+    $expected = @($expectedRecipients | ForEach-Object { [string]$_ -split '[;,]' } | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ } | Sort-Object -Unique)
+    $expectedSet = [string]::Join('|', $expected)
+    $sentIds = New-Object System.Collections.ArrayList
+    $limit = [Math]::Min([int]$items.Count, 100)
+    for ($index = 1; $index -le $limit; $index++) {
+      try {
+        $item = $items.Item($index)
+        if ($item.Class -ne 43) { continue } # olMail
+        if (-not [string]::IsNullOrWhiteSpace([string]$conversationId)) {
+          if (-not [string]::Equals([string]$item.ConversationID, [string]$conversationId, [StringComparison]::Ordinal)) { continue }
+        } else {
+          if (-not $expected.Count -or -not [string]::Equals(([string]$item.Subject).Trim(), ([string]$expectedSubject).Trim(), [StringComparison]::OrdinalIgnoreCase)) { continue }
+          $actualSet = [string]::Join('|', @(Get-OutlookItemRecipientAddresses $item))
+          if (-not [string]::Equals($actualSet, $expectedSet, [StringComparison]::Ordinal)) { continue }
+        }
+        $entryId = [string]$item.EntryID
+        if ($entryId) { [void]$sentIds.Add($entryId) }
+      } catch {}
+    }
+    return @{ available = $true; ids = @($sentIds.ToArray()) }
+  } catch {
+    return @{ available = $false; ids = @() }
+  }
+}
+
+function Wait-OutlookSentItem($baseline, $expectedRecipients, $expectedSubject, $conversationId, [int]$timeoutMs = 6000) {
+  if (-not $baseline.available) { return $false }
+  $deadline = (Get-Date).AddMilliseconds([Math]::Max(500, [Math]::Min(10000, $timeoutMs)))
+  do {
+    $current = Get-OutlookSentItemsSnapshot $expectedRecipients $expectedSubject $conversationId
+    if ($current.available) {
+      foreach ($entryId in $current.ids) {
+        if ($baseline.ids -notcontains [string]$entryId) { return $true }
+      }
+    }
+    Start-Sleep -Milliseconds 400
+  } while ((Get-Date) -lt $deadline)
+  return $false
+}
 
 function Get-OutlookMessages($limit) {
   $win = Get-OutlookWindow
@@ -1369,6 +1506,7 @@ function Invoke-OutlookSearch($query, $limit) {
 function Invoke-OutlookCompose($to, $subject, $body) {
   $win = Get-OutlookWindow
   if (-not $win) { throw "Outlook window is not open; run the open action first" }
+  $sentItemsBefore = Get-OutlookSentItemsSnapshot @($to) $subject ''
   # Prefer the "New Email" button; fall back to Ctrl+N.
   $clicked = $false
   foreach ($b in (Get-Elements $win $CT::Button $null 400)) {
@@ -1392,7 +1530,7 @@ function Invoke-OutlookCompose($to, $subject, $body) {
   }
 
   if (-not (Set-OutlookField $compose '(?i)^to$|recipient' $to)) { throw "Could not locate the To field" }
-  Set-OutlookField $compose '(?i)^subject' $subject | Out-Null
+  if (-not (Set-OutlookField $compose '(?i)^subject' $subject)) { throw "Could not locate the Subject field" }
   # Body: largest edit area.
   $bodyEl = $null; $bestArea = -1.0
   foreach ($el in (Get-Elements $compose $CT::Edit $null 200)) {
@@ -1404,14 +1542,16 @@ function Invoke-OutlookCompose($to, $subject, $body) {
   Start-Sleep -Milliseconds 200
   Send-Text $body
   Start-Sleep -Milliseconds 400
-  [System.Windows.Forms.SendKeys]::SendWait("^({ENTER})")
-  Start-Sleep -Milliseconds 800
-  return $true
+  Send-ActionKeyOnce "^({ENTER})" 'Outlook email send'
+  $verified = Wait-OutlookSentItem $sentItemsBefore @($to) $subject '' 6000
+  return @{ sent = $true; actionAttempted = $true; verified = [bool]$verified }
 }
 
 function Invoke-OutlookReply($body) {
   $win = Get-OutlookWindow
   if (-not $win) { throw "Outlook window is not open; run the open action first" }
+  $conversationId = Get-OutlookSelectedConversationId
+  $sentItemsBefore = Get-OutlookSentItemsSnapshot $null '' $conversationId
   $replyBtn = $null
   foreach ($b in (Get-Elements $win $CT::Button $null 400)) {
     $bn = ""
@@ -1420,7 +1560,7 @@ function Invoke-OutlookReply($body) {
   }
   if (-not $replyBtn) {
     # Keyboard fallback: Ctrl+R replies to the selected message.
-    [System.Windows.Forms.SendKeys]::SendWait("^r")
+    Send-ActionKeyOnce "^r" 'Outlook reply compose action'
     Start-Sleep -Milliseconds 1500
   } else {
     Invoke-Element $replyBtn | Out-Null
@@ -1428,20 +1568,20 @@ function Invoke-OutlookReply($body) {
   }
   $compose = Wait-ForWindow '(?i)(message|compose|reply)' 8000
   if (-not $compose) { $compose = Get-OutlookWindow }
+  if (-not $compose) { throw 'Could not verify the Outlook reply composer; no reply was sent' }
   $bodyEl = $null; $bestArea = -1.0
   foreach ($el in (Get-Elements $compose $CT::Edit $null 300)) {
     $rect = Get-Rect $el
     if ($rect -and ($rect.Width * $rect.Height) -gt $bestArea) { $bodyEl = $el; $bestArea = $rect.Width * $rect.Height }
   }
-  if ($bodyEl) {
-    try { $bodyEl.SetFocus() } catch {}
-    Start-Sleep -Milliseconds 200
-    Send-Text $body
-    Start-Sleep -Milliseconds 400
-  }
-  [System.Windows.Forms.SendKeys]::SendWait("^({ENTER})")
-  Start-Sleep -Milliseconds 800
-  return $true
+  if (-not $bodyEl) { throw 'Could not locate the Outlook reply body; no reply was sent' }
+  try { $bodyEl.SetFocus() } catch { throw 'Could not focus the Outlook reply body; no reply was sent' }
+  Start-Sleep -Milliseconds 200
+  Send-Text $body
+  Start-Sleep -Milliseconds 400
+  Send-ActionKeyOnce "^({ENTER})" 'Outlook reply send'
+  $verified = Wait-OutlookSentItem $sentItemsBefore $null '' $conversationId 6000
+  return @{ sent = $true; actionAttempted = $true; verified = [bool]$verified }
 }
 
 function Get-OutlookNotifications {
@@ -1474,6 +1614,7 @@ function Get-OpenWindowsList {
       process    = $pname
       title      = $w.title
       minimized  = $w.minimized
+      maximized  = $w.maximized
       foreground = $w.foreground
       rect       = @{ x = $w.x; y = $w.y; width = $w.width; height = $w.height }
     })
@@ -1486,6 +1627,7 @@ function Get-OpenWindowsList {
         process    = $p.ProcessName
         title      = $p.MainWindowTitle
         minimized  = [LisaWin32]::IsIconic($p.MainWindowHandle)
+        maximized  = [LisaWin32]::IsZoomed($p.MainWindowHandle)
         foreground = ($p.MainWindowHandle -eq [LisaWin32]::GetForegroundWindow())
         rect       = @{ x = 0; y = 0; width = 0; height = 0 }
       })
@@ -1769,7 +1911,7 @@ function Invoke-WindowAction($action, $target) {
   $hwnd = [IntPtr][int64]$win.hwnd
   switch ($action) {
     'focus'    { [void][LisaWin32]::ForceForeground($hwnd) }
-    'restore'  { [void][LisaWin32]::ShowWindow($hwnd, 9); [void][LisaWin32]::ForceForeground($hwnd) }
+    'restore'  { [void][LisaWin32]::ShowWindow($hwnd, 9) }
     'minimize' { [void][LisaWin32]::ShowWindow($hwnd, 6) }
     'maximize' { [void][LisaWin32]::ShowWindow($hwnd, 3); [void][LisaWin32]::ForceForeground($hwnd) }
     'close'    {
@@ -1790,13 +1932,23 @@ function Invoke-WindowAction($action, $target) {
     }
   }
   Start-Sleep -Milliseconds 120
-  if ($action -in @('focus', 'restore', 'maximize')) {
+  if ($action -in @('focus', 'maximize')) {
     if ([LisaWin32]::GetForegroundWindow() -ne $hwnd) { throw "Could not verify foreground focus for '$target'" }
     if ([LisaWin32]::IsIconic($hwnd)) { throw "Window '$target' is still minimized" }
+    if ($action -eq 'maximize' -and -not [LisaWin32]::IsZoomed($hwnd)) { throw "Could not verify that '$target' was maximized" }
+  } elseif ($action -eq 'restore') {
+    if ([LisaWin32]::IsIconic($hwnd) -or -not [LisaWin32]::IsWindowVisible($hwnd)) { throw "Could not verify that '$target' was restored" }
   } elseif ($action -eq 'minimize') {
     if (-not [LisaWin32]::IsIconic($hwnd)) { throw "Could not verify that '$target' was minimized" }
   } elseif ($action -eq 'close') {
     if (Get-OpenWindowsList | Where-Object { $_.hwnd -eq [int64]$win.hwnd }) { throw "Window '$target' remained open after close was requested" }
+  }
+  if ($action -in @('focus', 'restore', 'minimize', 'maximize')) {
+    $win.minimized = [LisaWin32]::IsIconic($hwnd)
+    $win.maximized = [LisaWin32]::IsZoomed($hwnd)
+    $win.foreground = ([LisaWin32]::GetForegroundWindow() -eq $hwnd)
+    $win.visible = [LisaWin32]::IsWindowVisible($hwnd)
+    $script:Response.windowVerified = $true
   }
   return $win
 }
@@ -1807,19 +1959,26 @@ function Get-UIElementsSummary($target, [int]$max = 120) {
   $aeWin = Get-AutomationWindowForHandle $winInfo
   if (-not $aeWin) { throw "UI Automation unavailable for window '$($winInfo.title)'" }
   $items = New-Object System.Collections.ArrayList
+  $namedPanes = New-Object System.Collections.ArrayList
   $all = $aeWin.FindAll($TS::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
   foreach ($el in $all) {
     if ($items.Count -ge $max) { break }
     try {
       $ct = $el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
-      if ($ct -notin @('Button','Edit','MenuItem','ListItem','TabItem','ComboBox','CheckBox','RadioButton','Hyperlink','Document','Text')) { continue }
+      $isPaneFallback = $ct -eq 'Pane'
+      if ($ct -notin @('Button','Edit','MenuItem','ListItem','TabItem','ComboBox','CheckBox','RadioButton','Hyperlink','Document','Text','Pane')) { continue }
       $name = ($el.Current.Name -replace '\s+', ' ').Trim()
       $autoId = [string]$el.Current.AutomationId
       if (-not $name -and -not $autoId -and $ct -ne 'Edit') { continue }
       $rect = $el.Current.BoundingRectangle
       if ($rect.IsEmpty -or $rect.Width -le 0 -or $rect.Height -le 0) { continue }
-      [void]$items.Add(@{
-        index        = $items.Count + 1
+      $index = $items.Count + 1
+      if ($isPaneFallback) {
+        if ($namedPanes.Count -ge $max) { continue }
+        $index = $namedPanes.Count + 1
+      }
+      $summary = @{
+        index        = $index
         name         = $name
         automationId = $autoId
         controlType  = $ct
@@ -1827,10 +1986,17 @@ function Get-UIElementsSummary($target, [int]$max = 120) {
         y            = [int]$rect.Y
         width        = [int]$rect.Width
         height       = [int]$rect.Height
-      })
+      }
+      if ($isPaneFallback) { [void]$namedPanes.Add($summary) }
+      else { [void]$items.Add($summary) }
     } catch {}
   }
-  return @{ window = $winInfo; elements = @($items) }
+  # Some accessibility providers expose a named, bounded Pane for each visible
+  # control instead of its semantic Button/Edit/Text type. Use those only as a
+  # last-resort visual/context fallback; action dispatch still requires an
+  # explicitly supported interactive control type.
+  $visibleItems = if ($items.Count -gt 0) { @($items) } else { @($namedPanes) }
+  return @{ window = $winInfo; elements = $visibleItems }
 }
 
 function Find-UIElementsSummary($target, $name, $role, $automationId, [int]$max = 25) {
@@ -2015,40 +2181,38 @@ function Invoke-GenericClick {
       if (-not $chosen.Current.IsEnabled) { throw "UI element '$($chosen.Current.Name)' is disabled" }
       # Prefer a semantic UIA action. Coordinates are reserved for controls
       # that do not expose an invokable or selectable pattern.
-      try {
-        if (-not $rightClick -and -not $doubleClick) {
-          $selection = $chosen.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
-          if ($selection) {
-            $selection.Select()
-            return @{ method = 'uia_selection'; clicked = [string]$chosen.Current.Name; verified = $true }
+      if (-not $rightClick -and -not $doubleClick) {
+        foreach ($candidate in @(
+          @{ id = [System.Windows.Automation.SelectionItemPattern]::Pattern; method = 'uia_selection' },
+          @{ id = [System.Windows.Automation.InvokePattern]::Pattern; method = 'uia_invoke' },
+          @{ id = [System.Windows.Automation.TogglePattern]::Pattern; method = 'uia_toggle' }
+        )) {
+          $action = Try-InvokeElementPattern $chosen $candidate.id $candidate.method
+          if ($action) {
+            return @{ method = $action.method; clicked = [string]$chosen.Current.Name; verified = $action.verified; actionAttempted = $action.attempted }
           }
         }
-      } catch {}
-      try {
-        if (-not $rightClick -and -not $doubleClick) {
-          $invoke = $chosen.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-          if ($invoke) {
-            $invoke.Invoke()
-            return @{ method = 'uia_invoke'; clicked = [string]$chosen.Current.Name; verified = $true }
-          }
-        }
-      } catch {}
-      try {
-        if (-not $rightClick -and -not $doubleClick) {
-          $toggle = $chosen.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
-          if ($toggle) {
-            $toggle.Toggle()
-            return @{ method = 'uia_toggle'; clicked = [string]$chosen.Current.Name; verified = $true }
-          }
-        }
-      } catch {}
+      }
       $rect = Get-Rect $chosen
       if ($rect -and $rect.Width -gt 0 -and $rect.Height -gt 0) {
-        [LisaWin32]::MouseClick([int]($rect.X + $rect.Width / 2), [int]($rect.Y + $rect.Height / 2), $rightClick, $doubleClick)
-        return @{ method = 'uia_mouse'; clicked = [string]$chosen.Current.Name; verified = $false }
+        try {
+          [LisaWin32]::MouseClick([int]($rect.X + $rect.Width / 2), [int]($rect.Y + $rect.Height / 2), $rightClick, $doubleClick)
+          return @{ method = 'uia_mouse'; clicked = [string]$chosen.Current.Name; verified = $false; actionAttempted = $true }
+        } catch {
+          return @{ method = 'uia_mouse'; clicked = [string]$chosen.Current.Name; verified = $false; actionAttempted = $true }
+        }
       }
-      if (-not $rightClick -and (Invoke-Element $chosen)) {
-        return @{ method = 'uia_fallback'; clicked = [string]$chosen.Current.Name; verified = $false }
+      if (-not $rightClick) {
+        try {
+          if (Invoke-Element $chosen) {
+            return @{ method = 'uia_fallback'; clicked = [string]$chosen.Current.Name; verified = $false; actionAttempted = $true }
+          }
+        } catch {
+          if ($_.Exception.Message.StartsWith('UIA_ACTION_OUTCOME_UNKNOWN:')) {
+            return @{ method = 'uia_fallback'; clicked = [string]$chosen.Current.Name; verified = $false; actionAttempted = $true }
+          }
+          throw
+        }
       }
     }
   }
@@ -2059,8 +2223,12 @@ function Invoke-GenericClick {
     $esc = [regex]::Escape($name)
     foreach ($line in $ocrRes.lines) {
       if ($line.text -match "(?i)$esc") {
-        [LisaWin32]::MouseClick([int]($line.x + $line.width / 2), [int]($line.y + $line.height / 2), $rightClick, $doubleClick)
-        return @{ method = 'ocr'; clicked = $line.text; verified = $false }
+        try {
+          [LisaWin32]::MouseClick([int]($line.x + $line.width / 2), [int]($line.y + $line.height / 2), $rightClick, $doubleClick)
+          return @{ method = 'ocr'; clicked = $line.text; verified = $false; actionAttempted = $true }
+        } catch {
+          return @{ method = 'ocr'; clicked = $line.text; verified = $false; actionAttempted = $true }
+        }
       }
     }
   }
@@ -2463,6 +2631,7 @@ try {
         if (-not $chatRes.verified) { throw "Could not uniquely verify WhatsApp recipient '$contact'; no message was sent" }
         $result = Send-WhatsAppText $body $chatRes.matched
         $script:Response.sent = [bool]$result.sent
+        $script:Response.actionAttempted = [bool]$result.actionAttempted
         $script:Response.verified = [bool]$result.verified
         $script:Response.conversation = $result.conversation
       }
@@ -2473,6 +2642,7 @@ try {
         if (-not $contact) { throw 'contact is required; select or identify the current recipient first' }
         $result = Send-WhatsAppText $body $contact
         $script:Response.sent = [bool]$result.sent
+        $script:Response.actionAttempted = [bool]$result.actionAttempted
         $script:Response.verified = [bool]$result.verified
         $script:Response.conversation = $result.conversation
       }
@@ -2483,6 +2653,7 @@ try {
         if (-not $body -or -not $contact -or -not $query) { throw 'contact, query, and body are required' }
         $result = Invoke-WhatsAppSpecificReply $contact $query $body
         $script:Response.sent = [bool]$result.sent
+        $script:Response.actionAttempted = [bool]$result.actionAttempted
         $script:Response.verified = [bool]$result.verified
         $script:Response.conversation = $result.conversation
       }
@@ -2504,6 +2675,7 @@ try {
         if (-not $body -or -not $contact -or -not $query -or -not $quotedMessage) { throw 'contact, query, quotedMessage, and body are required' }
         $result = Send-WhatsAppPreparedReply $contact $query $body $quotedMessage
         $script:Response.sent = [bool]$result.sent
+        $script:Response.actionAttempted = [bool]$result.actionAttempted
         $script:Response.verified = [bool]$result.verified
         $script:Response.conversation = $result.conversation
       }
@@ -2585,6 +2757,7 @@ try {
         if (-not $sourceContact -or -not $destinationContact -or -not $query) { throw 'source_contact, contact, and query are required' }
         $result = Invoke-WhatsAppForward $sourceContact $destinationContact $query
         $script:Response.sent = [bool]$result.sent
+        $script:Response.actionAttempted = [bool]$result.actionAttempted
         $script:Response.verified = [bool]$result.verified
         $script:Response.conversation = $result.conversation
       }
@@ -2605,6 +2778,7 @@ try {
         $contact = [string](Get-Param 'contact')
         $result = Invoke-WhatsAppFileSend $contact $path
         $script:Response.sent = [bool]$result.sent
+        $script:Response.actionAttempted = [bool]$result.actionAttempted
         $script:Response.verified = [bool]$result.verified
         $script:Response.conversation = $result.conversation
       }
@@ -2613,6 +2787,7 @@ try {
         $video = [bool](Get-Param 'video' $false)
         $result = Invoke-WhatsAppCall $contact $video
         $script:Response.calling = [bool]$result.calling
+        $script:Response.actionAttempted = $true
         $script:Response.verified = [bool]$result.verified
         $script:Response.conversation = $result.conversation
       }
@@ -2662,14 +2837,18 @@ try {
         $subject = [string](Get-Param 'subject')
         $body = [string](Get-Param 'body')
         if (-not $to -or -not $subject -or -not $body) { throw "to, subject, and body are required" }
-        Invoke-OutlookCompose $to $subject $body | Out-Null
-        $script:Response.sent = $true
+        $result = Invoke-OutlookCompose $to $subject $body
+        $script:Response.sent = [bool]$result.sent
+        $script:Response.actionAttempted = [bool]$result.actionAttempted
+        $script:Response.verified = [bool]$result.verified
       }
       'reply' {
         $body = [string](Get-Param 'body')
         if (-not $body) { throw "body is required" }
-        Invoke-OutlookReply $body | Out-Null
-        $script:Response.sent = $true
+        $result = Invoke-OutlookReply $body
+        $script:Response.sent = [bool]$result.sent
+        $script:Response.actionAttempted = [bool]$result.actionAttempted
+        $script:Response.verified = [bool]$result.verified
       }
       'notifications' {
         $script:Response.notifications = @(Get-OutlookNotifications)

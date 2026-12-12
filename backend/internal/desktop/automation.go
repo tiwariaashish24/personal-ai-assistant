@@ -18,6 +18,7 @@ type WindowInfo struct {
 	Process    string `json:"process"`
 	Title      string `json:"title"`
 	Minimized  bool   `json:"minimized"`
+	Maximized  bool   `json:"maximized"`
 	Foreground bool   `json:"foreground"`
 }
 
@@ -223,14 +224,11 @@ func (c *Client) WindowAction(ctx context.Context, action, target string) error 
 	}
 	InvalidateUIElementCache(target)
 	action = strings.ToLower(strings.TrimSpace(action))
-	_, err := c.call(ctx, Generic, action, map[string]any{
+	result, err := c.call(ctx, Generic, action, map[string]any{
 		"window": target,
 	})
 	if err != nil {
 		return err
-	}
-	if action == "focus" || action == "restore" {
-		logx.Info("[WINDOW] target window focused and verified")
 	}
 	if action == "close" {
 		for attempt := 0; attempt < 5; attempt++ {
@@ -255,7 +253,84 @@ func (c *Client) WindowAction(ctx context.Context, action, target string) error 
 		}
 		return errors.New("window close could not be verified")
 	}
+	if verifiedInProcess, ok := result["windowVerified"].(bool); ok && verifiedInProcess {
+		encoded, err := json.Marshal(result["window"])
+		if err != nil {
+			return fmt.Errorf("encode observed state after %s: %w", action, err)
+		}
+		var matched WindowInfo
+		if err := json.Unmarshal(encoded, &matched); err != nil {
+			return fmt.Errorf("decode observed state after %s: %w", action, err)
+		}
+		if !windowMatchesTarget(matched, target) {
+			return fmt.Errorf("window action %s returned state for a different target", action)
+		}
+		if err := verifyWindowActionState(action, target, matched); err != nil {
+			return err
+		}
+		logVerifiedWindowAction(action)
+		return nil
+	}
+	windows, err := c.ListWindows(ctx)
+	if err != nil {
+		return fmt.Errorf("read window state after %s: %w", action, err)
+	}
+	var matched *WindowInfo
+	for index := range windows {
+		if windowMatchesTarget(windows[index], target) {
+			matched = &windows[index]
+			break
+		}
+	}
+	if matched == nil {
+		return fmt.Errorf("window %q was not present for post-action verification", target)
+	}
+	if err := verifyWindowActionState(action, target, *matched); err != nil {
+		return err
+	}
+	logVerifiedWindowAction(action)
 	return nil
+}
+
+func verifyWindowActionState(action, target string, matched WindowInfo) error {
+	switch action {
+	case "focus":
+		if !matched.Foreground || matched.Minimized {
+			return fmt.Errorf("window %q did not reach the foreground restored state", target)
+		}
+	case "restore":
+		if matched.Minimized {
+			return fmt.Errorf("window %q remained minimized after restore", target)
+		}
+	case "minimize":
+		if !matched.Minimized {
+			return fmt.Errorf("window %q is not minimized after the action", target)
+		}
+	case "maximize":
+		if !matched.Maximized || matched.Minimized {
+			return fmt.Errorf("window %q is not maximized after the action", target)
+		}
+	}
+	return nil
+}
+
+func logVerifiedWindowAction(action string) {
+	switch action {
+	case "focus":
+		logx.Info("[WINDOW] target window focused and verified")
+	case "restore":
+		logx.Info("[WINDOW] target window restored and verified")
+	}
+}
+
+func windowMatchesTarget(window WindowInfo, target string) bool {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return false
+	}
+	return strings.EqualFold(window.Process, target) ||
+		strings.Contains(strings.ToLower(window.Title), strings.ToLower(target)) ||
+		strings.Contains(strings.ToLower(window.Process), strings.ToLower(target))
 }
 
 func (c *Client) InspectUI(ctx context.Context, windowTarget string, max int) ([]UIElement, error) {
@@ -374,7 +449,12 @@ func (c *Client) ClickElement(ctx context.Context, windowTarget, name, automatio
 	if automationID == "" && name != "" && index == 0 {
 		if cached, ok := CachedUIElement(windowTarget, name); ok && cached.Element.AutomationID != "" {
 			if win, err := c.ActiveWindow(ctx); err == nil && (windowTarget == "" || strings.Contains(strings.ToLower(win.Title+win.Process), strings.ToLower(windowTarget))) {
-				automationID = cached.Element.AutomationID
+				matches, findErr := c.FindUIElements(ctx, windowTarget, "", "", cached.Element.AutomationID, 1)
+				if findErr == nil && len(matches) == 1 && matches[0].AutomationID == cached.Element.AutomationID {
+					automationID = cached.Element.AutomationID
+				} else {
+					InvalidateUIElementCache(windowTarget)
+				}
 			}
 		}
 	}
@@ -385,16 +465,6 @@ func (c *Client) ClickElement(ctx context.Context, windowTarget, name, automatio
 		"index":        index,
 		"useOcr":       useOCR,
 	})
-	if err != nil && automationID != "" && name != "" {
-		// Stale cache fallback: invalidate and retry by name/OCR.
-		InvalidateUIElementCache(windowTarget)
-		res, err = c.call(ctx, Generic, "click", map[string]any{
-			"window": windowTarget,
-			"name":   name,
-			"index":  index,
-			"useOcr": useOCR,
-		})
-	}
 	if err != nil {
 		return "", err
 	}

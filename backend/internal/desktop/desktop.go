@@ -88,6 +88,8 @@ type Client struct {
 	runner Runner
 }
 
+var ErrUIActionOutcomeUnknown = errors.New("UI action may have been dispatched; inspect the target before retrying")
+
 func NewClient() *Client {
 	return &Client{runner: &powershellRunner{}}
 }
@@ -128,6 +130,10 @@ func (c *Client) call(ctx context.Context, app App, action string, params map[st
 		message, _ := result["error"].(string)
 		if message == "" {
 			message = "desktop automation action failed"
+		}
+		const unknownOutcomePrefix = "UIA_ACTION_OUTCOME_UNKNOWN:"
+		if strings.HasPrefix(message, unknownOutcomePrefix) {
+			return nil, fmt.Errorf("%w: %s", ErrUIActionOutcomeUnknown, strings.TrimSpace(strings.TrimPrefix(message, unknownOutcomePrefix)))
 		}
 		return nil, errors.New(message)
 	}
@@ -556,15 +562,36 @@ func (c *Client) OutlookSearch(ctx context.Context, query string, limit int) ([]
 }
 
 func (c *Client) OutlookCompose(ctx context.Context, to, subject, body string) error {
-	_, err := c.call(ctx, Outlook, "compose", map[string]any{
+	result, err := c.call(ctx, Outlook, "compose", map[string]any{
 		"to": to, "subject": subject, "body": body,
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	return requireVerifiedSend(result, "Outlook email")
 }
 
 func (c *Client) OutlookReply(ctx context.Context, body string) error {
-	_, err := c.call(ctx, Outlook, "reply", map[string]any{"body": body})
-	return err
+	result, err := c.call(ctx, Outlook, "reply", map[string]any{"body": body})
+	if err != nil {
+		return err
+	}
+	return requireVerifiedSend(result, "Outlook reply")
+}
+
+func requireVerifiedSend(result map[string]any, description string) error {
+	sent, _ := result["sent"].(bool)
+	verified, _ := result["verified"].(bool)
+	if sent && verified {
+		return nil
+	}
+	if attempted, _ := result["actionAttempted"].(bool); attempted {
+		return fmt.Errorf("%w: %s may have been sent, but this adapter could not verify it; inspect Sent Items before retrying", ErrUIActionOutcomeUnknown, description)
+	}
+	if sent || verified {
+		return fmt.Errorf("%w: %s was reported as sent without verification evidence; inspect Sent Items before retrying", ErrUIActionOutcomeUnknown, description)
+	}
+	return fmt.Errorf("%w: %s returned without verification evidence; inspect Sent Items before retrying", ErrUIActionOutcomeUnknown, description)
 }
 
 func (c *Client) OutlookNotifications(ctx context.Context) ([]Notification, error) {
