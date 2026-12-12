@@ -16,6 +16,7 @@ const { ScreenObserver, MIN_INTERVAL_MS, MAX_INTERVAL_MS } = require("./screen-o
 const { ScreenContextStore } = require("./screen-context.cjs");
 const screenGuidance = require("./screen-guidance.cjs");
 const fsSync = require("node:fs");
+const { applyE2EVoicePreferences, e2eWorkspacePath, isE2ETestMode } = require("./e2e-test-mode.cjs");
 
 const backendDirectory = path.resolve(__dirname, "..", "backend");
 let mainWindow;
@@ -50,6 +51,9 @@ let restartTimer;
 let restartDelay = 1000;
 let isQuitting = false;
 app.setName("LISA");
+if (isE2ETestMode() && process.env.LISA_E2E_TEST_APPDATA) {
+  app.setPath("appData", path.resolve(process.env.LISA_E2E_TEST_APPDATA));
+}
 function debugVoice(tag, message) {
   if (["1", "true", "yes"].includes(String(voiceRuntime?.environment?.LISA_VOICE_DEBUG || "").toLowerCase())) {
     console.info(`[${tag}] ${message}`);
@@ -59,11 +63,9 @@ function debugVoice(tag, message) {
 function voiceDebugEnabled() {
   return ["1", "true", "yes"].includes(String(voiceRuntime?.environment?.LISA_VOICE_DEBUG || "").toLowerCase());
 }
-const sessionDataDirectory = path.join(
-  process.env.LOCALAPPDATA || app.getPath("temp"),
-  "LISA",
-  "SessionData",
-);
+const sessionDataDirectory = isE2ETestMode() && process.env.LISA_E2E_TEST_TEMP
+  ? path.join(path.resolve(process.env.LISA_E2E_TEST_TEMP), "SessionData")
+  : path.join(process.env.LOCALAPPDATA || app.getPath("temp"), "LISA", "SessionData");
 fsSync.mkdirSync(sessionDataDirectory, { recursive: true });
 const diskCacheDirectory = path.join(sessionDataDirectory, "Cache");
 const gpuCacheDirectory = path.join(sessionDataDirectory, "GPUCache");
@@ -137,6 +139,7 @@ function updateTrayMenu() {
 }
 
 function updateLoginStartup(openAtLogin) {
+  if (isE2ETestMode()) return;
   const args = ["--background"];
   if (!app.isPackaged) {
     args.unshift(app.getAppPath());
@@ -996,14 +999,16 @@ async function writeVoiceDiagnostic(event, record) {
 }
 
 async function loadVoicePreferences() {
+  let loaded = voicePreferences;
   try {
     const saved = JSON.parse(await fs.readFile(preferencesPath(), "utf8"));
-    voicePreferences = voiceCore.normalizeVoicePreferences(saved);
+    loaded = voiceCore.normalizeVoicePreferences(saved);
   } catch (error) {
     if (error.code !== "ENOENT") {
       console.error(`Could not load LISA preferences: ${error.message}`);
     }
   }
+  voicePreferences = applyE2EVoicePreferences(loaded);
 }
 
 async function saveVoicePreferences({ strict = false } = {}) {
@@ -1721,6 +1726,17 @@ function registerIPC() {
     checkTrustedWindow(event);
     return sendAssistantRequest({ command: "tasks" });
   });
+  ipcMain.handle("lisa:agent-dashboard", async (event) => {
+    checkTrustedWindow(event);
+    return sendAssistantRequest({ agentDashboard: true });
+  });
+  ipcMain.handle("lisa:agent-task-cancel", async (event, taskId) => {
+    checkTrustedWindow(event);
+    if (typeof taskId !== "string" || !/^cmd-[a-f0-9-]{20,}$/i.test(taskId)) {
+      throw new Error("Invalid task identifier.");
+    }
+    return sendAssistantRequest({ cancelScheduledTask: taskId });
+  });
   ipcMain.handle("lisa:notifications", async (event) => {
     checkTrustedWindow(event);
     return sendAssistantRequest({ command: "notifications" });
@@ -1861,7 +1877,7 @@ if (singleInstanceLock) {
   app.whenReady().then(async () => {
     registerScreenDisplayEvents();
     await loadVoicePreferences();
-    workspaceDirectory = path.join(app.getPath("documents"), "LISA");
+    workspaceDirectory = e2eWorkspacePath() || path.join(app.getPath("documents"), "LISA");
     await fs.mkdir(workspaceDirectory, { recursive: true });
 
     voiceRuntime = new VoiceRuntime({
@@ -1889,7 +1905,7 @@ if (singleInstanceLock) {
       setVoiceState("Offline", voiceAvailability.message);
     }
 
-    if (process.platform === "win32") {
+    if (process.platform === "win32" && !isE2ETestMode()) {
       try {
         updateLoginStartup(voicePreferences.startAtLogin);
       } catch (error) {

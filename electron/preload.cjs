@@ -6,6 +6,8 @@ contextBridge.exposeInMainWorld("lisa", {
   clearConversation: () => ipcRenderer.invoke("lisa:clear-conversation"),
   getIntegrations: () => ipcRenderer.invoke("lisa:integrations"),
   getTasks: () => ipcRenderer.invoke("lisa:tasks"),
+  getAgentDashboard: () => ipcRenderer.invoke("lisa:agent-dashboard"),
+  cancelAgentTask: (taskId) => ipcRenderer.invoke("lisa:agent-task-cancel", taskId),
   getNotifications: () => ipcRenderer.invoke("lisa:notifications"),
   getVoiceSettings: () => ipcRenderer.invoke("lisa:voice-settings"),
   setVoiceSetting: (key, value) => ipcRenderer.invoke("lisa:voice-setting", key, value),
