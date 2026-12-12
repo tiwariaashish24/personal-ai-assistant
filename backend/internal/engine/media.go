@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"lisa/internal/desktop"
+	"lisa/internal/mcpbridge"
 )
 
 type mediaStateTracker struct {
@@ -21,6 +22,20 @@ type mediaStateTracker struct {
 }
 
 func (e *Engine) playMediaRequest(ctx context.Context, query, platform string, allowSimultaneous bool) (string, error) {
+	query = strings.TrimSpace(query)
+	displayPlatform := strings.ToLower(strings.TrimSpace(platform))
+	if displayPlatform == "" {
+		displayPlatform = "youtube"
+	}
+	if displayPlatform == "youtube" {
+		displayPlatform = "YouTube"
+	}
+	return e.executeAuthorizedOperation(ctx, "play "+query, "device_control", "*", fmt.Sprintf("Allow LISA to play %q using %s?", query, displayPlatform), false, func(actionCtx context.Context) (string, error) {
+		return e.playMediaRequestAuthorized(actionCtx, query, platform, allowSimultaneous)
+	})
+}
+
+func (e *Engine) playMediaRequestAuthorized(ctx context.Context, query, platform string, allowSimultaneous bool) (string, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return "", errors.New("song, artist, or playlist query is required")
@@ -236,40 +251,25 @@ func (e *Engine) verifyAppPlaying(ctx context.Context, pattern string) bool {
 }
 
 func (e *Engine) controlMediaPlayback(ctx context.Context, op, appFilter string) (string, error) {
+	return e.executeAuthorizedOperation(ctx, "media "+strings.TrimSpace(op), "device_control", "*", "Allow LISA to control media playback?", false, func(actionCtx context.Context) (string, error) {
+		return e.controlMediaPlaybackAuthorized(actionCtx, op, appFilter)
+	})
+}
+
+func (e *Engine) controlMediaPlaybackAuthorized(ctx context.Context, op, appFilter string) (string, error) {
 	op = strings.ToLower(strings.TrimSpace(op))
 	// Check Playwright MCP active tab if targeting YouTube/browser or active session
 	if e.mcpHub != nil && (appFilter == "" || strings.Contains(strings.ToLower(appFilter), "youtube") || strings.Contains(strings.ToLower(appFilter), "browser")) {
-		if res, err := e.mcpHub.ControlBrowserMedia(ctx, op); err == nil && res.Verified {
-			state := "paused"
-			if res.Playing {
-				state = "playing"
-			}
-			if op == "stop" {
-				state = "stopped"
-			}
-			if res.Title != "" {
-				return fmt.Sprintf("Media %s: %s.", state, res.Title), nil
-			}
-			return fmt.Sprintf("Media %s.", state), nil
+		browserResult, browserErr := e.mcpHub.ControlBrowserMedia(ctx, op)
+		if output, handled, outcomeErr := browserMediaCommandOutcome(op, browserResult, browserErr); outcomeErr != nil || handled {
+			return output, outcomeErr
 		}
 	}
 	if e.mediaCtrl != nil {
 		sess, fallback, err := e.mediaCtrl.GSMTCControl(ctx, op, appFilter)
-		if err == nil {
-			if fallback {
-				return fmt.Sprintf("Sent media %s command.", op), nil
-			}
-			detail := sess.Title
-			if sess.Artist != "" && detail != "" {
-				detail += " — " + sess.Artist
-			}
-			if detail != "" {
-				return fmt.Sprintf("Media %s (%s): %s.", strings.ToLower(sess.Status), op, detail), nil
-			}
-			return fmt.Sprintf("Media %s (%s).", strings.ToLower(sess.Status), op), nil
-		}
+		return windowsMediaCommandOutcome(op, sess, fallback, err)
 	}
-	return runDeviceControl(map[string]string{
+	return runDeviceControlContext(ctx, map[string]string{
 		"play":     "media_play_pause",
 		"pause":    "media_play_pause",
 		"resume":   "media_play_pause",
@@ -277,6 +277,49 @@ func (e *Engine) controlMediaPlayback(ctx context.Context, op, appFilter string)
 		"next":     "media_next",
 		"previous": "media_prev",
 	}[op], "")
+}
+
+func browserMediaCommandOutcome(op string, result mcpbridge.BrowserMediaResult, err error) (string, bool, error) {
+	if err != nil {
+		if errors.Is(err, mcpbridge.ErrNoBrowserMediaSession) {
+			return "", false, nil
+		}
+		return "", true, fmt.Errorf("browser media action outcome is uncertain; it was not retried through another player: %w", err)
+	}
+	if !result.ActionAttempted {
+		return "", false, nil
+	}
+	if !result.Verified {
+		return fmt.Sprintf("Browser media %s command was sent; playback state is unverified.", op), true, nil
+	}
+	state := "paused"
+	if result.Playing {
+		state = "playing"
+	}
+	if op == "stop" {
+		state = "stopped"
+	}
+	if result.Title != "" {
+		return fmt.Sprintf("Media %s: %s.", state, result.Title), true, nil
+	}
+	return fmt.Sprintf("Media %s.", state), true, nil
+}
+
+func windowsMediaCommandOutcome(op string, session desktop.MediaSession, fallback bool, err error) (string, error) {
+	if err != nil {
+		return "", fmt.Errorf("Windows media action outcome is uncertain; it was not retried through another player: %w", err)
+	}
+	if fallback {
+		return fmt.Sprintf("Sent media %s command; playback state may be unavailable.", op), nil
+	}
+	detail := session.Title
+	if session.Artist != "" && detail != "" {
+		detail += " — " + session.Artist
+	}
+	if detail != "" {
+		return fmt.Sprintf("Media %s (%s): %s.", strings.ToLower(session.Status), op, detail), nil
+	}
+	return fmt.Sprintf("Media %s (%s).", strings.ToLower(session.Status), op), nil
 }
 
 func (e *Engine) currentMediaStatus(ctx context.Context) (desktop.AudioState, error) {

@@ -31,6 +31,7 @@ type AudioState struct {
 	Volume      int            `json:"volume"`
 	VolumeKnown bool           `json:"volumeKnown"`
 	Muted       bool           `json:"muted"`
+	MutedKnown  bool           `json:"mutedKnown"`
 	Sessions    []MediaSession `json:"sessions,omitempty"`
 	Known       bool           `json:"known"`
 	Error       string         `json:"error,omitempty"`
@@ -177,7 +178,10 @@ func (m *MediaController) GetAudioState(ctx context.Context) (AudioState, error)
 		state.Volume = int(v)
 		state.VolumeKnown = true
 	}
-	state.Muted, _ = res["muted"].(bool)
+	if muted, ok := res["muted"].(bool); ok {
+		state.Muted = muted
+		state.MutedKnown = true
+	}
 	state.Sessions, _ = decodeList[MediaSession](res, "sessions")
 	if _, exists := res["sessionsKnown"]; !exists {
 		state.Known = true
