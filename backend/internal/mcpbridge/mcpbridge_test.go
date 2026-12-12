@@ -3,6 +3,7 @@ package mcpbridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -60,6 +61,14 @@ func TestBuiltinMCPLifecycleAndDynamicToolDiscovery(t *testing.T) {
 	}
 }
 
+func TestControlBrowserMediaDistinguishesNoSession(t *testing.T) {
+	hub := &Hub{}
+	_, err := hub.ControlBrowserMedia(context.Background(), "pause")
+	if !errors.Is(err, ErrNoBrowserMediaSession) {
+		t.Fatalf("missing browser session error = %v", err)
+	}
+}
+
 func TestBrowserURLValidation(t *testing.T) {
 	valid, err := validateBrowserURL("https://example.com/path?q=lisa")
 	if err != nil || valid != "https://example.com/path?q=lisa" {
@@ -68,6 +77,22 @@ func TestBrowserURLValidation(t *testing.T) {
 	for _, raw := range []string{"file:///C:/Windows", "javascript:alert(1)", "ftp://example.com", "/relative"} {
 		if _, err := validateBrowserURL(raw); err == nil {
 			t.Fatalf("expected unsafe URL %q to be rejected", raw)
+		}
+	}
+}
+
+func TestBrowserURLReadbackParsesOnlySafeHTTPURLs(t *testing.T) {
+	url, err := browserURLFromEvaluation(`{"url":"https://example.com/account?view=summary"}`)
+	if err != nil || url != "https://example.com/account?view=summary" {
+		t.Fatalf("browser URL readback = %q, err=%v", url, err)
+	}
+	for _, output := range []string{
+		`{"title":"Page without URL"}`,
+		`{"url":"file:///C:/private.txt"}`,
+		`browser returned no JSON`,
+	} {
+		if url, err := browserURLFromEvaluation(output); err == nil {
+			t.Fatalf("unsafe or incomplete browser readback %q was accepted as %q", output, url)
 		}
 	}
 }

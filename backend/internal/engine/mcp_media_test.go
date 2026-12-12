@@ -6,10 +6,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	"lisa/internal/desktop"
+	"lisa/internal/mcpbridge"
 )
 
 type recordedRunner struct {
@@ -52,6 +54,64 @@ func (r *recordedRunner) Run(_ context.Context, app desktop.App, action string, 
 	return map[string]any{"ok": true}, nil
 }
 
+func TestPlaywrightToolsRequireExternalPageDisclosureApproval(t *testing.T) {
+	definition := chatTool{Type: "function", Function: chatToolFunction{
+		Name: "browser_snapshot", Description: "Read the active browser page",
+		Parameters: objectSchema(map[string]any{}),
+	}}
+	metadata := playwrightToolMetadata(definition)
+	if metadata.Source != "playwright" || !metadata.Permission.ConfirmAtRegistry || !metadata.Permission.ExternalDisclosure {
+		t.Fatalf("Playwright metadata does not gate external page disclosure: %+v", metadata.Permission)
+	}
+	if prompt := toolConfirmationPrompt(metadata); !strings.Contains(strings.ToLower(prompt), "share content") {
+		t.Fatalf("browser confirmation does not explain page disclosure: %q", prompt)
+	}
+
+	assistant, _ := newTestEngine(t)
+	if assistant.verifierForTool("browser_navigate") == nil || assistant.verifierForTool("browser_click") != nil {
+		t.Fatal("Playwright verification should cover navigation only until other action readbacks exist")
+	}
+	if err := assistant.permissions.Set("browser_automation", "*", "allow"); err != nil {
+		t.Fatal(err)
+	}
+	assistant.ai.provider = "gemini"
+	decision, err := assistant.authorizeRegisteredTool(context.Background(), "summarize this browser page", metadata, json.RawMessage(`{}`))
+	if err != nil || decision != "confirm" {
+		t.Fatalf("remote browser disclosure decision = %q, %v", decision, err)
+	}
+	assistant.ai.provider = "ollama"
+	decision, err = assistant.authorizeRegisteredTool(context.Background(), "summarize this browser page", metadata, json.RawMessage(`{}`))
+	if err != nil || decision != "allow" {
+		t.Fatalf("local browser disclosure decision = %q, %v", decision, err)
+	}
+}
+
+func TestTerminalCommandIsNotAdvertisedToAIOrBuiltinMCP(t *testing.T) {
+	assistant, _ := newTestEngine(t)
+	if _, ok := assistant.toolRegistry.Metadata("run_terminal_command"); ok {
+		t.Fatal("arbitrary shell command was registered for agents")
+	}
+	for _, tool := range assistant.toolRegistry.SelectForInput("show system information", true) {
+		if tool.Function.Name == "run_terminal_command" {
+			t.Fatal("arbitrary shell command was selected for a system request")
+		}
+	}
+	for _, tool := range selectAIToolsForInput("show system information") {
+		if tool.Function.Name == "run_terminal_command" {
+			t.Fatal("arbitrary shell command was advertised to the model")
+		}
+	}
+	tools, err := assistant.mcpHub.ListTools(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools {
+		if tool.Name == "run_terminal_command" {
+			t.Fatal("arbitrary shell command was advertised through built-in MCP")
+		}
+	}
+}
+
 func TestMCPBridgeDynamicDiscoveryAndExecution(t *testing.T) {
 	assistant, _ := newTestEngine(t)
 	if assistant.mcpHub == nil {
@@ -77,12 +137,20 @@ func TestMCPBridgeDynamicDiscoveryAndExecution(t *testing.T) {
 	}
 
 	var observedTools int
+	var observedNames []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Tools []json.RawMessage `json:"tools"`
+			Tools []struct {
+				Function struct {
+					Name string `json:"name"`
+				} `json:"function"`
+			} `json:"tools"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		observedTools = len(req.Tools)
+		for _, tool := range req.Tools {
+			observedNames = append(observedNames, tool.Function.Name)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"Done via MCP."}}]}`))
 	}))
@@ -92,8 +160,8 @@ func TestMCPBridgeDynamicDiscoveryAndExecution(t *testing.T) {
 	assistant.ai.model = "qwen2.5:3b"
 	assistant.ai.configErr = nil
 
-	out, err := assistant.ai.respond("summarize my day", func(name string, args json.RawMessage) (string, error) {
-		return assistant.runAITool("summarize my day", name, args)
+	out, err := assistant.ai.respond("play a song on Spotify", func(name string, args json.RawMessage) (string, error) {
+		return assistant.runAITool("play a song on Spotify", name, args)
 	})
 	if err != nil {
 		t.Fatalf("complete: %v", err)
@@ -101,8 +169,11 @@ func TestMCPBridgeDynamicDiscoveryAndExecution(t *testing.T) {
 	if out != "Done via MCP." {
 		t.Fatalf("unexpected AI response: %q", out)
 	}
-	if observedTools < len(aiTools) {
-		t.Fatalf("expected AI request to include MCP discovered tools (>= %d), got %d", len(aiTools), observedTools)
+	if observedTools == 0 {
+		t.Fatal("media intent received no tools")
+	}
+	if !slices.Contains(observedNames, "media_control") || slices.Contains(observedNames, "run_terminal_command") {
+		t.Fatalf("MCP discovery did not filter by capability: %v", observedNames)
 	}
 }
 
@@ -294,6 +365,35 @@ func TestMediaPlaybackGSMTCDuckingAndDuplicatePrevention(t *testing.T) {
 		t.Fatalf("agla gaana failed: out=%q err=%v", out.Output, err)
 	}
 	_ = res
+}
+
+func TestBrowserMediaOutcomeNeverRetriesUncertainActionThroughAnotherPlayer(t *testing.T) {
+	if output, handled, err := browserMediaCommandOutcome("pause", mcpbridge.BrowserMediaResult{}, mcpbridge.ErrNoBrowserMediaSession); err != nil || handled || output != "" {
+		t.Fatalf("missing browser session should allow native routing: output=%q handled=%t err=%v", output, handled, err)
+	}
+	if output, handled, err := browserMediaCommandOutcome("pause", mcpbridge.BrowserMediaResult{ActionAttempted: false}, nil); err != nil || handled || output != "" {
+		t.Fatalf("no media element should allow native routing: output=%q handled=%t err=%v", output, handled, err)
+	}
+	uncertain := errors.New("browser evaluation transport failed")
+	if output, handled, err := browserMediaCommandOutcome("pause", mcpbridge.BrowserMediaResult{}, uncertain); err == nil || !handled || output != "" || !strings.Contains(err.Error(), "not retried") {
+		t.Fatalf("uncertain browser outcome must stop routing: output=%q handled=%t err=%v", output, handled, err)
+	}
+	if output, handled, err := browserMediaCommandOutcome("pause", mcpbridge.BrowserMediaResult{ActionAttempted: true}, nil); err != nil || !handled || !strings.Contains(output, "unverified") {
+		t.Fatalf("dispatched unverified browser action = output:%q handled:%t err:%v", output, handled, err)
+	}
+	if output, handled, err := browserMediaCommandOutcome("pause", mcpbridge.BrowserMediaResult{ActionAttempted: true, Verified: true}, nil); err != nil || !handled || !strings.Contains(output, "paused") {
+		t.Fatalf("verified browser action = output:%q handled:%t err:%v", output, handled, err)
+	}
+}
+
+func TestWindowsMediaOutcomeDoesNotRetryAmbiguousCommand(t *testing.T) {
+	uncertain := errors.New("PowerShell operation outcome unknown")
+	if output, err := windowsMediaCommandOutcome("toggle", desktop.MediaSession{}, false, uncertain); err == nil || output != "" || !strings.Contains(err.Error(), "not retried") {
+		t.Fatalf("uncertain Windows media outcome must stop routing: output=%q err=%v", output, err)
+	}
+	if output, err := windowsMediaCommandOutcome("pause", desktop.MediaSession{}, true, nil); err != nil || !strings.Contains(output, "state may be unavailable") {
+		t.Fatalf("dispatched fallback result = output:%q err:%v", output, err)
+	}
 }
 
 func TestMediaStatusDegradesToUnknownWhenSessionDetectionFails(t *testing.T) {
