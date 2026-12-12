@@ -16,8 +16,11 @@ Browser navigation supports Chrome, Edge, Brave, Firefox, Opera, and Vivaldi;
 VS Code and Notepad are also allowlisted. Arbitrary shell commands are not
 supported.
 Use `browse https://example.com` to use the default browser or
-`browse edge https://example.com` to choose a browser. LISA does not yet read
-pages or click/type on them.
+`browse edge https://example.com` to choose a browser. Page-aware browser
+requests dynamically start and discover Playwright MCP tools when available.
+Browser page content requires per-request disclosure approval before it is
+returned to a non-local AI provider. The browser automation permission and
+confirmation checks still apply; file uploads remain blocked by the MCP bridge.
 
 The Electron desktop app connects over the assistant's `-stdio` JSON-lines mode.
 Some common Hindi commands are supported, including `क्रोम खोलो`,
@@ -36,6 +39,36 @@ variables or in a `.env` file in the repository root or this directory. The
 Electron desktop streams assistant text from OpenAI-compatible providers when
 they support streaming responses; tool execution and confirmation checks remain
 in the Go engine.
+
+Clear multi-step requests can use the structured task planner. By default it
+follows `LISA_AI_PROVIDER` (Ollama keeps planning local). Set
+`LISA_AGENT_PLANNER_PROVIDER=gemini` to use Gemini Function Calling for plan
+creation, and configure `GEMINI_API_KEY` plus `LISA_GEMINI_PLANNER_MODEL`.
+Gemini receives the user's planning request and the registered tool schemas;
+screen captures, file contents, and tool outputs are not included in that plan
+request. Every proposed step is validated against the tool registry and still
+passes through the existing permission and confirmation checks. The dashboard
+stores only plan step IDs, tool names, dependencies, status, and redacted
+execution evidence, not arguments or returned content.
+
+Plans can pass a bounded result into a later step with `{{step_id.output}}` in
+the `body`, `content`, `message`, or `text` argument. The producer must be a
+direct dependency and must finish with `verified` or `observed` evidence. LISA
+resolves the reference locally, limits the source output to 4 KiB, and validates
+the resulting arguments against the selected tool schema before execution.
+Resolved values are not persisted or sent back to Gemini or Ollama.
+
+When a step needs confirmation, the task remains in `waiting_for_approval`.
+Approving it verifies that the same registered tool is still selected, runs it
+once, records its evidence, and resumes the remaining dependency graph. The
+dashboard can cancel a waiting task. A restart marks an approval wait
+interrupted and requires a fresh confirmation; it never replays the plan.
+Alternative-tool replanning is bounded to three steps per plan and applies only
+when a tool is known not to have started (for example, an open circuit or a
+failed health check). Read-only steps may retry up to two times for transient
+network or deadline errors, with cancellable 100 ms and 200 ms exponential
+backoff. Mutating/external action errors and failed postconditions are never
+retried or replanned automatically.
 
 AI chat history is held in memory for the process lifetime and can be cleared
 through the desktop app. Function calls are restricted to the supported
@@ -67,10 +100,33 @@ read-only folder access with
 `permissions`. File deletion always requires confirmation and moves files to
 recoverable trash; use `trash` and `restore <id>` to recover them.
 
+The task dashboard's verification badge distinguishes `verified` local or UI
+postconditions, `accepted` provider receipts (not delivery), `observed`
+read-only results, and `unverified` actions without an independent checker.
+Workspace create/append operations, WhatsApp text sends, media session state,
+Gmail send/reply/forward/archive/trash actions, and Google/WhatsApp Cloud API
+receipts have specific evidence adapters. Advanced file move/copy operations
+check source and destination state; copies compare an in-memory digest up to
+64 MiB and reject an existing destination instead of overwriting it. These
+operations honor cancellation and reject paths that escape allowed roots
+through symbolic links. Gmail readback requests selected
+message metadata only and runs only when saved Gmail read permission allows it;
+otherwise a send is reported as provider-accepted with metadata unverified.
+Playwright browser navigation is verified by reading the active URL after the
+action; other dynamic browser actions remain unverified without an action
+specific readback adapter.
+Window launch, close, minimize, maximize, restore, and focus actions use a
+post-action Windows window-list check. Other desktop and MCP actions remain
+unverified unless their adapter returns verifiable evidence. Verification
+summaries do not retain file contents, message bodies, or message headers.
+
 Schedule reminders with `remind 10m take a break`, list active and recent work
 with `tasks`, and cancel active work with `cancel task <id>`. Tasks use
-cancellable Go contexts and bounded timeouts. Reminder schedules and task
-history remain in memory and are cleared when the assistant exits.
+cancellable Go contexts and bounded timeouts. Reminder schedules and legacy
+background task state remain in memory and are cleared when the assistant exits.
+Command lifecycle and agent plan history are persisted in the configured SQLite
+database and shown in the Apps & Tasks dashboard; command text is hashed and
+plan arguments and returned tool content are not stored.
 
 ## Google integrations
 

@@ -120,7 +120,9 @@ func TestWhatsAppReadMessages(t *testing.T) {
 }
 
 func TestOutlookComposeRequiresConfirmation(t *testing.T) {
-	runner := &fakeDesktopRunner{}
+	runner := &fakeDesktopRunner{responses: map[string]map[string]any{
+		"outlook/compose": {"ok": true, "sent": true, "actionAttempted": true, "verified": true},
+	}}
 	assistant := newDesktopTestEngine(t, runner)
 	result, err := assistant.Execute(`outlook compose boss@example.com "Report" "Here is the report"`)
 	if err != nil {

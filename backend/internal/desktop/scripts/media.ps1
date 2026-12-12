@@ -110,21 +110,32 @@ $script:CoreAudioAvailable = $false
 $script:CoreAudioError = ''
 
 function Get-GSMTCManager {
-  Add-Type -AssemblyName System.Runtime.WindowsRuntime -ErrorAction Stop
-  $script:AsTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
-  })[0]
-  [void][Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType=WindowsRuntime]
-  [void][Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties, Windows.Media.Control, ContentType=WindowsRuntime]
-  $op = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()
-  $netTask = $script:AsTaskGeneric.MakeGenericMethod([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]).Invoke($null, @($op))
-  $netTask.Wait(4000) | Out-Null
-  return $netTask.Result
+  try {
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime -ErrorAction Stop
+    $script:AsTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+      $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+    })[0]
+    [void][Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType=WindowsRuntime]
+    [void][Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties, Windows.Media.Control, ContentType=WindowsRuntime]
+    $op = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()
+    $netTask = $script:AsTaskGeneric.MakeGenericMethod([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]).Invoke($null, @($op))
+    $completed = $netTask.Wait(4000)
+    if (-not $completed) {
+      throw [System.TimeoutException]::new('Windows media session manager request timed out.')
+    }
+    return $netTask.Result
+  } catch {
+    $cause = $_.Exception.GetBaseException()
+    $hresult = ([int]$cause.HResult).ToString('X8')
+    throw "GSMTC_MANAGER_UNAVAILABLE: Windows media session manager unavailable ($($cause.GetType().Name), HRESULT 0x$hresult)"
+  }
 }
 
 function Await-WinRTGeneric($winRtOp, $resultType) {
   $netTask = $script:AsTaskGeneric.MakeGenericMethod($resultType).Invoke($null, @($winRtOp))
-  $netTask.Wait(3000) | Out-Null
+  if (-not $netTask.Wait(3000)) {
+    throw 'GSMTC_ASYNC_OPERATION_TIMEOUT: Windows media operation did not complete in time.'
+  }
   return $netTask.Result
 }
 
@@ -258,17 +269,31 @@ try {
         $script:Response.sessionsKnown = $false
         $script:Response.mediaError = $_.Exception.Message
       }
+      Initialize-CoreAudio
       if ($script:CoreAudioAvailable) {
         try {
           $script:Response.volume = [LisaCoreAudio]::GetVolume()
           $script:Response.muted = [LisaCoreAudio]::GetMute()
+        } catch {
+          $script:Response.audioError = 'Windows audio endpoint state readback failed.'
         }
+      } else {
+        $script:Response.audioError = 'Windows CoreAudio initialization failed.'
       }
     }
     'gsmtc_control' {
       $op = [string](Get-Param 'op' 'toggle')
       $appFilter = [string](Get-Param 'app')
-      $res = Invoke-GSMTCAction $op $appFilter
+      try {
+        $res = Invoke-GSMTCAction $op $appFilter
+      } catch {
+        if ($_.Exception.Message.StartsWith('GSMTC_MANAGER_UNAVAILABLE:')) {
+          $script:Response.mediaError = $_.Exception.Message
+          $res = $null
+        } else {
+          throw
+        }
+      }
       if ($null -eq $res) {
         # Fallback to hardware media key when no active GSMTC session is registered
         Add-Type -AssemblyName System.Windows.Forms
@@ -282,7 +307,16 @@ try {
           'previous' { $w.SendKeys([char]177) }
         }
         $script:Response.fallback = $true
-        $script:Response.sessions = @(Get-AllMediaSessions)
+        try {
+          $script:Response.sessions = @(Get-AllMediaSessions)
+          $script:Response.sessionsKnown = $true
+        } catch {
+          $script:Response.sessions = @()
+          $script:Response.sessionsKnown = $false
+          if (-not $script:Response.mediaError) {
+            $script:Response.mediaError = 'Windows media session state could not be read after the fallback command.'
+          }
+        }
       } else {
         $script:Response.session = $res
       }

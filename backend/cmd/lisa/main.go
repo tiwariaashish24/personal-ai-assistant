@@ -82,14 +82,16 @@ func main() {
 }
 
 type stdioRequest struct {
-	ID                 string `json:"id,omitempty"`
-	Command            string `json:"command"`
-	ClearConversation  bool   `json:"clearConversation,omitempty"`
-	Confirmed          bool   `json:"confirmed,omitempty"`
-	CancelConfirmation bool   `json:"cancelConfirmation,omitempty"`
-	CancelAll          bool   `json:"cancelAll,omitempty"`
-	SkipDedup          bool   `json:"skipDedup,omitempty"`
-	Stream             bool   `json:"stream,omitempty"`
+	ID                  string `json:"id,omitempty"`
+	Command             string `json:"command"`
+	AgentDashboard      bool   `json:"agentDashboard,omitempty"`
+	CancelScheduledTask string `json:"cancelScheduledTask,omitempty"`
+	ClearConversation   bool   `json:"clearConversation,omitempty"`
+	Confirmed           bool   `json:"confirmed,omitempty"`
+	CancelConfirmation  bool   `json:"cancelConfirmation,omitempty"`
+	CancelAll           bool   `json:"cancelAll,omitempty"`
+	SkipDedup           bool   `json:"skipDedup,omitempty"`
+	Stream              bool   `json:"stream,omitempty"`
 }
 
 type stdioResponse struct {
@@ -129,7 +131,20 @@ func runStdio(assistant *engine.Engine) error {
 
 	handleRequest := func(request stdioRequest) {
 		response := stdioResponse{ID: request.ID}
-		if request.ClearConversation {
+		if request.AgentDashboard {
+			snapshot, err := assistant.AgentDashboardSnapshot(100)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = snapshot
+			}
+		} else if request.CancelScheduledTask != "" {
+			if err := assistant.CancelScheduledTask(request.CancelScheduledTask); err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Output = "Cancellation requested."
+			}
+		} else if request.ClearConversation {
 			assistant.ClearConversation()
 		} else if request.CancelAll {
 			n := assistant.CancelAll()

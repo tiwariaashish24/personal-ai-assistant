@@ -24,6 +24,10 @@ type Config struct {
 	AIModel string
 	// OpenAIKey is the API key used only by the OpenAI provider.
 	OpenAIKey string
+	// AgentPlannerProvider is auto, ollama, or gemini; auto follows the configured AI provider.
+	AgentPlannerProvider string
+	GeminiAPIKey         string
+	GeminiPlannerModel   string
 	// OllamaAutoStart starts a local Ollama server after its health check fails.
 	OllamaAutoStart bool
 	// GoogleClientID and GoogleClientSecret configure the local Google OAuth app.
@@ -50,6 +54,9 @@ func Load() *Config {
 		AIBaseURL:             os.Getenv("LISA_AI_BASE_URL"),
 		AIModel:               os.Getenv("LISA_AI_MODEL"),
 		OpenAIKey:             os.Getenv("OPENAI_API_KEY"),
+		AgentPlannerProvider:  envOr("LISA_AGENT_PLANNER_PROVIDER", "auto"),
+		GeminiAPIKey:          os.Getenv("GEMINI_API_KEY"),
+		GeminiPlannerModel:    envOr("LISA_GEMINI_PLANNER_MODEL", "gemini-3.8-flash"),
 		OllamaAutoStart:       envOr("LISA_OLLAMA_AUTOSTART", "false") == "true",
 		GoogleClientID:        os.Getenv("LISA_GOOGLE_CLIENT_ID"),
 		GoogleClientSecret:    os.Getenv("LISA_GOOGLE_CLIENT_SECRET"),

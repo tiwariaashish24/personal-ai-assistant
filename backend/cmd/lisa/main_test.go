@@ -42,9 +42,17 @@ func TestStdioStreamsAITextBeforeFinalResponse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	outputDone := make(chan []byte, 1)
+	go func() {
+		data, _ := io.ReadAll(outputReader)
+		outputDone <- data
+	}()
 	previousStdin, previousStdout := os.Stdin, os.Stdout
 	os.Stdin, os.Stdout = inputReader, outputWriter
 	_, writeErr := fmt.Fprintln(inputWriter, `{"command":"say hello","stream":true}`)
+	if writeErr == nil {
+		_, writeErr = fmt.Fprintln(inputWriter, `{"agentDashboard":true}`)
+	}
 	closeInputErr := inputWriter.Close()
 	runErr := runStdio(assistant)
 	os.Stdin, os.Stdout = previousStdin, previousStdout
@@ -59,11 +67,8 @@ func TestStdioStreamsAITextBeforeFinalResponse(t *testing.T) {
 	if runErr != nil {
 		t.Fatal(runErr)
 	}
-	output, err := io.ReadAll(outputReader)
+	output := <-outputDone
 	_ = outputReader.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	var responses []stdioResponse
 	scanner := bufio.NewScanner(bytes.NewReader(output))
@@ -77,8 +82,15 @@ func TestStdioStreamsAITextBeforeFinalResponse(t *testing.T) {
 	if err := scanner.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if len(responses) != 2 || !responses[0].Stream || responses[0].Delta != "Hello." ||
+	if len(responses) != 3 || !responses[0].Stream || responses[0].Delta != "Hello." ||
 		responses[1].Stream || responses[1].Output != "Hello." {
 		t.Fatalf("stdio streaming responses = %#v", responses)
+	}
+	dashboard, ok := responses[2].Data.(map[string]any)
+	_, hasTasks := dashboard["tasks"]
+	_, hasApprovals := dashboard["approvals"]
+	_, hasTools := dashboard["tools"]
+	if !ok || !hasTasks || !hasApprovals || !hasTools {
+		t.Fatalf("stdio agent dashboard response = %#v", responses[2])
 	}
 }

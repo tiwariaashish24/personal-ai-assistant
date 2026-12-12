@@ -40,6 +40,16 @@ func (e *Engine) desktopAvailable(app desktop.App) (*desktop.Client, error) {
 }
 
 func (e *Engine) openWhatsAppDesktop(ctx context.Context, client *desktop.Client) (string, error) {
+	return e.openWhatsAppDesktopInput(ctx, "open whatsapp", client)
+}
+
+func (e *Engine) openWhatsAppDesktopInput(ctx context.Context, input string, client *desktop.Client) (string, error) {
+	return e.executeAuthorizedOperation(ctx, input, "open_app", "*", "Allow LISA to open WhatsApp Desktop?", false, func(actionCtx context.Context) (string, error) {
+		return e.openWhatsAppDesktopAuthorized(actionCtx, client)
+	})
+}
+
+func (e *Engine) openWhatsAppDesktopAuthorized(ctx context.Context, client *desktop.Client) (string, error) {
 	if client == nil {
 		return "", errors.New("WhatsApp desktop automation is unavailable")
 	}
@@ -102,6 +112,26 @@ func (e *Engine) runDesktopConfirmed(
 	input, provider, account, action, resource, prompt string,
 	operation func() (string, error),
 ) (string, error) {
+	if operation == nil {
+		return "", errors.New("cannot queue an incomplete desktop action")
+	}
+	return e.runDesktopConfirmedContext(input, provider, account, action, resource, prompt, func(context.Context) (string, error) {
+		return operation()
+	})
+}
+
+func (e *Engine) runDesktopConfirmedContext(
+	input, provider, account, action, resource, prompt string,
+	operation func(context.Context) (string, error),
+) (string, error) {
+	return e.runDesktopConfirmedWithParentContext(context.Background(), input, provider, account, action, resource, prompt, operation)
+}
+
+func (e *Engine) runDesktopConfirmedWithParentContext(
+	parent context.Context,
+	input, provider, account, action, resource, prompt string,
+	operation func(context.Context) (string, error),
+) (string, error) {
 	if input == "" || operation == nil {
 		return "", errors.New("cannot queue an incomplete desktop action")
 	}
@@ -121,13 +151,29 @@ func (e *Engine) runDesktopConfirmed(
 		return "", e.recordProviderActionFailure(provider, account, action, resource,
 			fmt.Errorf("%s is denied by the saved %s permission policy", action, provider), "denied")
 	}
-	return "", e.queueConfirmation(input, prompt, func() (string, error) {
+	return "", e.queueConfirmationContext(parent, input, prompt, func(actionCtx context.Context) (string, error) {
+		stopped, checkErr := e.integrations.EmergencyStopped()
+		if checkErr != nil {
+			return "", checkErr
+		}
+		if stopped {
+			return "", e.recordProviderActionFailure(provider, account, action, resource,
+				errors.New("communication emergency stop is active"), "denied")
+		}
+		currentDecision, checkErr := e.integrations.PermissionFor(provider, account, action, resource)
+		if checkErr != nil {
+			return "", checkErr
+		}
+		if currentDecision == integrations.Deny {
+			return "", e.recordProviderActionFailure(provider, account, action, resource,
+				fmt.Errorf("%s is denied by the saved %s permission policy", action, provider), "denied")
+		}
 		return e.executeAndAudit(integrations.AuditEvent{
 			Provider: provider,
 			Account:  account,
 			Action:   action,
 			Target:   resource,
-		}, operation)
+		}, func() (string, error) { return operation(actionCtx) })
 	})
 }
 
@@ -182,7 +228,7 @@ func formatDesktopMessages(messages []desktop.Message) string {
 
 // ---------- command handlers ----------
 
-func (e *Engine) whatsappCommand(fields []string, confirmed bool) (Result, error) {
+func (e *Engine) whatsappCommand(fields []string, confirmed bool, input string) (Result, error) {
 	client, err := e.desktopAvailable(desktop.WhatsApp)
 	if err != nil {
 		return Result{}, err
@@ -191,7 +237,7 @@ func (e *Engine) whatsappCommand(fields []string, confirmed bool) (Result, error
 	ctx := context.Background()
 	if len(fields) < 2 {
 		output, _, err := e.authorizeDesktopAction(provider, "default", "open_app", "*", "", func() (string, error) {
-			return e.openWhatsAppDesktop(ctx, client)
+			return e.openWhatsAppDesktopInput(ctx, input, client)
 		})
 		return Result{Output: output}, err
 	}
@@ -202,7 +248,7 @@ func (e *Engine) whatsappCommand(fields []string, confirmed bool) (Result, error
 			return Result{}, errors.New("usage: whatsapp open")
 		}
 		output, _, err := e.authorizeDesktopAction(provider, "default", "open_app", "*", "", func() (string, error) {
-			return e.openWhatsAppDesktop(ctx, client)
+			return e.openWhatsAppDesktopInput(ctx, input, client)
 		})
 		return Result{Output: output}, err
 	case "status":

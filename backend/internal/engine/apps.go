@@ -200,32 +200,32 @@ func isSupportedApp(name string) bool {
 // open them in the browser when the user asks to "open youtube", etc.
 func webAppURL(name string) (string, bool) {
 	urls := map[string]string{
-		"youtube":     "https://www.youtube.com",
-		"spotify":     "https://open.spotify.com",
-		"gmail":       "https://mail.google.com",
-		"google":      "https://www.google.com",
-		"maps":        "https://maps.google.com",
-		"whatsapp":    "https://web.whatsapp.com",
-		"twitter":     "https://twitter.com",
-		"x":           "https://x.com",
-		"instagram":   "https://www.instagram.com",
-		"facebook":    "https://www.facebook.com",
-		"github":      "https://github.com",
-		"netflix":     "https://www.netflix.com",
-		"amazon":      "https://www.amazon.com",
-		"reddit":      "https://www.reddit.com",
-		"linkedin":    "https://www.linkedin.com",
-		"chatgpt":     "https://chat.openai.com",
-		"wikipedia":   "https://www.wikipedia.org",
-		"drive":       "https://drive.google.com",
-		"docs":        "https://docs.google.com",
-		"sheets":      "https://sheets.google.com",
-		"calendar":    "https://calendar.google.com",
-		"meet":        "https://meet.google.com",
-		"zoom":        "https://zoom.us",
-		"discord":     "https://discord.com/app",
-		"slack":       "https://app.slack.com",
-		"notion":      "https://www.notion.so",
+		"youtube":       "https://www.youtube.com",
+		"spotify":       "https://open.spotify.com",
+		"gmail":         "https://mail.google.com",
+		"google":        "https://www.google.com",
+		"maps":          "https://maps.google.com",
+		"whatsapp":      "https://web.whatsapp.com",
+		"twitter":       "https://twitter.com",
+		"x":             "https://x.com",
+		"instagram":     "https://www.instagram.com",
+		"facebook":      "https://www.facebook.com",
+		"github":        "https://github.com",
+		"netflix":       "https://www.netflix.com",
+		"amazon":        "https://www.amazon.com",
+		"reddit":        "https://www.reddit.com",
+		"linkedin":      "https://www.linkedin.com",
+		"chatgpt":       "https://chat.openai.com",
+		"wikipedia":     "https://www.wikipedia.org",
+		"drive":         "https://drive.google.com",
+		"docs":          "https://docs.google.com",
+		"sheets":        "https://sheets.google.com",
+		"calendar":      "https://calendar.google.com",
+		"meet":          "https://meet.google.com",
+		"zoom":          "https://zoom.us",
+		"discord":       "https://discord.com/app",
+		"slack":         "https://app.slack.com",
+		"notion":        "https://www.notion.so",
 		"stackoverflow": "https://stackoverflow.com",
 	}
 	url, ok := urls[strings.ToLower(strings.TrimSpace(name))]
@@ -260,22 +260,22 @@ func openURL(value string) error {
 // windowsSettingsURI resolves common Windows Settings pages to ms-settings URIs.
 func windowsSettingsURI(name string) (string, bool) {
 	settingsURIs := map[string]string{
-		"settings":         "ms-settings:",
-		"windows settings": "ms-settings:",
-		"wifi settings":    "ms-settings:network-wifi",
-		"wifi":             "ms-settings:network-wifi",
-		"bluetooth":        "ms-settings:bluetooth",
-		"display settings": "ms-settings:display",
-		"display":          "ms-settings:display",
-		"sound settings":   "ms-settings:sound",
-		"sound":            "ms-settings:sound",
-		"windows update":   "ms-settings:windowsupdate",
-		"update settings":  "ms-settings:windowsupdate",
-		"privacy settings": "ms-settings:privacy",
-		"apps settings":    "ms-settings:appsfeatures",
-		"battery settings": "ms-settings:batterysaver",
+		"settings":               "ms-settings:",
+		"windows settings":       "ms-settings:",
+		"wifi settings":          "ms-settings:network-wifi",
+		"wifi":                   "ms-settings:network-wifi",
+		"bluetooth":              "ms-settings:bluetooth",
+		"display settings":       "ms-settings:display",
+		"display":                "ms-settings:display",
+		"sound settings":         "ms-settings:sound",
+		"sound":                  "ms-settings:sound",
+		"windows update":         "ms-settings:windowsupdate",
+		"update settings":        "ms-settings:windowsupdate",
+		"privacy settings":       "ms-settings:privacy",
+		"apps settings":          "ms-settings:appsfeatures",
+		"battery settings":       "ms-settings:batterysaver",
 		"notifications settings": "ms-settings:notifications",
-		"personalization":  "ms-settings:personalization",
+		"personalization":        "ms-settings:personalization",
 	}
 	uri, ok := settingsURIs[strings.ToLower(strings.TrimSpace(name))]
 	return uri, ok
@@ -284,6 +284,40 @@ func windowsSettingsURI(name string) (string, bool) {
 // launchWithDiscovery opens an app via built-in fast paths, web shortcuts, or
 // the dynamic Windows application discovery index + 9-step auto-recovery.
 func (e *Engine) launchWithDiscovery(ctx context.Context, rawName string, args ...string) (string, error) {
+	return e.launchWithDiscoveryInput(ctx, rawName, rawName, args...)
+}
+
+func (e *Engine) launchWithDiscoveryInput(ctx context.Context, input, rawName string, args ...string) (string, error) {
+	return e.executeAuthorizedOperation(ctx, input, "open_app", "*", "Allow LISA to open "+strings.TrimSpace(rawName)+"?", false, func(actionCtx context.Context) (string, error) {
+		return e.launchWithDiscoveryAuthorized(actionCtx, rawName, args...)
+	})
+}
+
+func (e *Engine) launchAppContext(ctx context.Context, input, name string, args ...string) error {
+	_, err := e.executeAuthorizedOperation(ctx, input, "open_app", "*", "Allow LISA to open "+strings.TrimSpace(name)+"?", false, func(context.Context) (string, error) {
+		if e.launch == nil {
+			return "", errors.New("application launcher is unavailable")
+		}
+		return "", e.launch(name, args...)
+	})
+	return err
+}
+
+func (e *Engine) manageApplicationContext(ctx context.Context, input, action, appName string) (string, error) {
+	action = strings.ToLower(strings.TrimSpace(action))
+	forceConfirmation := action == "close" || action == "restart"
+	prompt := "Allow LISA to " + action + " " + strings.TrimSpace(appName) + "?"
+	if action == "close" {
+		prompt = "Close " + strings.TrimSpace(appName) + "? Unsaved work may be lost."
+	} else if action == "restart" {
+		prompt = "Restart " + strings.TrimSpace(appName) + "? Unsaved work may be lost."
+	}
+	return e.executeAuthorizedOperation(ctx, input, "manage_apps", "*", prompt, forceConfirmation, func(context.Context) (string, error) {
+		return manageApplication(action, appName)
+	})
+}
+
+func (e *Engine) launchWithDiscoveryAuthorized(ctx context.Context, rawName string, args ...string) (string, error) {
 	name := strings.ToLower(strings.TrimSpace(rawName))
 	if name == "" {
 		return "", errors.New("application name is required")
@@ -302,7 +336,7 @@ func (e *Engine) launchWithDiscovery(ctx context.Context, rawName string, args .
 		}
 	}
 	if siteURL, ok := webAppURL(name); ok && len(args) == 0 {
-		res, err := e.browse(siteURL)
+		res, err := e.browseContext(ctx, "open "+rawName, "", siteURL)
 		if err == nil {
 			e.desktopCtx.RecordApp(name, siteURL)
 		}
@@ -347,7 +381,7 @@ func (e *Engine) launchWithDiscovery(ctx context.Context, rawName string, args .
 		}
 	}
 	if siteURL, ok := webAppURL(name); ok {
-		res, err := e.browse(siteURL)
+		res, err := e.browseContext(ctx, "open "+rawName, "", siteURL)
 		return res.Output, err
 	}
 	return "", fmt.Errorf("application %q was not found", rawName)

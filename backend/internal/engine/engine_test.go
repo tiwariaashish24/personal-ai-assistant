@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -23,6 +24,17 @@ func newTestEngine(t *testing.T) (*Engine, string) {
 		}
 	})
 	return assistant, root
+}
+
+func TestAgentDashboardSnapshotUsesEmptyCollections(t *testing.T) {
+	assistant, _ := newTestEngine(t)
+	snapshot, err := assistant.AgentDashboardSnapshot(100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Tasks == nil || snapshot.Approvals == nil || snapshot.Tools == nil {
+		t.Fatalf("dashboard collections must serialize as arrays, got tasks=%#v approvals=%#v tools=%#v", snapshot.Tasks, snapshot.Approvals, snapshot.Tools)
+	}
 }
 
 func TestFileCommands(t *testing.T) {
@@ -279,6 +291,53 @@ func TestFileCommandsRejectSymlinkEscape(t *testing.T) {
 	}
 	if _, err := assistant.Execute(`read link.txt`); err == nil {
 		t.Fatal("expected symlink escape to be rejected")
+	}
+}
+
+func TestAdvancedFilePathResolutionRejectsSymlinkedParentEscape(t *testing.T) {
+	assistant, root := newTestEngine(t)
+	outsideRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outsideRoot, "private.txt"), []byte("private"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideRoot, filepath.Join(root, "linked-folder")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := assistant.resolvePermittedDesktopPath(filepath.Join("linked-folder", "private.txt")); err == nil {
+		t.Fatal("expected advanced file path resolver to reject a symlinked path escaping the workspace")
+	}
+}
+
+func TestAdvancedFileOperationsAreCancelableAndDoNotOverwrite(t *testing.T) {
+	assistant, root := newTestEngine(t)
+	source := filepath.Join(root, "source.txt")
+	destination := filepath.Join(root, "destination.txt")
+	if err := os.WriteFile(source, []byte("source"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(destination, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := assistant.runAdvancedFileOpContext(context.Background(), "copy", "source.txt", "destination.txt", ""); err == nil {
+		t.Fatal("expected existing copy destination to be rejected")
+	}
+	if current, err := os.ReadFile(destination); err != nil || string(current) != "keep" {
+		t.Fatalf("existing copy destination changed: %q, err=%v", current, err)
+	}
+	if _, err := assistant.runAdvancedFileOpContext(context.Background(), "move", "source.txt", "destination.txt", ""); err == nil {
+		t.Fatal("expected existing move destination to be rejected")
+	}
+	if current, err := os.ReadFile(source); err != nil || string(current) != "source" {
+		t.Fatalf("move source changed after refused overwrite: %q, err=%v", current, err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := assistant.runAdvancedFileOpContext(ctx, "copy", "source.txt", "new-copy.txt", ""); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled file copy error = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "new-copy.txt")); !os.IsNotExist(err) {
+		t.Fatalf("cancelled file copy created a destination: err=%v", err)
 	}
 }
 

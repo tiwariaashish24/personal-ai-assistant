@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +14,44 @@ import (
 
 	"lisa/internal/desktop"
 )
+
+func TestConcurrentSchedulerEnforcesGlobalExecutionLimit(t *testing.T) {
+	scheduler := NewCommandScheduler(nil)
+	defer scheduler.Close()
+	done := make([]<-chan struct{}, 0, maxConcurrentAssistantTasks)
+	for index := 0; index < maxConcurrentAssistantTasks; index++ {
+		task, taskDone, _, err := scheduler.Submit(SubmitOptions{Command: fmt.Sprintf("limited task %d", index), SkipDedup: true}, func(ctx context.Context, _ *ScheduledTask) (Result, error) {
+			<-ctx.Done()
+			return Result{}, ctx.Err()
+		})
+		if err != nil {
+			t.Fatalf("submit task %d: %v", index, err)
+		}
+		if task.ID == "" {
+			t.Fatal("scheduler returned an empty task id")
+		}
+		done = append(done, taskDone)
+	}
+	const overflowCommand = "retry after execution capacity frees"
+	if _, _, _, err := scheduler.Submit(SubmitOptions{Command: overflowCommand}, func(context.Context, *ScheduledTask) (Result, error) {
+		return Result{}, nil
+	}); !errors.Is(err, ErrExecutionLimitReached) {
+		t.Fatalf("overflow task error = %v", err)
+	}
+	if scheduler.CancelAll() != maxConcurrentAssistantTasks {
+		t.Fatal("expected all active tasks to be cancelled")
+	}
+	for _, taskDone := range done {
+		<-taskDone
+	}
+	_, retryDone, _, err := scheduler.Submit(SubmitOptions{Command: overflowCommand}, func(context.Context, *ScheduledTask) (Result, error) {
+		return Result{Output: "accepted after capacity freed"}, nil
+	})
+	if err != nil {
+		t.Fatalf("previously rejected command was incorrectly deduplicated: %v", err)
+	}
+	<-retryDone
+}
 
 func TestSchedulerParallelExecutionAndDuplicatePrevention(t *testing.T) {
 	var events []TaskStatus
@@ -88,6 +128,38 @@ func TestSchedulerParallelExecutionAndDuplicatePrevention(t *testing.T) {
 	}
 }
 
+func TestSchedulerTracksResumesAndCancelsApprovalWaits(t *testing.T) {
+	s := NewCommandScheduler(nil)
+	defer s.Close()
+	task, done, entry, err := s.Submit(SubmitOptions{Command: "sensitive plan"}, func(context.Context, *ScheduledTask) (Result, error) {
+		return Result{Confirmation: "Confirm this action"}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if entry.task.Status != TaskAwaitingApproval {
+		t.Fatalf("task status while awaiting approval = %q", entry.task.Status)
+	}
+	if !s.ResolveAwaitingApproval(task.Command, Result{Confirmation: "Confirm next action"}, nil) || entry.task.Status != TaskAwaitingApproval {
+		t.Fatalf("second approval did not retain waiting state: %+v", entry.task)
+	}
+	if !s.ResolveAwaitingApproval(task.Command, Result{Output: "all steps complete"}, nil) || entry.task.Status != TaskCompleted || entry.task.Output != "all steps complete" {
+		t.Fatalf("approved plan did not complete: %+v", entry.task)
+	}
+
+	cancelled, cancelDone, cancelEntry, err := s.Submit(SubmitOptions{Command: "another sensitive plan"}, func(context.Context, *ScheduledTask) (Result, error) {
+		return Result{Confirmation: "Confirm this action"}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-cancelDone
+	if err := s.CancelAwaitingApproval(cancelled.ID); err != nil || cancelEntry.task.Status != TaskCancelled {
+		t.Fatalf("cancel awaiting approval: status=%q err=%v", cancelEntry.task.Status, err)
+	}
+}
+
 func TestSchedulerDependentChainAndCancellation(t *testing.T) {
 	s := NewCommandScheduler(nil)
 	defer s.Close()
@@ -135,6 +207,9 @@ func TestSchedulerDependentChainAndCancellation(t *testing.T) {
 	<-dLong
 	if entryLong.task.Status != TaskCancelled {
 		t.Fatalf("expected cancelled status, got %q", entryLong.task.Status)
+	}
+	if err := s.CancelTask(tLong.ID); err == nil {
+		t.Fatal("completed task was still reported cancellable")
 	}
 }
 

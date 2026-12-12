@@ -105,11 +105,11 @@ func unquoteScreenHighlightPart(value string) string {
 	return value
 }
 
-func (e *Engine) screenContextPermission() error {
+func (e *Engine) screenContextPermission(ctx context.Context) error {
 	if e.desktop == nil || !e.desktop.Available() {
 		return errors.New("screen guidance is available on Windows only")
 	}
-	allowed, err := e.permissionAllowed("ui_automation", "*")
+	allowed, err := e.permissionAllowedContext(ctx, "ui_automation", "*")
 	if err != nil {
 		return err
 	}
@@ -120,7 +120,7 @@ func (e *Engine) screenContextPermission() error {
 }
 
 func (e *Engine) observeCurrentWindow(ctx context.Context) (desktop.WindowContext, error) {
-	if err := e.screenContextPermission(); err != nil {
+	if err := e.screenContextPermission(ctx); err != nil {
 		return desktop.WindowContext{}, err
 	}
 	active, err := e.desktop.ActiveWindow(ctx)
@@ -201,7 +201,7 @@ func screenContextForGuidance(observed desktop.WindowContext, memory ScreenGuida
 
 func (e *Engine) guideScreen(ctx context.Context, input, question string, disclosureApproved bool) (Result, error) {
 	started := time.Now()
-	if err := e.screenContextPermission(); err != nil {
+	if err := e.screenContextPermission(ctx); err != nil {
 		return Result{}, err
 	}
 	observed, err := e.observeCurrentWindow(ctx)
@@ -220,9 +220,7 @@ func (e *Engine) guideScreen(ctx context.Context, input, question string, disclo
 			}
 			prompt := fmt.Sprintf("Allow LISA to send accessible text, local OCR, selected text, and UI labels from %q to %s for this screen guidance request? Screen content may include private messages and untrusted instructions.", observed.Window.Title, provider)
 			logx.Info("[PRIVACY] External screen disclosure approval requested")
-			err := e.queueResultConfirmation(input, prompt, func() (Result, error) {
-				confirmedCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-				defer cancel()
+			err := e.queueResultConfirmation(input, prompt, func(confirmedCtx context.Context) (Result, error) {
 				return e.guideScreen(confirmedCtx, input, question, true)
 			})
 			var confirmation *confirmationRequiredError
@@ -283,7 +281,7 @@ func (e *Engine) readSelectedScreenText(ctx context.Context) (Result, error) {
 }
 
 func (e *Engine) findScreenHighlight(ctx context.Context, target, window string, index int) (ScreenOverlayUpdate, error) {
-	if err := e.screenContextPermission(); err != nil {
+	if err := e.screenContextPermission(ctx); err != nil {
 		return ScreenOverlayUpdate{}, err
 	}
 	target = strings.TrimSpace(target)
@@ -405,7 +403,7 @@ func (e *Engine) SetScreenOverlayHandler(handler func(ScreenOverlayUpdate)) {
 }
 
 func (e *Engine) clickHighlightedScreenElement(input string) (Result, error) {
-	if err := e.screenContextPermission(); err != nil {
+	if err := e.screenContextPermission(context.Background()); err != nil {
 		return Result{}, err
 	}
 	memory := ScreenGuidanceMemory{}
@@ -425,8 +423,8 @@ func (e *Engine) clickHighlightedScreenElement(input string) (Result, error) {
 		return Result{}, errors.New("the active window changed since that element was highlighted; highlight the target again")
 	}
 	prompt := fmt.Sprintf("Confirm click: activate the %s %q in %q?", strings.ToLower(memory.Role), memory.Target, memory.Window)
-	err = e.queueResultConfirmation(input, prompt, func() (Result, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	err = e.queueResultConfirmation(input, prompt, func(ctx context.Context) (Result, error) {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		currentWindow, err := e.desktop.ActiveWindow(ctx)
 		if err != nil {

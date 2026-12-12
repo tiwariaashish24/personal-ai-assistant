@@ -13,6 +13,10 @@ import (
 )
 
 func (e *Engine) runMessagingAITool(input, name string, arguments json.RawMessage) (string, error) {
+	return e.runMessagingAIToolContext(context.Background(), input, name, arguments)
+}
+
+func (e *Engine) runMessagingAIToolContext(ctx context.Context, input, name string, arguments json.RawMessage) (string, error) {
 	var args struct {
 		Recipient *string `json:"recipient"`
 		Body      *string `json:"body"`
@@ -51,17 +55,17 @@ func (e *Engine) runMessagingAITool(input, name string, arguments json.RawMessag
 	}
 
 	prompt := fmt.Sprintf("Send this %s message to %s?\n\n%s", providerName, recipient, body)
-	return e.authorizeProviderMessage(input, provider, recipient, prompt, func() (string, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	return e.authorizeProviderMessage(ctx, input, provider, recipient, prompt, func(actionCtx context.Context) (string, error) {
+		actionCtx, cancel := context.WithTimeout(actionCtx, 30*time.Second)
 		defer cancel()
 		if name == "send_whatsapp" {
-			id, err := e.integrations.SendWhatsAppMessage(ctx, recipient, body)
+			id, err := e.integrations.SendWhatsAppMessage(actionCtx, recipient, body)
 			if err != nil {
 				return "", err
 			}
 			return fmt.Sprintf("Sent WhatsApp message %s to %s.", id, recipient), nil
 		}
-		id, err := e.integrations.SendSMS(ctx, recipient, body)
+		id, err := e.integrations.SendSMS(actionCtx, recipient, body)
 		if err != nil {
 			return "", err
 		}
@@ -70,8 +74,8 @@ func (e *Engine) runMessagingAITool(input, name string, arguments json.RawMessag
 }
 
 func (e *Engine) authorizeProviderMessage(
-	input, provider, recipient, prompt string,
-	operation func() (string, error),
+	ctx context.Context, input, provider, recipient, prompt string,
+	operation func(context.Context) (string, error),
 ) (string, error) {
 	if strings.TrimSpace(input) == "" || operation == nil {
 		return "", errors.New("cannot authorize an incomplete messaging action")
@@ -94,13 +98,29 @@ func (e *Engine) authorizeProviderMessage(
 		return "", e.recordProviderActionFailure(provider, account, action, recipient,
 			fmt.Errorf("sending messages to %s is denied by the saved %s permission policy", recipient, provider), "denied")
 	}
-	return "", e.queueConfirmation(input, prompt, func() (string, error) {
+	return "", e.queueConfirmationContext(ctx, input, prompt, func(actionCtx context.Context) (string, error) {
+		stopped, checkErr := e.integrations.EmergencyStopped()
+		if checkErr != nil {
+			return "", checkErr
+		}
+		if stopped {
+			return "", e.recordProviderActionFailure(provider, account, action, recipient,
+				errors.New("communication emergency stop is active"), "denied")
+		}
+		currentDecision, checkErr := e.integrations.PermissionFor(provider, account, action, recipient)
+		if checkErr != nil {
+			return "", checkErr
+		}
+		if currentDecision == integrations.Deny {
+			return "", e.recordProviderActionFailure(provider, account, action, recipient,
+				fmt.Errorf("sending messages to %s is denied by the saved %s permission policy", recipient, provider), "denied")
+		}
 		return e.executeAndAudit(integrations.AuditEvent{
 			Provider: provider,
 			Account:  account,
 			Action:   action,
 			Target:   recipient,
-		}, operation)
+		}, func() (string, error) { return operation(actionCtx) })
 	})
 }
 

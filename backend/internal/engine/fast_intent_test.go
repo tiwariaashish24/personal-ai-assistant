@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -58,6 +59,12 @@ func TestFastLocalCommandPatterns(t *testing.T) {
 				t.Fatalf("input %q: handled = %v, want %v (err = %v, output = %q)", tc.input, handled, tc.shouldMatch, err, res.Output)
 			}
 			combined := res.Output + " " + res.Confirmation
+			var confirmation *confirmationRequiredError
+			if errors.As(err, &confirmation) {
+				combined += " " + confirmation.prompt
+			} else if err != nil {
+				t.Fatalf("input %q returned unexpected error: %v", tc.input, err)
+			}
 			if tc.shouldMatch && !strings.Contains(combined, tc.expectedSub) {
 				t.Errorf("input %q: output/confirmation %q does not contain %q", tc.input, combined, tc.expectedSub)
 			}

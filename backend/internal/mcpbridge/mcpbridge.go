@@ -29,12 +29,15 @@ type ToolDef struct {
 type ToolFunc func(ctx context.Context, arguments json.RawMessage) (string, error)
 
 type BrowserMediaResult struct {
-	Playing     bool    `json:"playing"`
-	Title       string  `json:"title,omitempty"`
-	URL         string  `json:"url,omitempty"`
-	CurrentTime float64 `json:"currentTime,omitempty"`
-	Verified    bool    `json:"verified"`
+	Playing         bool    `json:"playing"`
+	Title           string  `json:"title,omitempty"`
+	URL             string  `json:"url,omitempty"`
+	CurrentTime     float64 `json:"currentTime,omitempty"`
+	ActionAttempted bool    `json:"actionAttempted"`
+	Verified        bool    `json:"verified"`
 }
+
+var ErrNoBrowserMediaSession = errors.New("no Playwright media session is active")
 
 // Hub manages Go MCP SDK servers and client sessions for dynamic tool
 // discovery and execution.
@@ -387,6 +390,36 @@ func (h *Hub) callPlaywright(ctx context.Context, tool string, args map[string]a
 	return text, nil
 }
 
+// CurrentBrowserURL reads only the active page URL through Playwright. It does
+// not retrieve page text or screenshots, so it can verify navigation without
+// retaining page content in task evidence.
+func (h *Hub) CurrentBrowserURL(ctx context.Context) (string, error) {
+	output, err := h.callPlaywright(ctx, "browser_evaluate", map[string]any{
+		"function": `() => JSON.stringify({ url: location.href })`,
+	})
+	if err != nil {
+		return "", err
+	}
+	return browserURLFromEvaluation(output)
+}
+
+func browserURLFromEvaluation(output string) (string, error) {
+	jsonLine := extractJSONLine(output)
+	if jsonLine == "" {
+		return "", errors.New("browser URL readback returned no structured location")
+	}
+	var location struct {
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal([]byte(jsonLine), &location); err != nil {
+		return "", fmt.Errorf("decode browser URL readback: %w", err)
+	}
+	if strings.TrimSpace(location.URL) == "" {
+		return "", errors.New("browser URL readback was empty")
+	}
+	return validateBrowserURL(location.URL)
+}
+
 // PlayYouTube opens YouTube search in the single Playwright MCP tab (reusing
 // existing tabs), clicks the first matching playable video, starts playback, and
 // verifies that HTML5 <video> playback actually started.
@@ -489,37 +522,48 @@ func (h *Hub) ControlBrowserMedia(ctx context.Context, op string) (BrowserMediaR
 	pw := h.pwSession
 	h.pwMu.Unlock()
 	if pw == nil {
-		return BrowserMediaResult{}, errors.New("no Playwright media session is active")
+		return BrowserMediaResult{}, ErrNoBrowserMediaSession
 	}
 	js := fmt.Sprintf(`async () => {
   const v = document.querySelector('video, audio');
-  if (!v) return JSON.stringify({ playing: false, verified: false });
+  if (!v) return JSON.stringify({ playing: false, actionAttempted: false, verified: false });
   const op = %q;
-  if (op === 'play' || op === 'resume') { await v.play().catch(()=>{}); }
-  else if (op === 'pause') { v.pause(); }
-  else if (op === 'stop') { v.pause(); v.currentTime = 0; }
-  else if (op === 'toggle') { if (v.paused) await v.play().catch(()=>{}); else v.pause(); }
+  let actionAttempted = false;
+  if (op === 'play' || op === 'resume') { actionAttempted = true; await v.play(); }
+  else if (op === 'pause') { actionAttempted = true; v.pause(); }
+  else if (op === 'stop') { actionAttempted = true; v.pause(); v.currentTime = 0; }
+  else if (op === 'toggle') { actionAttempted = true; if (v.paused) await v.play(); else v.pause(); }
   else if (op === 'next') {
     const nextBtn = document.querySelector('.ytp-next-button');
-    if (nextBtn) nextBtn.click();
+    if (nextBtn) { actionAttempted = true; nextBtn.click(); }
   } else if (op === 'previous') {
-    history.back();
+    actionAttempted = true; history.back();
   }
+  const stateVerified = op === 'play' || op === 'resume' || op === 'toggle'
+    ? !v.paused && v.readyState >= 2
+    : op === 'pause' || op === 'stop'
+      ? v.paused && (op !== 'stop' || v.currentTime === 0)
+      : false;
   return JSON.stringify({
     playing: !v.paused && v.readyState >= 2,
     currentTime: v.currentTime || 0,
     title: document.title.replace(/ - YouTube$/i, ''),
     url: location.href,
-    verified: true
+    actionAttempted,
+    verified: actionAttempted && stateVerified
   });
 }`, strings.ToLower(strings.TrimSpace(op)))
 	evalOut, err := h.callPlaywright(ctx, "browser_evaluate", map[string]any{"function": js})
 	if err != nil {
-		return BrowserMediaResult{}, err
+		return BrowserMediaResult{}, fmt.Errorf("browser media action outcome may have changed: %w", err)
 	}
 	var res BrowserMediaResult
-	if jsonStr := extractJSONLine(evalOut); jsonStr != "" {
-		_ = json.Unmarshal([]byte(jsonStr), &res)
+	jsonStr := extractJSONLine(evalOut)
+	if jsonStr == "" {
+		return BrowserMediaResult{}, errors.New("browser media action returned no postcondition data; do not retry through another player")
+	}
+	if err := json.Unmarshal([]byte(jsonStr), &res); err != nil {
+		return BrowserMediaResult{}, fmt.Errorf("decode browser media postcondition; action outcome may have changed: %w", err)
 	}
 	return res, nil
 }

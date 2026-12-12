@@ -3,12 +3,14 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -149,6 +151,237 @@ func TestAIStreamingSendsIncrementalText(t *testing.T) {
 	}
 }
 
+func TestGeneralConversationUsesNoTools(t *testing.T) {
+	var request chatCompletionRequest
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("decode completion request: %v", err)
+			http.Error(writer, "invalid request", http.StatusBadRequest)
+			return
+		}
+		_, _ = fmt.Fprint(writer, `{"choices":[{"message":{"role":"assistant","content":"Gravity attracts objects with mass."}}]}`)
+	}))
+	defer server.Close()
+	ai := &aiAssistant{client: server.Client(), endpoint: server.URL, model: "test"}
+	got, err := ai.respond("Why does gravity happen?", func(string, json.RawMessage) (string, error) {
+		t.Fatal("general conversation unexpectedly executed a tool")
+		return "", nil
+	})
+	if err != nil || got != "Gravity attracts objects with mass." {
+		t.Fatalf("general answer = %q, err=%v", got, err)
+	}
+	if len(request.Tools) != 0 {
+		t.Fatalf("general conversation was given %d tools", len(request.Tools))
+	}
+}
+
+func TestOrdinaryAIToolPathStopsOnInsufficientVerification(t *testing.T) {
+	for _, testCase := range []struct {
+		status         string
+		verification   string
+		wantText       string
+		executorErrors bool
+	}{
+		{status: "unverified", verification: "unverified", wantText: "may have taken effect"},
+		{status: "accepted", verification: "accepted", wantText: "final outcome is not verified"},
+		{status: "failed", verification: "failed", wantText: "verification did not find"},
+		{status: "executor_error", verification: "unverified", wantText: "may have taken effect", executorErrors: true},
+	} {
+		t.Run(testCase.status, func(t *testing.T) {
+			assistant, _ := newTestEngine(t)
+			definition := testRegistryDefinition("send_test_message")
+			var actionCalls atomic.Int32
+			if err := assistant.toolRegistry.Register(definition, ToolMetadata{
+				Capabilities: []string{string(capabilityCommunication)},
+				Verifier: func(context.Context, string, json.RawMessage, string) (ToolVerificationResult, error) {
+					return ToolVerificationResult{Status: testCase.verification, Method: "test", Summary: "test receipt only"}, nil
+				},
+			}, func(context.Context, string, json.RawMessage) (string, error) {
+				actionCalls.Add(1)
+				if testCase.executorErrors {
+					return "", errors.New("connection reset after dispatch")
+				}
+				return "provider returned", nil
+			}, nil); err != nil {
+				t.Fatal(err)
+			}
+
+			providerCalls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				providerCalls++
+				var body map[string]any
+				toolCall := map[string]any{
+					"id": "call-1", "type": "function",
+					"function": map[string]any{"name": definition.Function.Name, "arguments": `{"value":"hello"}`},
+				}
+				body = map[string]any{"choices": []any{map[string]any{"message": map[string]any{
+					"role": "assistant", "content": "Done, I sent it.", "tool_calls": []any{toolCall},
+				}}}}
+				_ = json.NewEncoder(writer).Encode(body)
+			}))
+			defer server.Close()
+			assistant.ai = &aiAssistant{client: server.Client(), endpoint: server.URL, model: "test"}
+			assistant.ai.discoverTools = func(context.Context, string) []chatTool { return []chatTool{definition} }
+
+			result, err := assistant.respondToAIStreamContext(context.Background(), "send a test message", nil)
+			var boundary *ToolOutcomeBoundaryError
+			data, _ := result.Data.(map[string]any)
+			if !errors.As(err, &boundary) || data["verification"] != testCase.verification {
+				t.Fatalf("insufficient result = %+v, err=%v", result, err)
+			}
+			if providerCalls != 1 || actionCalls.Load() != 1 || strings.Contains(strings.ToLower(result.Output), "done") {
+				t.Fatalf("unsafe response/provider retry: result=%+v calls=%d/%d", result, providerCalls, actionCalls.Load())
+			}
+			if !strings.Contains(result.Output, testCase.wantText) {
+				t.Fatalf("action outcome response = %q, want %q", result.Output, testCase.wantText)
+			}
+		})
+	}
+}
+
+func TestAIStreamingDoesNotEmitProvisionalSuccessBeforeToolEvidence(t *testing.T) {
+	assistant, _ := newTestEngine(t)
+	definition := testRegistryDefinition("send_stream_test_message")
+	if err := assistant.toolRegistry.Register(definition, ToolMetadata{
+		Capabilities: []string{string(capabilityCommunication)},
+		Verifier: func(context.Context, string, json.RawMessage, string) (ToolVerificationResult, error) {
+			return ToolVerificationResult{Status: "accepted", Method: "test", Summary: "provider receipt only"}, nil
+		},
+	}, func(context.Context, string, json.RawMessage) (string, error) { return "receipt", nil }, nil); err != nil {
+		t.Fatal(err)
+	}
+	providerCalls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		providerCalls++
+		writer.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprintf(writer, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Done, I sent it.\",\"tool_calls\":[{\"index\":0,\"id\":\"call-1\",\"type\":\"function\",\"function\":{\"name\":%q,\"arguments\":\"{\\\"value\\\":\\\"hello\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n", definition.Function.Name)
+		_, _ = fmt.Fprint(writer, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+	assistant.ai = &aiAssistant{client: server.Client(), endpoint: server.URL, model: "test"}
+	assistant.ai.discoverTools = func(context.Context, string) []chatTool { return []chatTool{definition} }
+
+	var deltas []string
+	result, err := assistant.respondToAIStreamContext(context.Background(), "send a test message", func(delta string) error {
+		deltas = append(deltas, delta)
+		return nil
+	})
+	var boundary *ToolOutcomeBoundaryError
+	if !errors.As(err, &boundary) || providerCalls != 1 {
+		t.Fatalf("streamed uncertain action = %+v, err=%v provider calls=%d", result, err, providerCalls)
+	}
+	if len(deltas) != 0 || strings.Contains(strings.ToLower(result.Output), "done") {
+		t.Fatalf("provisional success escaped before verification: deltas=%q result=%q", deltas, result.Output)
+	}
+}
+
+func TestAIToolSelectionIsCapabilityScoped(t *testing.T) {
+	selected := selectAIToolsForInput("Please save hello in note.txt")
+	if len(selected) == 0 {
+		t.Fatal("file request did not receive a tool")
+	}
+	for _, tool := range selected {
+		switch tool.Function.Name {
+		case "create_file", "read_file", "list_files", "manage_files_advanced", "create_directory", "append_file", "create_react_project":
+		default:
+			t.Errorf("file request received unrelated tool %q", tool.Function.Name)
+		}
+	}
+	if got := selectAIToolsForInput("Tell me a short joke"); len(got) != 0 {
+		t.Fatalf("ordinary conversation received %d tools", len(got))
+	}
+	projectTools := selectAIToolsForInput("Create a React portfolio project and open it in VS Code")
+	hasCreate, hasOpen := false, false
+	for _, tool := range projectTools {
+		hasCreate = hasCreate || tool.Function.Name == "create_react_project"
+		hasOpen = hasOpen || tool.Function.Name == "open_app"
+	}
+	if !hasCreate || !hasOpen {
+		t.Fatalf("project request tools did not cover create and open: create=%v open=%v", hasCreate, hasOpen)
+	}
+}
+
+func TestAIToolLoopSuppressesDuplicatesAndReturnsBoundedFinalReply(t *testing.T) {
+	requestCount := 0
+	finalRequestHadTools := true
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, r *http.Request) {
+		defer r.Body.Close()
+		var request chatCompletionRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("decode completion request: %v", err)
+			http.Error(writer, "invalid request", http.StatusBadRequest)
+			return
+		}
+		requestCount++
+		writer.Header().Set("Content-Type", "application/json")
+		if len(request.Tools) == 0 {
+			finalRequestHadTools = false
+			_, _ = fmt.Fprint(writer, `{"choices":[{"message":{"role":"assistant","content":"The file was created once; a repeated request was suppressed."}}]}`)
+			return
+		}
+		_, _ = fmt.Fprint(writer, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"repeat","type":"function","function":{"name":"create_file","arguments":"{\"file\":\"note.txt\",\"text\":\"hello\"}"}}]}}]}`)
+	}))
+	defer server.Close()
+	ai := &aiAssistant{client: server.Client(), endpoint: server.URL, model: "test"}
+	called := 0
+	reply, err := ai.respond("Create file note.txt with hello", func(string, json.RawMessage) (string, error) {
+		called++
+		return "created and verified", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if called != 1 {
+		t.Fatalf("identical tool call executed %d times", called)
+	}
+	if finalRequestHadTools || requestCount != maxAIToolRounds+1 {
+		t.Fatalf("final no-tool response not used: tools=%v requests=%d", finalRequestHadTools, requestCount)
+	}
+	if !strings.Contains(reply, "repeated request was suppressed") {
+		t.Fatalf("final response = %q", reply)
+	}
+}
+
+func TestAIRequestHonorsParentCancellation(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, r *http.Request) {
+		close(started)
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer func() {
+		close(release)
+		server.Close()
+	}()
+	ai := &aiAssistant{client: server.Client(), endpoint: server.URL, model: "test"}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := ai.respondStreamingContext(ctx, "Explain a simple idea", func(string, json.RawMessage) (string, error) {
+			return "", nil
+		}, nil)
+		done <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		cancel()
+		t.Fatal("AI request did not reach the provider")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled AI request returned %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("AI request did not stop after cancellation")
+	}
+}
+
 func TestAIStreamingReassemblesToolCallsBeforeFinalReply(t *testing.T) {
 	assistant, _ := newTestEngine(t)
 	requestCount := 0
@@ -168,6 +401,9 @@ func TestAIStreamingReassemblesToolCallsBeforeFinalReply(t *testing.T) {
 	}))
 	defer server.Close()
 	assistant.ai = &aiAssistant{client: server.Client(), endpoint: server.URL + "/chat/completions", model: "test-model"}
+	assistant.ai.discoverTools = func(context.Context, string) []chatTool {
+		return []chatTool{{Type: "function", Function: chatToolFunction{Name: "lookup", Parameters: objectSchema(map[string]any{"q": map[string]any{"type": "string"}}, "q")}}}
+	}
 
 	var deltas []string
 	reply, err := assistant.ai.respondStreaming("look something up", func(name string, arguments json.RawMessage) (string, error) {
@@ -296,25 +532,9 @@ func TestAIPlansReactProjectAndOpensItInVSCode(t *testing.T) {
 	assistant.ai = &aiAssistant{client: server.Client(), endpoint: server.URL + "/chat/completions", model: "test-model"}
 
 	result, err := assistant.Execute("Create a React portfolio project and open it in VS Code")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.Output != "Your React portfolio starter is being created in the background and opened in VS Code." {
-		t.Fatalf("reply = %q", result.Output)
-	}
-	taskDeadline := time.Now().Add(time.Second)
-	for time.Now().Before(taskDeadline) {
-		tasks := assistant.tasks.List()
-		if len(tasks) > 0 && tasks[0].Status == TaskCompleted {
-			break
-		}
-		if len(tasks) > 0 && (tasks[0].Status == TaskFailed || tasks[0].Status == TaskCancelled || tasks[0].Status == TaskTimedOut) {
-			t.Fatalf("React scaffold task ended in %s: %s", tasks[0].Status, tasks[0].Error)
-		}
-		time.Sleep(time.Millisecond)
-	}
-	if tasks := assistant.tasks.List(); len(tasks) == 0 || tasks[0].Status != TaskCompleted {
-		t.Fatalf("React scaffold task did not complete: %#v", tasks)
+	var boundary *ToolOutcomeBoundaryError
+	if !errors.As(err, &boundary) || (boundary.Status != "failed" && boundary.Status != "unverified") || !strings.Contains(result.Output, "Check the current state before repeating the action") {
+		t.Fatalf("unverified VS Code launch result = %+v, err=%v", result, err)
 	}
 	for _, path := range []string{
 		filepath.Join("portfolio", "package.json"),

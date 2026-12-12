@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"lisa/internal/desktop"
+	"log/slog"
 	"os"
 	"strings"
 	"time"
@@ -18,17 +19,35 @@ func (e *Engine) registerBuiltinMCPTools() {
 	for _, t := range aiTools {
 		toolName := t.Function.Name
 		e.mcpHub.RegisterTool(toolName, t.Function.Description, t.Function.Parameters, func(ctx context.Context, args json.RawMessage) (string, error) {
-			return e.runAITool("mcp", toolName, args)
+			if e.toolRegistry != nil {
+				result, err := e.toolRegistry.ExecuteWithVerification(ctx, "mcp", toolName, args)
+				if err != nil {
+					return "", err
+				}
+				encoded, err := json.Marshal(result)
+				if err != nil {
+					return "", fmt.Errorf("encode verified tool result: %w", err)
+				}
+				return string(encoded), nil
+			}
+			return e.runAIToolContext(ctx, "mcp", toolName, args)
 		})
 	}
 }
 
 func (e *Engine) discoverMCPTools(ctx context.Context, input string) []chatTool {
+	builtinTools := selectAIToolsForInput(input)
+	if e.toolRegistry != nil {
+		builtinTools = e.toolRegistry.SelectForInput(input, false)
+	}
+	if len(builtinTools) == 0 {
+		return nil
+	}
 	if e.mcpHub == nil {
-		return aiTools
+		return builtinTools
 	}
 	lower := strings.ToLower(input)
-	needsPlaywright := os.Getenv("LISA_DISABLE_DESKTOP_WATCHER") == "" && (strings.Contains(lower, "website ") ||
+	needsPlaywright := inferToolCapabilities(input)[capabilityBrowser] && os.Getenv("LISA_DISABLE_DESKTOP_WATCHER") == "" && (strings.Contains(lower, "website ") ||
 		strings.Contains(lower, "webpage") ||
 		strings.Contains(lower, "on this page") ||
 		strings.Contains(lower, "fill form") ||
@@ -36,16 +55,25 @@ func (e *Engine) discoverMCPTools(ctx context.Context, input string) []chatTool 
 		strings.Contains(lower, "scrape ") ||
 		strings.Contains(lower, "http://") ||
 		strings.Contains(lower, "https://"))
-
+	if !needsPlaywright {
+		return builtinTools
+	}
+	if _, err := e.mcpHub.EnsurePlaywright(ctx); err != nil {
+		slog.Warn("[MCP] Playwright discovery unavailable", "error_code", errorCodeForTool(err))
+		return builtinTools
+	}
 	defs, err := e.mcpHub.ListTools(ctx, needsPlaywright)
 	if err != nil || len(defs) == 0 {
-		return aiTools
+		return builtinTools
 	}
 
-	out := make([]chatTool, 0, len(defs)+len(aiTools))
-	seen := make(map[string]struct{}, len(defs)+len(aiTools))
+	out := append([]chatTool(nil), builtinTools...)
+	seen := make(map[string]struct{}, len(defs)+len(builtinTools))
+	for _, tool := range builtinTools {
+		seen[tool.Function.Name] = struct{}{}
+	}
 	for _, d := range defs {
-		if d.Name == "" {
+		if d.Server != "playwright" || d.Name == "" {
 			continue
 		}
 		if _, exists := seen[d.Name]; exists {
@@ -56,22 +84,47 @@ func (e *Engine) discoverMCPTools(ctx context.Context, input string) []chatTool 
 		if params == nil {
 			params = objectSchema(map[string]any{})
 		}
-		out = append(out, chatTool{
+		definition := chatTool{
 			Type: "function",
 			Function: chatToolFunction{
 				Name:        d.Name,
 				Description: d.Description,
 				Parameters:  params,
 			},
-		})
-	}
-	for _, t := range aiTools {
-		if _, exists := seen[t.Function.Name]; !exists {
-			seen[t.Function.Name] = struct{}{}
-			out = append(out, t)
 		}
+		if e.toolRegistry != nil {
+			toolName := d.Name
+			metadata := playwrightToolMetadata(definition)
+			metadata.Verifier = e.verifierForTool(toolName)
+			if err := e.toolRegistry.Register(definition, metadata, func(callCtx context.Context, _ string, args json.RawMessage) (string, error) {
+				return e.mcpHub.CallTool(callCtx, toolName, args)
+			}, func(healthCtx context.Context) error {
+				if !e.mcpHub.PlaywrightAvailable() {
+					return errors.New("Playwright MCP is not installed")
+				}
+				return healthCtx.Err()
+			}); err != nil {
+				slog.Warn("[MCP] discovered tool registration failed", "tool", toolName, "error_code", errorCodeForTool(err))
+				continue
+			}
+		}
+		out = append(out, definition)
+	}
+	if e.toolRegistry != nil {
+		return e.toolRegistry.SelectForInput(input, true)
 	}
 	return out
+}
+
+func playwrightToolMetadata(definition chatTool) ToolMetadata {
+	metadata := toolMetadataFor(definition)
+	metadata.Source = "playwright"
+	metadata.Permission = ToolPermission{
+		Action: "browser_automation", Resource: "*", Owner: "permission manager",
+		ConfirmAtRegistry: true, ExternalDisclosure: true,
+	}
+	metadata.Timeout = toolTimeout(definition.Function.Name)
+	return metadata
 }
 
 func mediaTimeout(action string) time.Duration {
@@ -82,6 +135,10 @@ func mediaTimeout(action string) time.Duration {
 }
 
 func (e *Engine) runMediaAITool(arguments json.RawMessage) (string, error) {
+	return e.runMediaAIToolContext(context.Background(), arguments)
+}
+
+func (e *Engine) runMediaAIToolContext(parentCtx context.Context, arguments json.RawMessage) (string, error) {
 	var args struct {
 		Action            string `json:"action"`
 		Query             string `json:"query"`
@@ -92,7 +149,7 @@ func (e *Engine) runMediaAITool(arguments json.RawMessage) (string, error) {
 		return "", err
 	}
 	action := strings.ToLower(strings.TrimSpace(args.Action))
-	ctx, cancel := context.WithTimeout(context.Background(), mediaTimeout(action))
+	ctx, cancel := context.WithTimeout(parentCtx, mediaTimeout(action))
 	defer cancel()
 
 	switch action {

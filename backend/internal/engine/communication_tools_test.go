@@ -116,10 +116,11 @@ func TestUnknownGmailRecipientRequiresAndUsesExactConfirmation(t *testing.T) {
 		t.Fatalf("confirmation = %q, send count = %d", result.Confirmation, sendCount)
 	}
 	result, err = assistant.ExecuteConfirmed(command)
-	if err != nil {
-		t.Fatal(err)
+	var boundary *ToolOutcomeBoundaryError
+	if !errors.As(err, &boundary) || boundary.Status != "unverified" {
+		t.Fatalf("confirmed send result = %#v, error = %v; expected an unverified delivery result", result, err)
 	}
-	if result.Output != "Sent email sent-1 to new@example.com." || sendCount != 1 || completionRequests != 1 {
+	if strings.Contains(result.Output, "Sent email") || sendCount != 1 || completionRequests != 1 {
 		t.Fatalf("confirmed result = %#v, sends = %d, AI completions = %d", result, sendCount, completionRequests)
 	}
 	events, err := assistant.integrations.AuditTrail(10)
@@ -179,10 +180,11 @@ func TestSMSRequiresConfirmationAndAuditsSuccessfulSend(t *testing.T) {
 		t.Fatalf("confirmation = %q, send count = %d", result.Confirmation, sendCount)
 	}
 	result, err = assistant.ExecuteConfirmed(command)
-	if err != nil {
-		t.Fatal(err)
+	var boundary *ToolOutcomeBoundaryError
+	if !errors.As(err, &boundary) || boundary.Status != "accepted" {
+		t.Fatalf("confirmed SMS result = %#v, error = %v; expected provider-accepted but unverified delivery", result, err)
 	}
-	if result.Output != "Sent SMS SM123 to +14155552671." || sendCount != 1 || completionRequests != 1 {
+	if strings.Contains(result.Output, "Sent SMS") || sendCount != 1 || completionRequests != 1 {
 		t.Fatalf("confirmed result = %#v, sends = %d, AI completions = %d", result, sendCount, completionRequests)
 	}
 	events, err := assistant.integrations.AuditTrail(10)
@@ -246,10 +248,11 @@ func TestWhatsAppRequiresConfirmationBeforeSending(t *testing.T) {
 		t.Fatalf("confirmation = %q, send count = %d", result.Confirmation, sendCount)
 	}
 	result, err = assistant.ExecuteConfirmed(command)
-	if err != nil {
-		t.Fatal(err)
+	var boundary *ToolOutcomeBoundaryError
+	if !errors.As(err, &boundary) || boundary.Status != "accepted" {
+		t.Fatalf("confirmed WhatsApp result = %#v, error = %v; expected provider-accepted but unverified delivery", result, err)
 	}
-	if result.Output != "Sent WhatsApp message wamid.123 to +14155552671." || sendCount != 1 || completionRequests != 1 {
+	if strings.Contains(result.Output, "Sent WhatsApp message") || sendCount != 1 || completionRequests != 1 {
 		t.Fatalf("confirmed result = %#v, sends = %d, AI completions = %d", result, sendCount, completionRequests)
 	}
 }
@@ -384,10 +387,8 @@ func TestTrustedGmailRecipientMaySendRoutineEmailWithoutPrompt(t *testing.T) {
 	assistant.ai = &aiAssistant{client: aiServer.Client(), endpoint: aiServer.URL, model: "test"}
 
 	result, err := assistant.Execute("send my friend a reminder")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.Confirmation != "" || result.Output != "Sent the routine reminder." || sendCount != 1 {
+	var boundary *ToolOutcomeBoundaryError
+	if !errors.As(err, &boundary) || result.Confirmation != "" || !strings.Contains(result.Output, "verified") || sendCount != 1 || requests != 1 {
 		t.Fatalf("routine send result = %#v, send count = %d", result, sendCount)
 	}
 }
