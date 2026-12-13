@@ -38,6 +38,19 @@ contextBridge.exposeInMainWorld("lisa", {
   captureActiveWindow: () => ipcRenderer.invoke("lisa:screen-capture-active"),
   clearScreenCapture: (captureId) => ipcRenderer.invoke("lisa:screen-clear-capture", captureId),
   shareScreenCapture: (captureId, prompt) => ipcRenderer.invoke("lisa:screen-share-capture", captureId, prompt),
+  startScreenSharing: (options) => ipcRenderer.invoke("lisa:screen-sharing-start", options),
+  switchScreenSharing: (options) => ipcRenderer.invoke("lisa:screen-sharing-switch", options),
+  pauseScreenSharing: () => ipcRenderer.invoke("lisa:screen-sharing-pause"),
+  resumeScreenSharing: () => ipcRenderer.invoke("lisa:screen-sharing-resume"),
+  stopScreenSharing: () => ipcRenderer.invoke("lisa:screen-sharing-stop"),
+  sendScreenAwareText: (text) => ipcRenderer.invoke("lisa:gemini-text", text),
+  getAttachments: () => ipcRenderer.invoke("lisa:attachments-list"),
+  chooseAttachments: (processId) => ipcRenderer.invoke("lisa:attachments-choose", processId),
+  addAttachment: (payload) => ipcRenderer.invoke("lisa:attachments-add", payload),
+  pasteClipboardImage: () => ipcRenderer.invoke("lisa:attachments-paste-image"),
+  removeAttachment: (id) => ipcRenderer.invoke("lisa:attachments-remove", id),
+  clearAttachments: () => ipcRenderer.invoke("lisa:attachments-clear"),
+  cancelAttachmentProcessing: (processId) => ipcRenderer.invoke("lisa:attachments-cancel", processId),
   readScreenTextLocally: () => ipcRenderer.invoke("lisa:screen-read-text"),
   setWindowMode: (mode) => ipcRenderer.invoke("lisa:window-mode", mode),
   chooseWorkspace: () => ipcRenderer.invoke("lisa:choose-workspace"),
@@ -65,6 +78,16 @@ contextBridge.exposeInMainWorld("lisa", {
     const handler = (_event, status) => listener(status);
     ipcRenderer.on("lisa:screen-observation-status", handler);
     return () => ipcRenderer.removeListener("lisa:screen-observation-status", handler);
+  },
+  onScreenSharingPreview: (listener) => {
+    const handler = (_event, preview) => listener(preview);
+    ipcRenderer.on("lisa:screen-sharing-preview", handler);
+    return () => ipcRenderer.removeListener("lisa:screen-sharing-preview", handler);
+  },
+  onAttachmentStatus: (listener) => {
+    const handler = (_event, status) => listener(status);
+    ipcRenderer.on("lisa:attachment-status", handler);
+    return () => ipcRenderer.removeListener("lisa:attachment-status", handler);
   },
   onScreenGuidanceContext: (listener) => {
     const handler = (_event, context) => listener(context);
