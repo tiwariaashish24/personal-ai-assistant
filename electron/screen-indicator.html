@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>LISA Screen Observation</title>
+    <title>LISA screen status</title>
     <style>
       :root { color-scheme: dark; font: 13px "Segoe UI", sans-serif; }
       * { box-sizing: border-box; }
@@ -26,13 +26,22 @@
       <span><strong id="indicator-title">LISA screen capture active</strong><small id="indicator-detail">Local capture is in progress</small></span>
     </div>
     <script>
-      const observation = new URLSearchParams(location.search).get("mode") === "observation";
-      document.querySelector("#indicator-title").textContent = observation
-        ? "LISA screen observation active"
-        : "LISA screen capture active";
-      document.querySelector("#indicator-detail").textContent = observation
-        ? 'Local only — say “stop screen observation” to stop'
-        : "Local capture is in progress";
+      const mode = new URLSearchParams(location.search).get("mode");
+      const title = document.querySelector("#indicator-title");
+      const detail = document.querySelector("#indicator-detail");
+      if (mode === "observation") {
+        title.textContent = "LISA local screen observation";
+        detail.textContent = "Local only: say stop screen observation to stop";
+      } else if (mode === "sharing-paused") {
+        title.textContent = "LISA screen sharing paused";
+        detail.textContent = "No frames are being sent; use Resume or Stop";
+      } else if (mode === "sharing") {
+        title.textContent = "LISA screen sharing active";
+        detail.textContent = "Shared with Gemini; say stop screen sharing to stop";
+      } else {
+        title.textContent = "LISA screen capture active";
+        detail.textContent = "Local capture is in progress";
+      }
     </script>
   </body>
 </html>

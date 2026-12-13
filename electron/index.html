@@ -76,7 +76,44 @@
               <h2 id="screen-vision-title">Screen Vision</h2>
               <span id="screen-vision-status" class="screen-vision-status" role="status" aria-live="polite">Refresh sources to begin.</span>
             </div>
-            <p class="hint">Continuous observation is off by default and starts only when you choose Start. Observation uses local Windows UI Automation and OCR; it does not send screenshots to an AI provider. A persistent screen indicator stays visible until you stop it. One-time Gemini sharing remains separate and still requires a reviewed preview and native approval.</p>
+            <p class="hint">Local observation stays on this device. Live screen sharing is separate, off by default, and requires one native approval for a clearly scoped session. LISA shows a persistent indicator while sharing; stop or pause it at any time.</p>
+            <section class="screen-sharing-controls" aria-labelledby="screen-sharing-title">
+              <div class="screen-observation-context-heading">
+                <strong id="screen-sharing-title">Live screen sharing</strong>
+                <span id="screen-sharing-indicator" class="screen-sharing-indicator" role="status" aria-live="polite" hidden></span>
+              </div>
+              <div class="screen-vision-controls">
+                <label for="screen-sharing-target">Sharing source</label>
+                <select id="screen-sharing-target" aria-label="Choose active window or a selected screen source">
+                  <option value="active" selected>Active window (follows focus)</option>
+                  <option value="selected">Selected window or display</option>
+                </select>
+                <label for="screen-sharing-source">Window or display</label>
+                <select id="screen-sharing-source" aria-label="Choose the window or display to share">
+                  <option value="">Refresh sources to choose…</option>
+                </select>
+                <label for="screen-sharing-interval">Frame sampling interval</label>
+                <select id="screen-sharing-interval">
+                  <option value="1000">1 second (model limit)</option>
+                  <option value="3000" selected>3 seconds</option>
+                  <option value="5000">5 seconds</option>
+                  <option value="10000">10 seconds</option>
+                  <option value="30000">30 seconds</option>
+                </select>
+                <label for="screen-sharing-exclusions">Exclude app/window names</label>
+                <input id="screen-sharing-exclusions" type="text" maxlength="500" placeholder="For example: password manager, banking" />
+                <button id="screen-sharing-start" class="workspace-button" type="button">Start live sharing</button>
+                <button id="screen-sharing-switch" class="workspace-button" type="button" disabled>Switch source</button>
+                <button id="screen-sharing-pause" class="workspace-button" type="button" disabled>Pause sharing</button>
+                <button id="screen-sharing-resume" class="workspace-button" type="button" disabled>Resume sharing</button>
+                <button id="screen-sharing-stop" class="clear-button" type="button" disabled>Stop sharing</button>
+              </div>
+              <p id="screen-sharing-status" class="hint" aria-live="polite">Not sharing. Nothing is transmitted to Gemini until you start and approve a session.</p>
+              <div class="screen-vision-preview-wrap">
+                <img id="screen-sharing-preview" alt="Preview of the current live screen-sharing source" hidden />
+              </div>
+              <p id="screen-sharing-metrics" class="hint" aria-live="polite">Live frame and response details will appear here during an approved session.</p>
+            </section>
             <div class="screen-vision-controls">
               <label for="screen-observation-target">Observation target</label>
               <select id="screen-observation-target" aria-label="Choose active window or a selected screen source">
@@ -122,7 +159,30 @@
               <button id="screen-clear-button" class="clear-button" type="button" disabled>Clear preview</button>
             </div>
             <pre id="screen-local-text" class="screen-local-text" aria-live="polite" hidden></pre>
-            <p class="hint">Window-title filtering and local sensitive-content checks cannot guarantee that screenshots contain no private data. LISA does not retain screenshots after local analysis. Screen text remains in memory until you clear it or close LISA. Gemini sharing still uses a separate one-time review and approval flow.</p>
+            <p class="hint">Window-title filtering and local sensitive-content checks cannot guarantee that screenshots contain no private data. LISA does not retain screenshots after local analysis. Screen text remains in memory until you clear it or close LISA. Live sharing has a separate session approval; one-time captures retain their own preview and confirmation flow.</p>
+            <section class="shared-attachments-panel" aria-labelledby="shared-attachments-title">
+              <div class="screen-observation-context-heading">
+                <strong id="shared-attachments-title">Shared files and images</strong>
+                <span id="attachment-sharing-mode" class="privacy-mode-indicator">Local only · not sent to AI</span>
+              </div>
+              <p class="hint">Attach files for this LISA session. Files stay in memory on this device and are not parsed or sent to an AI provider in this checkpoint. Legacy Office formats such as DOC and PPT are not supported here.</p>
+              <div class="attachment-actions">
+                <button id="attachment-add-button" class="workspace-button" type="button">Choose files</button>
+                <button id="attachment-paste-button" class="workspace-button" type="button">Paste clipboard image</button>
+                <button id="attachment-clear-button" class="clear-button" type="button" disabled>Clear shared context</button>
+              </div>
+              <div id="attachment-dropzone" class="attachment-dropzone" tabindex="0" role="button" aria-label="Drop files here or paste an image">
+                Drop supported files here, or focus this area and press Ctrl+V to paste an image.
+              </div>
+              <p id="attachment-status" class="hint" role="status" aria-live="polite">No files attached.</p>
+              <label for="attachment-active-select">Active document</label>
+              <select id="attachment-active-select" disabled>
+                <option value="">No active document</option>
+              </select>
+              <div id="shared-attachments-list" class="shared-attachments-list" aria-live="polite">
+                <p class="empty-state">No files attached.</p>
+              </div>
+            </section>
           </section>
         </div>
 
