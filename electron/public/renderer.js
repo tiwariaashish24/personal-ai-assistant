@@ -68,6 +68,25 @@ const screenObservationStopButton = document.querySelector("#screen-observation-
 const screenObservationClearButton = document.querySelector("#screen-observation-clear");
 const screenObservationMetrics = document.querySelector("#screen-observation-metrics");
 const screenObservationContext = document.querySelector("#screen-observation-context");
+const screenSharingTarget = document.querySelector("#screen-sharing-target");
+const screenSharingSource = document.querySelector("#screen-sharing-source");
+const screenSharingInterval = document.querySelector("#screen-sharing-interval");
+const screenSharingStartButton = document.querySelector("#screen-sharing-start");
+const screenSharingSwitchButton = document.querySelector("#screen-sharing-switch");
+const screenSharingPauseButton = document.querySelector("#screen-sharing-pause");
+const screenSharingResumeButton = document.querySelector("#screen-sharing-resume");
+const screenSharingStopButton = document.querySelector("#screen-sharing-stop");
+const screenSharingIndicator = document.querySelector("#screen-sharing-indicator");
+const screenSharingStatus = document.querySelector("#screen-sharing-status");
+const screenSharingMetrics = document.querySelector("#screen-sharing-metrics");
+const screenSharingPreview = document.querySelector("#screen-sharing-preview");
+const attachmentAddButton = document.querySelector("#attachment-add-button");
+const attachmentPasteButton = document.querySelector("#attachment-paste-button");
+const attachmentClearButton = document.querySelector("#attachment-clear-button");
+const attachmentDropzone = document.querySelector("#attachment-dropzone");
+const attachmentStatus = document.querySelector("#attachment-status");
+const attachmentList = document.querySelector("#shared-attachments-list");
+const attachmentActiveSelect = document.querySelector("#attachment-active-select");
 
 let voiceSettings;
 let voiceState = "Offline";
@@ -186,6 +205,14 @@ let screenCaptureInFlight = false;
 let screenShareInFlight = false;
 let screenReadTextInFlight = false;
 let screenObservationState = "stopped";
+let screenSharingActive = false;
+let screenSharingPaused = false;
+let screenSharingFramesQueued = 0;
+let screenSharingFramesSkipped = 0;
+let screenGeminiActivationSession = "";
+let activeAttachmentId = "";
+const sharedAttachments = new Map();
+const attachmentProcessing = new Map();
 const DICTATION_CHUNK_MS = 24_000;
 const DICTATION_OVERLAP_MS = 1_500;
 const DICTATION_PREVIEW_WINDOW_MS = 8_000;
@@ -281,7 +308,7 @@ function renderScreenObservationContext(context = {}) {
   screenObservationContext.textContent = sections.join("\n\n");
 }
 
-function applyScreenObservationStatus(status = {}) {
+function applyScreenObservationStatusLegacy(status = {}) {
   screenObservationState = status.state || "stopped";
   const running = screenObservationState === "running";
   if (screenObservationIndicator) {
@@ -322,6 +349,79 @@ function applyScreenObservationStatus(status = {}) {
   }
 }
 
+function applyScreenObservationStatus(status = {}) {
+  const sharing = status.sharing || null;
+  screenSharingActive = Boolean(sharing?.active);
+  screenSharingPaused = Boolean(sharing?.active && sharing.paused);
+  screenSharingFramesQueued = Number(sharing?.framesQueued || 0);
+  screenSharingFramesSkipped = Number(sharing?.framesSkipped || 0);
+  applyScreenObservationStatusLegacy(status);
+
+  const running = screenObservationState === "running";
+  const sessionActive = running || screenSharingActive;
+  if (screenObservationIndicator) {
+    screenObservationIndicator.hidden = !sessionActive;
+    screenObservationIndicator.textContent = !sessionActive ? ""
+      : screenSharingActive ? screenSharingPaused ? "Live screen sharing is paused â€” no frames are being sent" : "Live screen sharing with Gemini is active â€” stop to end"
+        : "Local screen observation is active â€” stop to end";
+  }
+  if (screenObservationStartButton) screenObservationStartButton.disabled = sessionActive;
+  if (screenObservationStopButton) screenObservationStopButton.disabled = !sessionActive;
+  if (screenObservationTarget) screenObservationTarget.disabled = sessionActive;
+  if (screenObservationInterval) screenObservationInterval.disabled = sessionActive;
+  if (screenObservationExclusions) screenObservationExclusions.disabled = sessionActive;
+  if (screenCaptureActiveButton) screenCaptureActiveButton.disabled = sessionActive || screenCaptureInFlight || screenShareInFlight;
+  if (screenCaptureButton) screenCaptureButton.disabled = sessionActive || screenCaptureInFlight || screenShareInFlight || !screenSourcePicker?.value;
+  if (screenReadTextButton) screenReadTextButton.disabled = sessionActive || screenReadTextInFlight;
+  if (screenShareButton) screenShareButton.disabled = sessionActive || screenShareInFlight || !currentScreenCaptureId;
+  if (screenClearButton) screenClearButton.disabled = sessionActive || screenShareInFlight || !currentScreenCaptureId;
+
+  if (screenSharingStartButton) screenSharingStartButton.disabled = sessionActive;
+  if (screenSharingSwitchButton) screenSharingSwitchButton.disabled = !screenSharingActive;
+  if (screenSharingPauseButton) screenSharingPauseButton.disabled = !screenSharingActive || screenSharingPaused;
+  if (screenSharingResumeButton) screenSharingResumeButton.disabled = !screenSharingActive || !screenSharingPaused;
+  if (screenSharingStopButton) screenSharingStopButton.disabled = !screenSharingActive;
+  if (screenSharingTarget) screenSharingTarget.disabled = running;
+  if (screenSharingSource) screenSharingSource.disabled = running;
+  if (screenSharingInterval) screenSharingInterval.disabled = running;
+  if (screenSharingIndicator) {
+    screenSharingIndicator.hidden = !screenSharingActive;
+    screenSharingIndicator.textContent = screenSharingActive
+      ? screenSharingPaused ? "APPROVED SESSION PAUSED" : "SHARING WITH GEMINI"
+      : "";
+  }
+  if (screenSharingStatus && screenSharingActive) {
+    screenSharingStatus.textContent = status.detail || (screenSharingPaused
+      ? `Paused for ${sharing?.sourceLabel || "the selected source"}; no additional frames are sent. Resume or stop the session.`
+      : `Sharing ${sharing?.sourceLabel || "the selected source"} with Gemini Live. Voice and screen questions use this session.`);
+  } else if (screenSharingStatus && status.detail) {
+    screenSharingStatus.textContent = status.detail;
+  }
+  if (screenSharingMetrics) {
+    screenSharingMetrics.textContent = screenSharingActive
+      ? `Changed frames queued: ${screenSharingFramesQueued}; replaced before send: ${screenSharingFramesSkipped}. The Live API does not expose a receipt acknowledgement for each frame.`
+      : "Live frame and response details will appear here during an approved session.";
+  }
+  if (screenSharingActive && listening && audioContext && voiceSettings?.voiceEngine !== "offline" &&
+      !geminiLive && !geminiConnecting && !geminiActivationPending && sharing?.sessionId !== screenGeminiActivationSession) {
+    screenGeminiActivationSession = sharing?.sessionId || "shared-screen";
+    geminiConnectGeneration = -1;
+    void connectGeminiInBackground(captureGeneration, audioContext);
+  } else if (!screenSharingActive) {
+    screenGeminiActivationSession = "";
+  }
+  if (screenObservationMetrics && screenSharingActive) {
+    const metrics = status.metrics || {};
+    const resources = status.resources || {};
+    screenObservationMetrics.textContent = [
+      `State: ${screenSharingPaused ? "sharing paused" : "sharing with Gemini"} (${status.config?.targetMode || "selected"} target)`,
+      `Capture ${metrics.captureLatencyMs ?? 0} ms; diff ${metrics.diffLatencyMs ?? 0} ms; JPEG ${metrics.jpegEncodeLatencyMs ?? 0} ms; local analysis ${metrics.analysisLatencyMs ?? 0} ms`,
+      `${metrics.captures ?? 0} captures; ${metrics.changes ?? 0} changes; ${metrics.duplicates ?? 0} duplicates; ${metrics.currentIntervalMs ?? 0} ms interval`,
+      `Electron main CPU ${resources.cpuPercent ?? 0}%; RSS ${resources.memoryMB ?? 0} MB`,
+    ].join(" | ");
+  }
+}
+
 async function startScreenObservationFromUI() {
   if (!window.lisa?.startScreenObservation) return;
   if (screenCaptureInFlight || screenShareInFlight) {
@@ -353,12 +453,274 @@ async function startScreenObservationFromUI() {
 
 async function stopScreenObservationFromUI() {
   try {
-    const status = await window.lisa?.stopScreenObservation?.();
+    const status = screenSharingActive
+      ? await window.lisa?.stopScreenSharing?.()
+      : await window.lisa?.stopScreenObservation?.();
     applyScreenObservationStatus(status || { state: "stopped" });
     setScreenVisionStatus(status?.detail || "Screen observation stopped.");
   } catch (error) {
     setScreenVisionStatus(`Could not stop screen observation: ${error.message}`);
   }
+}
+
+function screenSharingOptions() {
+  return {
+    targetMode: screenSharingTarget?.value || "active",
+    sourceId: screenSharingSource?.value || "",
+    intervalMs: Number(screenSharingInterval?.value || 3000),
+    exclusions: (document.querySelector("#screen-sharing-exclusions")?.value || "")
+      .split(",").map((value) => value.trim()).filter(Boolean),
+  };
+}
+
+async function startScreenSharingFromUI() {
+  if (screenSharingActive || screenObservationState === "running") return;
+  if (screenSharingTarget?.value === "selected" && !screenSharingSource?.value) {
+    setScreenVisionStatus("Choose a window or display before starting a scoped share.");
+    return;
+  }
+  screenSharingStartButton.disabled = true;
+  setScreenVisionStatus("Connecting to Gemini Live; no screen frames are being sent yet.", true);
+  try {
+    const status = await window.lisa.startScreenSharing(screenSharingOptions());
+    if (status?.cancelled) {
+      screenSharingStatus.textContent = status.message || "Screen sharing was cancelled.";
+      setScreenVisionStatus(status.message || "Screen sharing was cancelled.");
+      return;
+    }
+    applyScreenObservationStatus(status);
+    await clearCurrentScreenCapture();
+    setScreenVisionStatus(status?.detail || "Scoped live screen sharing is active.", true);
+  } catch (error) {
+    screenSharingStatus.textContent = `Could not start live sharing: ${error.message}`;
+    setScreenVisionStatus(`Could not start live sharing: ${error.message}`);
+    applyScreenObservationStatus({ state: "stopped", detail: error.message });
+  } finally {
+    screenSharingStartButton.disabled = screenSharingActive || screenObservationState === "running";
+  }
+}
+
+async function switchScreenSharingFromUI() {
+  if (!screenSharingActive) return startScreenSharingFromUI();
+  screenSharingSwitchButton.disabled = true;
+  screenSharingStatus.textContent = "Pausing while LISA asks you to approve the new source…";
+  try {
+    const status = await window.lisa.switchScreenSharing(screenSharingOptions());
+    if (status?.cancelled) screenSharingStatus.textContent = status.message || "Source switch cancelled.";
+    else applyScreenObservationStatus(status);
+  } catch (error) {
+    screenSharingStatus.textContent = `Could not switch the shared source: ${error.message}`;
+  } finally {
+    screenSharingSwitchButton.disabled = !screenSharingActive;
+  }
+}
+
+async function pauseScreenSharingFromUI() {
+  try {
+    const status = await window.lisa.pauseScreenSharing();
+    applyScreenObservationStatus(status);
+    setScreenVisionStatus(status?.detail || "Screen sharing paused; no new frames are being sent.");
+  } catch (error) {
+    screenSharingStatus.textContent = `Could not pause sharing: ${error.message}`;
+  }
+}
+
+async function resumeScreenSharingFromUI() {
+  try {
+    const status = await window.lisa.resumeScreenSharing();
+    applyScreenObservationStatus(status);
+    setScreenVisionStatus(status?.detail || "Screen sharing resumed within the approved source scope.", true);
+  } catch (error) {
+    screenSharingStatus.textContent = `Could not resume sharing: ${error.message}`;
+  }
+}
+
+function formatAttachmentSize(size) {
+  if (!Number.isFinite(size) || size < 0) return "Unknown size";
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KiB`;
+  return `${(size / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
+function renderSharedAttachments(items = [...sharedAttachments.values()]) {
+  if (!attachmentList || !attachmentActiveSelect) return;
+  sharedAttachments.clear();
+  for (const item of Array.isArray(items) ? items : []) {
+    if (item && typeof item.id === "string") sharedAttachments.set(item.id, item);
+  }
+  if (!sharedAttachments.has(activeAttachmentId)) activeAttachmentId = sharedAttachments.keys().next().value || "";
+  attachmentActiveSelect.replaceChildren(new Option("No active document", ""));
+  for (const item of sharedAttachments.values()) {
+    const option = new Option(item.name, item.id);
+    attachmentActiveSelect.add(option);
+  }
+  attachmentActiveSelect.value = activeAttachmentId;
+  attachmentActiveSelect.disabled = sharedAttachments.size === 0;
+  attachmentClearButton.disabled = sharedAttachments.size === 0 && attachmentProcessing.size === 0;
+  attachmentList.replaceChildren();
+  if (!sharedAttachments.size && !attachmentProcessing.size) {
+    const empty = document.createElement("p");
+    empty.className = "empty-state";
+    empty.textContent = "No files attached.";
+    attachmentList.append(empty);
+    return;
+  }
+  for (const item of sharedAttachments.values()) {
+    const card = document.createElement("article");
+    card.className = `shared-attachment-card${item.id === activeAttachmentId ? " is-active" : ""}`;
+    card.dataset.attachmentId = item.id;
+    const preview = document.createElement("div");
+    preview.className = "shared-attachment-preview";
+    if (item.preview?.type === "image" && typeof item.preview.dataUrl === "string") {
+      const image = document.createElement("img");
+      image.src = item.preview.dataUrl;
+      image.alt = `Preview of ${item.name}`;
+      preview.append(image);
+    } else {
+      preview.textContent = item.kind === "document" ? "DOCUMENT" : item.kind === "text" ? "TEXT" : "FILE";
+    }
+    const details = document.createElement("div");
+    details.className = "shared-attachment-details";
+    const name = document.createElement("strong");
+    name.textContent = item.name;
+    const meta = document.createElement("span");
+    meta.textContent = `${item.mimeType} · ${formatAttachmentSize(item.size)}`;
+    const state = document.createElement("span");
+    state.textContent = item.statusLabel || "Attached locally; not analyzed";
+    details.append(name, meta, state);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "shared-attachment-remove";
+    remove.dataset.removeAttachment = item.id;
+    remove.textContent = "Remove";
+    remove.setAttribute("aria-label", `Remove ${item.name}`);
+    card.append(preview, details, remove);
+    if (item.preview?.type === "text" && item.preview.text) {
+      const excerpt = document.createElement("pre");
+      excerpt.className = "shared-attachment-text-preview";
+      excerpt.textContent = item.preview.text;
+      card.append(excerpt);
+    }
+    attachmentList.append(card);
+  }
+  for (const [id, item] of attachmentProcessing) {
+    const card = document.createElement("article");
+    card.className = "shared-attachment-card";
+    const preview = document.createElement("div");
+    preview.className = "shared-attachment-preview";
+    preview.textContent = "LOCAL";
+    const details = document.createElement("div");
+    details.className = "shared-attachment-details";
+    const name = document.createElement("strong");
+    name.textContent = item.name || "Preparing attachment";
+    const state = document.createElement("span");
+    state.textContent = `${item.status || "Reading locally"} · ${item.progress ?? 0}%`;
+    details.append(name, state);
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "shared-attachment-remove";
+    cancel.dataset.cancelAttachment = id;
+    cancel.textContent = "Cancel";
+    card.append(preview, details, cancel);
+    attachmentList.append(card);
+  }
+}
+
+function setAttachmentProgress(id, update) {
+  const previous = attachmentProcessing.get(id) || { name: "attachment", progress: 0 };
+  if (update.status === "ready" && update.item) {
+    sharedAttachments.set(update.item.id, update.item);
+    activeAttachmentId = update.item.id;
+    attachmentProcessing.delete(id);
+    if (attachmentStatus) attachmentStatus.textContent = `${update.item.name} attached locally. Document parsing is not enabled yet.`;
+  } else if (update.status === "error" || update.status === "cancelled") {
+    attachmentProcessing.delete(id);
+    if (attachmentStatus) attachmentStatus.textContent = update.message || `Could not attach ${update.name || previous.name}.`;
+  } else {
+    attachmentProcessing.set(id, { ...previous, ...update });
+    if (attachmentStatus) attachmentStatus.textContent = `${update.name || previous.name}: ${update.message || "Processing locally"} (${update.progress ?? 0}%).`;
+  }
+  renderSharedAttachments();
+}
+
+function attachLocalFile(file) {
+  if (!(file instanceof File)) return Promise.resolve();
+  const operationId = `drop-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+  if (file.size < 1 || file.size > 20 * 1024 * 1024) {
+    if (attachmentStatus) attachmentStatus.textContent = `${file.name}: empty files and files over 20 MiB cannot be attached.`;
+    return Promise.resolve();
+  }
+  const reader = new FileReader();
+  attachmentProcessing.set(operationId, { name: file.name, status: "Reading locally", progress: 0, reader });
+  renderSharedAttachments();
+  reader.onprogress = (event) => {
+    if (event.lengthComputable) setAttachmentProgress(operationId, { name: file.name, status: "Reading locally", progress: Math.min(99, Math.round(event.loaded / event.total * 100)), reader });
+  };
+  return new Promise((resolve) => {
+    reader.onerror = () => {
+      setAttachmentProgress(operationId, { name: file.name, status: "error", message: "The file could not be read." });
+      resolve();
+    };
+    reader.onabort = () => {
+      setAttachmentProgress(operationId, { name: file.name, status: "cancelled", message: "Attachment read cancelled." });
+      resolve();
+    };
+    reader.onload = async () => {
+      try {
+        const bytes = new Uint8Array(reader.result);
+        const result = await window.lisa.addAttachment({ name: file.name, bytes });
+        renderSharedAttachments(result.attachments);
+        activeAttachmentId = result.item.id;
+        if (attachmentStatus) attachmentStatus.textContent = `${result.item.name} attached locally. Document parsing is not enabled yet.`;
+        attachmentProcessing.delete(operationId);
+        renderSharedAttachments();
+      } catch (error) {
+        setAttachmentProgress(operationId, { name: file.name, status: "error", message: error.message });
+      }
+      resolve();
+    };
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+async function chooseSharedFiles() {
+  const processId = `picker-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+  attachmentProcessing.set(processId, { name: "Selected files", status: "Waiting for file selection", progress: 0, processId });
+  renderSharedAttachments();
+  if (attachmentStatus) attachmentStatus.textContent = "Choose up to 12 files. They are read locally into temporary session memory.";
+  try {
+    const result = await window.lisa.chooseAttachments(processId);
+    renderSharedAttachments(result.attachments);
+    if (result.attachments?.length) activeAttachmentId = result.attachments.at(-1).id;
+    if (attachmentStatus && !result.cancelled) attachmentStatus.textContent = "Files are attached locally. Parsing and AI disclosure are not enabled in this checkpoint.";
+  } catch (error) {
+    if (attachmentStatus) attachmentStatus.textContent = `Attachment failed: ${error.message}`;
+  } finally {
+    attachmentProcessing.delete(processId);
+    renderSharedAttachments();
+  }
+}
+
+async function pasteClipboardImage() {
+  if (attachmentStatus) attachmentStatus.textContent = "Checking the clipboard for an image…";
+  try {
+    const result = await window.lisa.pasteClipboardImage();
+    renderSharedAttachments(result.attachments);
+    activeAttachmentId = result.item.id;
+    renderSharedAttachments();
+    if (attachmentStatus) attachmentStatus.textContent = "Clipboard image attached locally. It has not been sent to an AI provider.";
+  } catch (error) {
+    if (attachmentStatus) attachmentStatus.textContent = error.message;
+  }
+}
+
+async function cancelAttachment(id) {
+  const operation = attachmentProcessing.get(id);
+  if (!operation) return;
+  if (operation.reader?.readyState === FileReader.LOADING) operation.reader.abort();
+  if (operation.processId) await window.lisa.cancelAttachmentProcessing(operation.processId).catch(() => {});
+  attachmentProcessing.delete(id);
+  renderSharedAttachments();
 }
 
 async function refreshScreenSources() {
@@ -372,12 +734,20 @@ async function refreshScreenSources() {
     const sources = await window.lisa.getScreenCaptureSources();
     const previousId = screenSourcePicker.value;
     screenSourcePicker.replaceChildren(new Option("Choose a window or display…", ""));
+    const previousShareId = screenSharingSource?.value || "";
+    if (screenSharingSource) screenSharingSource.replaceChildren(new Option("Choose a window or display…", ""));
     for (const source of sources) {
       const option = new Option(source.label, source.id);
       option.dataset.captureType = source.type;
       screenSourcePicker.add(option);
+      if (screenSharingSource) {
+        const shareOption = new Option(source.label, source.id);
+        shareOption.dataset.captureType = source.type;
+        screenSharingSource.add(shareOption);
+      }
     }
     if (sources.some((source) => source.id === previousId)) screenSourcePicker.value = previousId;
+    if (screenSharingSource && sources.some((source) => source.id === previousShareId)) screenSharingSource.value = previousShareId;
     screenCaptureButton.disabled = !screenSourcePicker.value;
     setScreenVisionStatus(sources.length
       ? `${sources.length} window or display source(s) ready. Nothing is being shared.`
@@ -1933,15 +2303,46 @@ function handleGeminiEvent(event) {
         setVoiceState("Listening", "Gemini Live — speak naturally, or say Bye for standby.");
       }
       break;
-    case "vision-input-sent":
-      setScreenVisionStatus(`Sent ${event.source || "the selected image"} to Gemini. No live screen observation is active.`);
+    case "vision-input-queued":
+      setScreenVisionStatus(`Image queued for Gemini Live from ${event.source || "the selected image"}; waiting for the model response.`);
+      updatePipelineDiagnostic("gemini", `vision frame queued (${event.model || "Gemini Live"}; ${event.imageBytes || 0} bytes)`);
+      break;
+    case "vision-response-received":
+      setScreenVisionStatus(`Gemini Live response started for ${event.source || "the shared screen"}.`);
+      break;
+    case "vision-response-complete":
+      if (!event.responseReceived) {
+        setScreenVisionStatus("Gemini Live ended the turn without a visible multimodal response. Check the latest transcript before relying on it.");
+        updatePipelineDiagnostic("gemini", "vision turn completed without a response payload");
+      } else {
+        setScreenVisionStatus(`Gemini Live response received in ${event.latencyMs ?? "?"} ms. Check the conversation transcript for its answer.`);
+        updatePipelineDiagnostic("gemini", `multimodal response received (${event.latencyMs ?? "?"} ms)`);
+      }
+      break;
+    case "vision-response-failed":
+      setScreenVisionStatus(`Gemini did not complete the screen response: ${event.message || "unknown error"}`);
+      updatePipelineDiagnostic("gemini", `vision response failed: ${event.message || "unknown error"}`);
+      break;
+    case "vision-send-failed":
+      setScreenVisionStatus(`Could not queue the screen image: ${event.message || "unknown error"}`);
+      updatePipelineDiagnostic("gemini", `vision image rejected: ${event.message || "unknown error"}`);
+      break;
+    case "vision-context-frame-queued":
+      updatePipelineDiagnostic("gemini", `live screen frame queued (${event.model || "Gemini Live"}; ${event.imageBytes || 0} bytes; server receipt not confirmed)`);
+      break;
+    case "vision-context-frame-skipped":
+      if (screenSharingStatus) screenSharingStatus.textContent = `A screen update was skipped: ${event.reason || "Gemini Live was not ready"}`;
+      break;
+    case "vision-context-frame-failed":
+      if (screenSharingStatus) screenSharingStatus.textContent = `Screen frame could not be queued: ${event.message || "unknown error"}`;
+      updatePipelineDiagnostic("gemini", `live screen frame rejected: ${event.message || "unknown error"}`);
       break;
     case "user-transcript": {
       const text = voiceCore.sanitizeTranscript(event.text);
       if (!text) {
         break;
       }
-      if (screenObservationState === "running" && isStopScreenObservationPhrase(text)) {
+      if ((screenObservationState === "running" || screenSharingActive) && isStopScreenObservationPhrase(text)) {
         if (event.final) addMessage("user", text);
         void interruptCurrentSpeech();
         void stopScreenObservationFromUI();
@@ -2562,7 +2963,7 @@ function isPausePhrase(text) {
 function isStopScreenObservationPhrase(text) {
   const normalized = voiceCore.normalizeSpeechText(text);
   return [
-    "stop screen observation", "stop observing screen", "stop observing the screen",
+    "stop screen observation", "stop screen sharing", "stop sharing screen", "stop sharing my screen", "stop observing screen", "stop observing the screen",
     "stop screen monitoring", "stop watching the screen", "stop watching screen",
     "screen observation band karo", "screen dekhna band karo",
   ].some((phrase) => normalized === phrase || normalized.startsWith(`${phrase} `));
@@ -2716,6 +3117,25 @@ function queueTranscription(samples, sampleRate) {
   });
 }
 
+function isScreenReferencePrompt(command) {
+  const prompt = String(command || "").toLocaleLowerCase();
+  if (/\b(?:what am i looking at|what changed(?: on my screen)?|what should i do next|which button should i click|where should i click|explain this|read this|read selected text|explain selected text)\b|स्क्रीन पर क्या|स्क्रीन पे क्या|इस एरर|इस बटन|यहाँ क्या/iu.test(prompt)) return true;
+  const intent = /\b(?:what(?:'s| is| does)|explain|describe|read|show|compare|tell me|where|which)\b/iu.test(prompt);
+  const target = /\b(?:my|the|this|current|active|selected|visible|shown|screen|screenshot|display|window|page|button|error|code|diagram|paragraph|form|selected text)\b/iu.test(prompt);
+  return intent && target;
+}
+
+async function sendScreenAwareQuestion(command, originalTranscript) {
+  addMessage("user", originalTranscript || command);
+  setScreenVisionStatus("Sending your screen-related question to the active Gemini Live conversation…", true);
+  try {
+    await window.lisa.sendScreenAwareText(command);
+  } catch (error) {
+    addMessage("assistant", `Could not send the screen question: ${error.message}`);
+    setScreenVisionStatus(`Could not send the screen question: ${error.message}`);
+  }
+}
+
 function enqueueCommand(command, spoken = true, originalTranscript = command) {
   if (isStopScreenObservationPhrase(command)) {
     return (async () => {
@@ -2728,6 +3148,9 @@ function enqueueCommand(command, spoken = true, originalTranscript = command) {
         addMessage("assistant", `Could not stop screen observation: ${error.message}`);
       }
     })();
+  }
+  if (!spoken && screenSharingActive && !screenSharingPaused && isScreenReferencePrompt(command)) {
+    return sendScreenAwareQuestion(command, originalTranscript);
   }
   return executeCommand(command, spoken, originalTranscript);
 }
@@ -3486,13 +3909,101 @@ window.lisa.onScreenGuidanceContext?.((context) => {
 
 window.lisa.onGeminiEvent?.(handleGeminiEvent);
 window.lisa.onScreenObservationStatus?.(applyScreenObservationStatus);
+window.lisa.onScreenSharingPreview?.((preview = {}) => {
+  if (!screenSharingPreview) return;
+  if (!preview.active || typeof preview.imageData !== "string") {
+    screenSharingPreview.removeAttribute("src");
+    screenSharingPreview.hidden = true;
+    return;
+  }
+  screenSharingPreview.src = preview.imageData;
+  screenSharingPreview.alt = `Current shared screen preview from ${preview.sourceLabel || "the selected source"}`;
+  screenSharingPreview.hidden = false;
+  if (screenSharingStatus) screenSharingStatus.textContent = `Current local preview: ${preview.sourceLabel || "the selected source"}; captured ${new Date(preview.capturedAt || Date.now()).toLocaleTimeString()}.`;
+});
 void window.lisa.getScreenObservationStatus?.()
   .then((status) => applyScreenObservationStatus(status))
   .catch(() => {});
+void window.lisa.getAttachments?.()
+  .then((items) => renderSharedAttachments(items))
+  .catch((error) => { if (attachmentStatus) attachmentStatus.textContent = `Could not load session attachments: ${error.message}`; });
+window.lisa.onAttachmentStatus?.((update) => setAttachmentProgress(update.processId, update));
 
 screenRefreshButton?.addEventListener("click", () => void refreshScreenSources());
 screenSourcePicker?.addEventListener("change", () => {
   screenCaptureButton.disabled = screenObservationState === "running" || !screenSourcePicker.value;
+});
+screenSharingTarget?.addEventListener("change", () => {
+  if (screenSharingSource) screenSharingSource.disabled = screenSharingTarget.value !== "selected" && !screenSharingActive;
+});
+screenSharingSource?.addEventListener("change", () => {
+  if (screenSharingTarget?.value === "selected" && !screenSharingSource.value) {
+    screenSharingStatus.textContent = "Choose a window or display before starting or switching the share.";
+  }
+});
+attachmentAddButton?.addEventListener("click", () => void chooseSharedFiles());
+attachmentPasteButton?.addEventListener("click", () => void pasteClipboardImage());
+attachmentClearButton?.addEventListener("click", async () => {
+  try {
+    const result = await window.lisa.clearAttachments();
+    sharedAttachments.clear();
+    activeAttachmentId = "";
+    for (const [id, item] of attachmentProcessing) {
+      if (item.reader?.readyState === FileReader.LOADING) item.reader.abort();
+      if (item.processId) void window.lisa.cancelAttachmentProcessing(item.processId);
+      attachmentProcessing.delete(id);
+    }
+    renderSharedAttachments(result.attachments);
+    attachmentStatus.textContent = "Shared file context cleared from session memory.";
+  } catch (error) {
+    attachmentStatus.textContent = `Could not clear shared context: ${error.message}`;
+  }
+});
+attachmentDropzone?.addEventListener("dragover", (event) => {
+  event.preventDefault();
+  attachmentDropzone.classList.add("is-dragging");
+});
+attachmentDropzone?.addEventListener("dragleave", () => attachmentDropzone.classList.remove("is-dragging"));
+attachmentDropzone?.addEventListener("drop", (event) => {
+  event.preventDefault();
+  attachmentDropzone.classList.remove("is-dragging");
+  const files = [...(event.dataTransfer?.files || [])].slice(0, 12);
+  if (!files.length) return;
+  if (attachmentStatus) attachmentStatus.textContent = `Reading ${files.length} dropped file(s) locally…`;
+  void Promise.all(files.map(attachLocalFile));
+});
+attachmentDropzone?.addEventListener("paste", (event) => {
+  const imageFile = [...(event.clipboardData?.items || [])]
+    .find((item) => item.kind === "file" && item.type.startsWith("image/"))?.getAsFile();
+  if (!imageFile) return;
+  event.preventDefault();
+  void attachLocalFile(new File([imageFile], `clipboard-${Date.now()}.png`, { type: "image/png" }));
+});
+attachmentList?.addEventListener("click", async (event) => {
+  const remove = event.target.closest("[data-remove-attachment]");
+  if (remove) {
+    try {
+      const result = await window.lisa.removeAttachment(remove.dataset.removeAttachment);
+      activeAttachmentId = activeAttachmentId === remove.dataset.removeAttachment ? "" : activeAttachmentId;
+      renderSharedAttachments(result.attachments);
+      if (attachmentStatus) attachmentStatus.textContent = "Attachment removed from session memory.";
+    } catch (error) {
+      if (attachmentStatus) attachmentStatus.textContent = `Could not remove file: ${error.message}`;
+    }
+    return;
+  }
+  const cancel = event.target.closest("[data-cancel-attachment]");
+  if (cancel) await cancelAttachment(cancel.dataset.cancelAttachment);
+});
+attachmentActiveSelect?.addEventListener("change", () => {
+  activeAttachmentId = attachmentActiveSelect.value;
+  renderSharedAttachments();
+  if (attachmentStatus) {
+    const active = sharedAttachments.get(activeAttachmentId);
+    attachmentStatus.textContent = active
+      ? `${active.name} selected as the active document. It remains local and unprocessed.`
+      : "No active document selected.";
+  }
 });
 screenCaptureButton?.addEventListener("click", () => void captureScreenPreview());
 screenCaptureActiveButton?.addEventListener("click", () => void captureScreenPreview(true));
@@ -3503,6 +4014,11 @@ screenClearButton?.addEventListener("click", () => {
 });
 screenObservationStartButton?.addEventListener("click", () => void startScreenObservationFromUI());
 screenObservationStopButton?.addEventListener("click", () => void stopScreenObservationFromUI());
+screenSharingStartButton?.addEventListener("click", () => void startScreenSharingFromUI());
+screenSharingSwitchButton?.addEventListener("click", () => void switchScreenSharingFromUI());
+screenSharingPauseButton?.addEventListener("click", () => void pauseScreenSharingFromUI());
+screenSharingResumeButton?.addEventListener("click", () => void resumeScreenSharingFromUI());
+screenSharingStopButton?.addEventListener("click", () => void stopScreenObservationFromUI());
 screenObservationClearButton?.addEventListener("click", async () => {
   try {
     const status = await window.lisa.clearScreenObservationContext();
