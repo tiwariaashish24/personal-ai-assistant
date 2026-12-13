@@ -2,6 +2,8 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   MAX_VISION_IMAGE_BYTES,
+  geminiLiveModelSupportsImages,
+  isScreenReferenceQuestion,
   isOwnWindowSource,
   normalizeVisionPrompt,
   matchActiveWindowSource,
@@ -69,5 +71,28 @@ test("display mask coordinates map the LISA window to the selected monitor thumb
 test("vision images must be non-empty and stay under the bounded size", () => {
   assert.throws(() => validateVisionImage(null), /empty/);
   assert.throws(() => validateVisionImage({ byteLength: MAX_VISION_IMAGE_BYTES + 1 }), /too large/);
-  assert.doesNotThrow(() => validateVisionImage({ byteLength: 1024 }));
+  assert.throws(() => validateVisionImage(Buffer.from([1, 2, 3, 4])), /complete JPEG/);
+  assert.doesNotThrow(() => validateVisionImage(Buffer.from([0xff, 0xd8, 0x01, 0xff, 0xd9])));
+});
+
+test("Gemini Live image input is enabled only for verified image-capable model IDs", () => {
+  assert.equal(geminiLiveModelSupportsImages("gemini-3.8-live"), true);
+  assert.equal(geminiLiveModelSupportsImages("models/gemini-3.8-live"), true);
+  assert.equal(geminiLiveModelSupportsImages("gemini-4-live"), true);
+  assert.equal(geminiLiveModelSupportsImages("custom-audio-only-model"), false);
+  assert.equal(geminiLiveModelSupportsImages(undefined), false);
+});
+
+test("screen reference detection routes natural English and Hindi questions to the shared Live context", () => {
+  for (const prompt of [
+    "What am I looking at?",
+    "Explain this error on my screen",
+    "What does this button do?",
+    "What changed on the display?",
+    "Explain this diagram",
+    "Read the selected paragraph",
+    "स्क्रीन पर क्या दिख रहा है?",
+  ]) assert.equal(isScreenReferenceQuestion(prompt), true, prompt);
+  assert.equal(isScreenReferenceQuestion("Set a timer for ten minutes"), false);
+  assert.equal(isScreenReferenceQuestion("Close the window"), false);
 });
