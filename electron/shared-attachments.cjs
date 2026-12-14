@@ -93,7 +93,10 @@ class SharedAttachmentStore {
       size: content.byteLength,
       digest,
       status: "ready",
-      statusLabel: "Attached locally; not analyzed",
+      statusLabel: "Attached locally; choose Process locally",
+      document: null,
+      documentMetadata: null,
+      indexMetadata: null,
       createdAt: new Date(this.now()).toISOString(),
       preview,
       bytes: content,
@@ -117,7 +120,7 @@ class SharedAttachmentStore {
   }
 
   toPublic(item) {
-    const { bytes, ...metadata } = item;
+    const { bytes, document, ...metadata } = item;
     return { ...metadata, preview: { ...metadata.preview } };
   }
 
@@ -130,11 +133,125 @@ class SharedAttachmentStore {
     return item ? Buffer.from(item.bytes) : null;
   }
 
+  markProcessing(id) {
+    const item = this.items.get(id);
+    if (!item) return false;
+    item.status = "processing";
+    item.statusLabel = "Processing locally";
+    item.document = null;
+    item.documentMetadata = null;
+    return true;
+  }
+
+  setDocument(id, document) {
+    const item = this.items.get(id);
+    if (!item || !document || typeof document !== "object") return false;
+    item.document = document;
+    item.documentMetadata = {
+      id: document.id,
+      format: document.format,
+      title: document.title || "",
+      author: document.author || "",
+      pageCount: Number.isSafeInteger(document.pageCount) ? document.pageCount : 0,
+      sectionCount: Array.isArray(document.sections) ? document.sections.length : 0,
+      tableCount: Array.isArray(document.tables) ? document.tables.length : 0,
+      imageCount: Array.isArray(document.images) ? document.images.length : 0,
+      warningCount: Array.isArray(document.warnings) ? document.warnings.length : 0,
+      textChars: typeof document.extractedText === "string" ? document.extractedText.length : 0,
+      parsedAt: document.parsedAt || "",
+    };
+    item.status = "processed";
+    item.statusLabel = "Processed locally; not shared with AI";
+    return true;
+  }
+
+  setIndexResult(id, result) {
+    const item = this.items.get(id);
+    if (!item || !result || typeof result !== "object" || result.id !== item.digest) return false;
+    item.indexMetadata = {
+      id: result.id,
+      chunkCount: Number.isSafeInteger(result.chunkCount) ? result.chunkCount : 0,
+      embeddedChunks: Number.isSafeInteger(result.embeddedChunks) ? result.embeddedChunks : 0,
+      embeddingModel: typeof result.embeddingModel === "string" ? result.embeddingModel : "",
+      semanticReady: result.semanticReady === true,
+      reused: result.reused === true,
+      warning: typeof result.warning === "string" ? result.warning.slice(0, 240) : "",
+      indexedAt: typeof result.indexedAt === "string" ? result.indexedAt : "",
+    };
+    item.statusLabel = item.indexMetadata.semanticReady
+      ? `Indexed locally with ${item.indexMetadata.embeddingModel}`
+      : "Indexed locally for keyword search";
+    return true;
+  }
+
+  clearIndexResult(id) {
+    const item = this.items.get(id);
+    if (!item) return false;
+    item.indexMetadata = null;
+    if (item.status === "processed") item.statusLabel = "Processed locally; not shared with AI";
+    return true;
+  }
+
+  markProcessingError(id, message) {
+    const item = this.items.get(id);
+    if (!item) return false;
+    item.document = null;
+    item.documentMetadata = null;
+    item.status = "error";
+    item.statusLabel = typeof message === "string" ? message.slice(0, 240) : "Local processing failed";
+    return true;
+  }
+
+  markProcessingCancelled(id) {
+    const item = this.items.get(id);
+    if (!item) return false;
+    item.document = null;
+    item.documentMetadata = null;
+    item.status = "ready";
+    item.statusLabel = "Processing cancelled; still local";
+    return true;
+  }
+
+  getDocument(id) {
+    const item = this.items.get(id);
+    if (!item?.document) return null;
+    const document = item.document;
+    return {
+      id: document.id,
+      name: document.name,
+      format: document.format,
+      sizeBytes: document.sizeBytes,
+      title: document.title || "",
+      author: document.author || "",
+      pageCount: document.pageCount || 0,
+      extractedText: document.extractedText || "",
+      pages: Array.isArray(document.pages) ? document.pages.map(({ dataBase64, ...page }) => ({ ...page })) : [],
+      sections: Array.isArray(document.sections) ? document.sections.map((section) => ({ ...section })) : [],
+      tables: Array.isArray(document.tables) ? document.tables.map((table) => ({
+        ...table,
+        rows: Array.isArray(table.rows) ? table.rows.map((row) => row.map((cell) => ({ ...cell }))) : [],
+      })) : [],
+      images: Array.isArray(document.images) ? document.images.map(({ dataBase64, ...image }) => ({ ...image })) : [],
+      warnings: Array.isArray(document.warnings) ? [...document.warnings] : [],
+      untrusted: true,
+      parsedAt: document.parsedAt || "",
+    };
+  }
+
+  getDocumentImageBytes(id, imageId) {
+    const item = this.items.get(id);
+    const image = item?.document?.images?.find((candidate) => candidate.id === imageId);
+    if (!image || typeof image.dataBase64 !== "string") return null;
+    try { return Buffer.from(image.dataBase64, "base64"); } catch { return null; }
+  }
+
   remove(id) {
     const item = this.items.get(id);
     if (!item) return false;
     item.bytes.fill(0);
     item.bytes = Buffer.alloc(0);
+    item.document = null;
+    item.documentMetadata = null;
     this.totalBytes = Math.max(0, this.totalBytes - item.size);
     this.items.delete(id);
     return true;

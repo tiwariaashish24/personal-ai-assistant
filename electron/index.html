@@ -165,7 +165,7 @@
                 <strong id="shared-attachments-title">Shared files and images</strong>
                 <span id="attachment-sharing-mode" class="privacy-mode-indicator">Local only · not sent to AI</span>
               </div>
-              <p class="hint">Attach files for this LISA session. Files stay in memory on this device and are not parsed or sent to an AI provider in this checkpoint. Legacy Office formats such as DOC and PPT are not supported here.</p>
+              <p class="hint">Attachments stay in session memory. Choose <strong>Process locally</strong> to extract text and structure on this device. Processing does not send content to an AI provider. Legacy Office formats such as DOC and PPT are unsupported.</p>
               <div class="attachment-actions">
                 <button id="attachment-add-button" class="workspace-button" type="button">Choose files</button>
                 <button id="attachment-paste-button" class="workspace-button" type="button">Paste clipboard image</button>
@@ -179,6 +179,26 @@
               <select id="attachment-active-select" disabled>
                 <option value="">No active document</option>
               </select>
+              <section id="attachment-document-preview" class="attachment-document-preview" aria-live="polite" hidden>
+                <div class="screen-observation-context-heading">
+                  <strong id="attachment-document-title">Document preview</strong>
+                  <span id="attachment-document-meta" class="privacy-mode-indicator"></span>
+                </div>
+                <p id="attachment-document-warning" class="hint" hidden></p>
+                <pre id="attachment-document-text" class="attachment-document-text"></pre>
+              </section>
+              <div class="attachment-question-row">
+                <label for="attachment-question">Ask about the active document (processed locally)</label>
+                <textarea id="attachment-question" maxlength="4096" rows="2" placeholder="Summarize this, explain page 5, or translate the highlighted paragraph"></textarea>
+                <button id="attachment-question-button" class="workspace-button" type="button" disabled>Ask locally</button>
+              </div>
+              <div id="attachment-visual-controls" class="attachment-question-row" hidden>
+                <label for="attachment-visual-element">Visual element</label>
+                <select id="attachment-visual-element"></select>
+                <button id="attachment-visual-button" class="workspace-button" type="button">Explain selected image with Gemini</button>
+                <span class="hint">LISA asks before sending the selected image to Google. The rest of the document stays local.</span>
+              </div>
+              <pre id="attachment-answer" class="attachment-document-answer" aria-live="polite" hidden></pre>
               <div id="shared-attachments-list" class="shared-attachments-list" aria-live="polite">
                 <p class="empty-state">No files attached.</p>
               </div>

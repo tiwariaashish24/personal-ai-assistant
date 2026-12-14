@@ -423,7 +423,7 @@ button {
 
 .shared-attachment-card {
   display: grid;
-  grid-template-columns: 68px minmax(0, 1fr) auto;
+  grid-template-columns: 68px minmax(0, 1fr) auto auto auto;
   align-items: center;
   gap: 10px;
   padding: 9px;
@@ -477,6 +477,65 @@ button {
   border-radius: 8px;
   background: transparent;
   cursor: pointer;
+}
+
+.shared-attachment-process {
+  padding: 6px 9px;
+  border: 1px solid rgba(56, 225, 255, 0.4);
+  border-radius: 8px;
+  color: #d9fbff;
+  background: rgba(56, 225, 255, 0.08);
+  cursor: pointer;
+}
+
+.shared-attachment-index-status {
+  color: var(--cyan) !important;
+}
+
+.attachment-document-preview {
+  margin: 10px 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.2);
+}
+
+.attachment-question-row {
+  display: grid;
+  gap: 7px;
+  margin: 12px 0;
+}
+
+.attachment-question-row textarea {
+  width: 100%;
+  min-height: 58px;
+  resize: vertical;
+}
+
+.attachment-document-answer {
+  max-height: 280px;
+  margin: 8px 0;
+  padding: 10px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: #e8eef8;
+  background: rgba(0, 0, 0, 0.24);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.attachment-document-text {
+  max-height: 320px;
+  margin: 8px 0 0;
+  overflow: auto;
+  color: #e8eef8;
+  font: 11px/1.55 Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .shared-attachment-text-preview {

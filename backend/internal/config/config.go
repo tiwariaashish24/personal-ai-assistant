@@ -30,6 +30,9 @@ type Config struct {
 	GeminiPlannerModel   string
 	// OllamaAutoStart starts a local Ollama server after its health check fails.
 	OllamaAutoStart bool
+	// OllamaEmbeddingModel enables optional local semantic document retrieval.
+	// Empty means keyword search only; LISA never downloads a model automatically.
+	OllamaEmbeddingModel string
 	// GoogleClientID and GoogleClientSecret configure the local Google OAuth app.
 	GoogleClientID        string
 	GoogleClientSecret    string
@@ -58,6 +61,7 @@ func Load() *Config {
 		GeminiAPIKey:          os.Getenv("GEMINI_API_KEY"),
 		GeminiPlannerModel:    envOr("LISA_GEMINI_PLANNER_MODEL", "gemini-3.8-flash"),
 		OllamaAutoStart:       envOr("LISA_OLLAMA_AUTOSTART", "false") == "true",
+		OllamaEmbeddingModel:  strings.TrimSpace(os.Getenv("LISA_OLLAMA_EMBEDDING_MODEL")),
 		GoogleClientID:        os.Getenv("LISA_GOOGLE_CLIENT_ID"),
 		GoogleClientSecret:    os.Getenv("LISA_GOOGLE_CLIENT_SECRET"),
 		WhatsAppAccessToken:   os.Getenv("LISA_WHATSAPP_ACCESS_TOKEN"),
