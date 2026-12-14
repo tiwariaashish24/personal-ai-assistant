@@ -104,6 +104,10 @@ func OpenAgentTaskStore(path string) (*AgentTaskStore, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("configure agent task database: %w", err)
 	}
+	if _, err := db.Exec(`PRAGMA secure_delete = ON`); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("enable secure local document deletion: %w", err)
+	}
 	migrationFS, err := fs.Sub(agentTaskMigrations, "migrations")
 	if err != nil {
 		_ = db.Close()
