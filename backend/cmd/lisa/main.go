@@ -2,13 +2,17 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"strings"
 	"sync"
+	"time"
 
+	"lisa/internal/documents"
 	"lisa/internal/engine"
 	"lisa/internal/logx"
 )
@@ -82,16 +86,28 @@ func main() {
 }
 
 type stdioRequest struct {
-	ID                  string `json:"id,omitempty"`
-	Command             string `json:"command"`
-	AgentDashboard      bool   `json:"agentDashboard,omitempty"`
-	CancelScheduledTask string `json:"cancelScheduledTask,omitempty"`
-	ClearConversation   bool   `json:"clearConversation,omitempty"`
-	Confirmed           bool   `json:"confirmed,omitempty"`
-	CancelConfirmation  bool   `json:"cancelConfirmation,omitempty"`
-	CancelAll           bool   `json:"cancelAll,omitempty"`
-	SkipDedup           bool   `json:"skipDedup,omitempty"`
-	Stream              bool   `json:"stream,omitempty"`
+	ID                   string                    `json:"id,omitempty"`
+	Command              string                    `json:"command"`
+	AgentDashboard       bool                      `json:"agentDashboard,omitempty"`
+	CancelScheduledTask  string                    `json:"cancelScheduledTask,omitempty"`
+	ClearConversation    bool                      `json:"clearConversation,omitempty"`
+	Confirmed            bool                      `json:"confirmed,omitempty"`
+	CancelConfirmation   bool                      `json:"cancelConfirmation,omitempty"`
+	CancelAll            bool                      `json:"cancelAll,omitempty"`
+	SkipDedup            bool                      `json:"skipDedup,omitempty"`
+	Stream               bool                      `json:"stream,omitempty"`
+	ParseDocumentPath    string                    `json:"parseDocumentPath,omitempty"`
+	IndexDocumentPath    string                    `json:"indexDocumentPath,omitempty"`
+	DocumentName         string                    `json:"documentName,omitempty"`
+	DocumentJobID        string                    `json:"documentJobId,omitempty"`
+	CancelDocument       string                    `json:"cancelDocument,omitempty"`
+	DocumentQuestion     string                    `json:"documentQuestion,omitempty"`
+	DocumentEvidence     []engine.DocumentEvidence `json:"documentEvidence,omitempty"`
+	ListDocumentIndexes  bool                      `json:"listDocumentIndexes,omitempty"`
+	DocumentSearchIDs    []string                  `json:"documentSearchIds,omitempty"`
+	DocumentSearchQuery  string                    `json:"documentSearchQuery,omitempty"`
+	RemoveDocumentIndex  string                    `json:"removeDocumentIndex,omitempty"`
+	ClearDocumentIndexes bool                      `json:"clearDocumentIndexes,omitempty"`
 }
 
 type stdioResponse struct {
@@ -113,6 +129,9 @@ func runStdio(assistant *engine.Engine) error {
 	var writeMu sync.Mutex
 	var wg sync.WaitGroup
 	var eventsEnabled sync.Once
+	var documentJobsMu sync.Mutex
+	documentJobs := make(map[string]context.CancelFunc)
+	documentWorkers := make(chan struct{}, 2)
 
 	writeResponse := func(resp stdioResponse) error {
 		writeMu.Lock()
@@ -183,6 +202,123 @@ func runStdio(assistant *engine.Engine) error {
 		_ = writeResponse(response)
 	}
 
+	cancelDocument := func(id string) bool {
+		documentJobsMu.Lock()
+		cancel, exists := documentJobs[id]
+		documentJobsMu.Unlock()
+		if exists {
+			cancel()
+		}
+		return exists
+	}
+
+	cancelDocuments := func() int {
+		documentJobsMu.Lock()
+		cancels := make([]context.CancelFunc, 0, len(documentJobs))
+		for _, cancel := range documentJobs {
+			cancels = append(cancels, cancel)
+		}
+		documentJobsMu.Unlock()
+		for _, cancel := range cancels {
+			cancel()
+		}
+		return len(cancels)
+	}
+
+	startDocumentJob := func(request stdioRequest, indexDocument bool) {
+		response := stdioResponse{ID: request.ID}
+		documentPath := request.ParseDocumentPath
+		if indexDocument {
+			documentPath = request.IndexDocumentPath
+		}
+		if request.ID == "" || request.DocumentJobID == "" || len(request.DocumentJobID) > 128 || len(request.DocumentName) > 240 || len(documentPath) > 4096 {
+			response.Error = "Invalid document processing request."
+			_ = writeResponse(response)
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		documentJobsMu.Lock()
+		if len(documentJobs) >= 4 {
+			documentJobsMu.Unlock()
+			cancel()
+			response.Error = "LISA already has four document processing jobs queued or running."
+			_ = writeResponse(response)
+			return
+		}
+		if _, exists := documentJobs[request.DocumentJobID]; exists {
+			documentJobsMu.Unlock()
+			cancel()
+			response.Error = "This document processing job is already running."
+			_ = writeResponse(response)
+			return
+		}
+		documentJobs[request.DocumentJobID] = cancel
+		documentJobsMu.Unlock()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			startedAt := time.Now()
+			select {
+			case documentWorkers <- struct{}{}:
+				defer func() { <-documentWorkers }()
+			case <-ctx.Done():
+			}
+			if ctx.Err() != nil {
+				response.Error = "Document processing was cancelled."
+			} else {
+				parser := documents.NewParser()
+				parser.Progress = func(stage string) {
+					if stage == "extracting" {
+						logx.Info("[PARSER] Local document structure extraction started (request_id=%s)", request.DocumentJobID)
+					}
+					if stage == "ocr" {
+						logx.Info("[OCR] Local document OCR started (request_id=%s)", request.DocumentJobID)
+					}
+					if stage == "indexing" {
+						logx.Info("[EMBEDDING] Local document chunk indexing started (request_id=%s)", request.DocumentJobID)
+					}
+					_ = writeResponse(stdioResponse{Event: "document_progress", Data: map[string]string{
+						"jobId": request.DocumentJobID,
+						"stage": stage,
+					}})
+				}
+				parsed, err := documents.ParseFileWithParser(ctx, parser, request.DocumentName, documentPath)
+				if err != nil {
+					if errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+						response.Error = "Document processing was cancelled or timed out."
+					} else {
+						response.Error = err.Error()
+					}
+					logx.Error("[ERROR] Local document processing failed (request_id=%s, duration_ms=%d)", request.DocumentJobID, time.Since(startedAt).Milliseconds())
+				} else if indexDocument {
+					if parser.Progress != nil {
+						parser.Progress("indexing")
+					}
+					indexed, indexErr := assistant.IndexDocument(ctx, parsed)
+					if indexErr != nil {
+						if errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+							response.Error = "Document indexing was cancelled or timed out."
+						} else {
+							response.Error = indexErr.Error()
+						}
+						logx.Error("[ERROR] Local document indexing failed (request_id=%s, duration_ms=%d)", request.DocumentJobID, time.Since(startedAt).Milliseconds())
+					} else {
+						response.Data = indexed
+						logx.Info("[EMBEDDING] Local document indexed (request_id=%s, chunks=%d, embedded_chunks=%d, duration_ms=%d)", request.DocumentJobID, indexed.ChunkCount, indexed.EmbeddedChunks, time.Since(startedAt).Milliseconds())
+					}
+				} else {
+					response.Data = parsed
+					logx.Info("[PARSER] Local document content extracted (request_id=%s, format=%s, pages=%d, sections=%d, duration_ms=%d)", request.DocumentJobID, parsed.Format, parsed.PageCount, len(parsed.Sections), time.Since(startedAt).Milliseconds())
+				}
+			}
+			documentJobsMu.Lock()
+			delete(documentJobs, request.DocumentJobID)
+			documentJobsMu.Unlock()
+			cancel()
+			_ = writeResponse(response)
+		}()
+	}
+
 	for scanner.Scan() {
 		var request stdioRequest
 		if err := json.Unmarshal(scanner.Bytes(), &request); err != nil {
@@ -192,9 +328,88 @@ func runStdio(assistant *engine.Engine) error {
 			}
 			continue
 		}
+		if request.CancelDocument != "" {
+			if cancelDocument(request.CancelDocument) {
+				_ = writeResponse(stdioResponse{ID: request.ID, Output: "Document processing cancellation requested."})
+			} else {
+				_ = writeResponse(stdioResponse{ID: request.ID, Error: "No matching document processing job is active."})
+			}
+			continue
+		}
+		if request.DocumentQuestion != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 80*time.Second)
+			result, err := assistant.AnswerDocumentQuestion(ctx, request.DocumentQuestion, request.DocumentEvidence)
+			cancel()
+			response := stdioResponse{ID: request.ID}
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Output = result.Output
+				response.Data = result.Data
+			}
+			_ = writeResponse(response)
+			continue
+		}
+		if request.ListDocumentIndexes {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			indexes, err := assistant.ListDocumentIndexes(ctx)
+			cancel()
+			response := stdioResponse{ID: request.ID, Data: indexes}
+			if err != nil {
+				response.Error = err.Error()
+			}
+			_ = writeResponse(response)
+			continue
+		}
+		if request.DocumentSearchQuery != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+			hits, semantic, err := assistant.SearchDocumentIndex(ctx, request.DocumentSearchIDs, request.DocumentSearchQuery, 12)
+			cancel()
+			response := stdioResponse{ID: request.ID, Data: map[string]any{"hits": hits, "semantic": semantic}}
+			if err != nil {
+				response.Error = err.Error()
+			}
+			_ = writeResponse(response)
+			continue
+		}
+		if request.RemoveDocumentIndex != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			err := assistant.RemoveDocumentIndex(ctx, request.RemoveDocumentIndex)
+			cancel()
+			response := stdioResponse{ID: request.ID}
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Output = "Local document index removed."
+			}
+			_ = writeResponse(response)
+			continue
+		}
+		if request.ClearDocumentIndexes {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			err := assistant.ClearDocumentIndexes(ctx)
+			cancel()
+			response := stdioResponse{ID: request.ID}
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Output = "Local document indexes cleared."
+			}
+			_ = writeResponse(response)
+			continue
+		}
+		if request.IndexDocumentPath != "" {
+			startDocumentJob(request, true)
+			continue
+		}
+		if request.ParseDocumentPath != "" {
+			startDocumentJob(request, false)
+			continue
+		}
 		if request.CancelAll {
 			n := assistant.CancelAll()
-			_ = writeResponse(stdioResponse{ID: request.ID, Output: fmt.Sprintf("Cancelled %d active task(s).", n)})
+			documentsCancelled := cancelDocuments()
+			_ = writeResponse(stdioResponse{ID: request.ID, Output: fmt.Sprintf("Cancelled %d active task(s) and %d document processing job(s).", n, documentsCancelled)})
 			continue
 		}
 		if request.ID != "" {
