@@ -33,9 +33,13 @@ OpenAI-compatible endpoint at `http://127.0.0.1:11434/v1`; install Ollama and
 the tool-capable `qwen2.5:3b` model to enable AI. This smaller default is
 intended to leave memory and GPU headroom on 16 GB systems with 4 GB VRAM. To
 use OpenAI, set
-`LISA_AI_PROVIDER=openai` and `OPENAI_API_KEY`. Optional settings:
-`LISA_AI_BASE_URL` and `LISA_AI_MODEL`. These can be set as environment
-variables or in a `.env` file in the repository root or this directory. The
+`LISA_AI_PROVIDER=openai` and `OPENAI_API_KEY`. `LISA_AI_BASE_URL` and
+`LISA_AI_MODEL` are optional provider settings. These can be set as environment
+variables or in a `.env` file in the repository root or this directory. Set
+`LISA_OLLAMA_EMBEDDING_MODEL` to opt into local semantic document search with
+an already-installed Ollama embedding model. When unset, document indexing uses
+local keyword search. LISA does not download embedding models automatically;
+embedding errors fall back to keyword search. The
 Electron desktop streams assistant text from OpenAI-compatible providers when
 they support streaming responses; tool execution and confirmation checks remain
 in the Go engine.
