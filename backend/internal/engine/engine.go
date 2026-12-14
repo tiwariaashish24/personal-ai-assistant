@@ -16,6 +16,7 @@ import (
 
 	"lisa/internal/config"
 	"lisa/internal/desktop"
+	"lisa/internal/documents"
 	"lisa/internal/integrations"
 	"lisa/internal/mcpbridge"
 	"lisa/internal/permissions"
@@ -94,6 +95,7 @@ type Engine struct {
 	tasks                *TaskManager
 	reminders            *reminders.Store
 	agentTasks           *AgentTaskStore
+	documentIndex        *DocumentIndexStore
 	taskEventMu          sync.RWMutex
 	taskEventHandler     func(ScheduledTask)
 	pendingMu            sync.Mutex
@@ -168,6 +170,41 @@ func (e *Engine) ListAgentApprovals(limit int) ([]AgentTaskApproval, error) {
 		return nil, nil
 	}
 	return e.agentTasks.ListApprovals(limit)
+}
+
+func (e *Engine) IndexDocument(ctx context.Context, document *documents.Document) (DocumentIndexResult, error) {
+	if e == nil || e.documentIndex == nil {
+		return DocumentIndexResult{}, errors.New("local document index is unavailable")
+	}
+	return e.documentIndex.Index(ctx, document)
+}
+
+func (e *Engine) SearchDocumentIndex(ctx context.Context, documentIDs []string, query string, limit int) ([]DocumentSearchHit, bool, error) {
+	if e == nil || e.documentIndex == nil {
+		return nil, false, errors.New("local document index is unavailable")
+	}
+	return e.documentIndex.Search(ctx, documentIDs, query, limit)
+}
+
+func (e *Engine) ListDocumentIndexes(ctx context.Context) ([]IndexedDocumentStatus, error) {
+	if e == nil || e.documentIndex == nil {
+		return nil, errors.New("local document index is unavailable")
+	}
+	return e.documentIndex.List(ctx)
+}
+
+func (e *Engine) RemoveDocumentIndex(ctx context.Context, id string) error {
+	if e == nil || e.documentIndex == nil {
+		return errors.New("local document index is unavailable")
+	}
+	return e.documentIndex.Remove(ctx, id)
+}
+
+func (e *Engine) ClearDocumentIndexes(ctx context.Context) error {
+	if e == nil || e.documentIndex == nil {
+		return errors.New("local document index is unavailable")
+	}
+	return e.documentIndex.RemoveAll(ctx)
 }
 
 // AgentDashboardSnapshot exposes persisted task state and registry health without
@@ -291,23 +328,32 @@ func New(workspace string) (*Engine, error) {
 		_ = permissionStore.Close()
 		return nil, fmt.Errorf("initialize agent task history: %w", err)
 	}
+	documentIndex, err := NewDocumentIndexStore(agentTaskStore.db, newOllamaDocumentEmbedder(cfg))
+	if err != nil {
+		_ = agentTaskStore.Close()
+		_ = reminderStore.Close()
+		_ = integrationManager.Close()
+		_ = permissionStore.Close()
+		return nil, fmt.Errorf("initialize local document index: %w", err)
+	}
 	desktopClient := desktop.NewClient()
 	assistant := &Engine{
-		root:         root,
-		launch:       startApplication,
-		openURL:      openURL,
-		ai:           newAIAssistant(cfg),
-		permissions:  permissionStore,
-		integrations: integrationManager,
-		tasks:        NewTaskManager(),
-		reminders:    reminderStore,
-		agentTasks:   agentTaskStore,
-		desktop:      desktopClient,
-		discovery:    desktop.NewDiscoveryIndex(desktopClient, permissionStore),
-		mediaCtrl:    desktop.NewMediaController(),
-		mediaTracker: &mediaStateTracker{},
-		desktopCtx:   &DesktopContext{},
-		desktopDone:  make(chan struct{}),
+		root:          root,
+		launch:        startApplication,
+		openURL:       openURL,
+		ai:            newAIAssistant(cfg),
+		permissions:   permissionStore,
+		integrations:  integrationManager,
+		tasks:         NewTaskManager(),
+		reminders:     reminderStore,
+		agentTasks:    agentTaskStore,
+		documentIndex: documentIndex,
+		desktop:       desktopClient,
+		discovery:     desktop.NewDiscoveryIndex(desktopClient, permissionStore),
+		mediaCtrl:     desktop.NewMediaController(),
+		mediaTracker:  &mediaStateTracker{},
+		desktopCtx:    &DesktopContext{},
+		desktopDone:   make(chan struct{}),
 	}
 	assistant.scheduler = NewCommandScheduler(assistant.handleScheduledTaskEvent)
 	if err := assistant.initializeToolRegistry(); err != nil {
@@ -429,6 +475,17 @@ func (e *Engine) Execute(input string) (Result, error) {
 
 func (e *Engine) ExecuteStreaming(input string, onDelta func(string) error) (Result, error) {
 	return e.executeWithStream(input, false, onDelta)
+}
+
+func (e *Engine) AnswerDocumentQuestion(ctx context.Context, question string, evidence []DocumentEvidence) (Result, error) {
+	if e == nil || e.ai == nil {
+		return Result{}, errors.New("local AI provider is unavailable")
+	}
+	answer, err := e.ai.answerDocumentQuestion(ctx, question, evidence)
+	if err != nil {
+		return Result{}, err
+	}
+	return Result{Output: answer, Data: map[string]any{"localOnly": true, "evidenceCount": len(evidence)}}, nil
 }
 
 func (e *Engine) ExecuteConfirmed(input string) (Result, error) {
