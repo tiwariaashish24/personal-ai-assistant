@@ -87,6 +87,17 @@ const attachmentDropzone = document.querySelector("#attachment-dropzone");
 const attachmentStatus = document.querySelector("#attachment-status");
 const attachmentList = document.querySelector("#shared-attachments-list");
 const attachmentActiveSelect = document.querySelector("#attachment-active-select");
+const attachmentDocumentPreview = document.querySelector("#attachment-document-preview");
+const attachmentDocumentTitle = document.querySelector("#attachment-document-title");
+const attachmentDocumentMeta = document.querySelector("#attachment-document-meta");
+const attachmentDocumentWarning = document.querySelector("#attachment-document-warning");
+const attachmentDocumentText = document.querySelector("#attachment-document-text");
+const attachmentQuestion = document.querySelector("#attachment-question");
+const attachmentQuestionButton = document.querySelector("#attachment-question-button");
+const attachmentAnswer = document.querySelector("#attachment-answer");
+const attachmentVisualControls = document.querySelector("#attachment-visual-controls");
+const attachmentVisualElement = document.querySelector("#attachment-visual-element");
+const attachmentVisualButton = document.querySelector("#attachment-visual-button");
 
 let voiceSettings;
 let voiceState = "Offline";
@@ -556,7 +567,8 @@ function renderSharedAttachments(items = [...sharedAttachments.values()]) {
   }
   attachmentActiveSelect.value = activeAttachmentId;
   attachmentActiveSelect.disabled = sharedAttachments.size === 0;
-  attachmentClearButton.disabled = sharedAttachments.size === 0 && attachmentProcessing.size === 0;
+  if (attachmentQuestionButton) attachmentQuestionButton.disabled = sharedAttachments.get(activeAttachmentId)?.status !== "processed";
+  attachmentClearButton.disabled = false;
   attachmentList.replaceChildren();
   if (!sharedAttachments.size && !attachmentProcessing.size) {
     const empty = document.createElement("p");
@@ -586,7 +598,10 @@ function renderSharedAttachments(items = [...sharedAttachments.values()]) {
     const meta = document.createElement("span");
     meta.textContent = `${item.mimeType} · ${formatAttachmentSize(item.size)}`;
     const state = document.createElement("span");
-    state.textContent = item.statusLabel || "Attached locally; not analyzed";
+    const activeJob = [...attachmentProcessing.entries()].find(([, job]) => job.attachmentId === item.id);
+    state.textContent = activeJob
+      ? `${activeJob[1].message || "Processing locally"} (${activeJob[1].progress ?? 0}%)`
+      : item.statusLabel || "Attached locally; choose Process locally";
     details.append(name, meta, state);
     const remove = document.createElement("button");
     remove.type = "button";
@@ -594,7 +609,37 @@ function renderSharedAttachments(items = [...sharedAttachments.values()]) {
     remove.dataset.removeAttachment = item.id;
     remove.textContent = "Remove";
     remove.setAttribute("aria-label", `Remove ${item.name}`);
-    card.append(preview, details, remove);
+    const process = document.createElement("button");
+    process.type = "button";
+    process.className = "shared-attachment-process";
+    if (activeJob) {
+      process.dataset.cancelAttachment = activeJob[0];
+      process.textContent = "Cancel";
+      process.setAttribute("aria-label", `Cancel processing ${item.name}`);
+    } else {
+      process.dataset.processAttachment = item.id;
+      process.textContent = item.status === "processed" ? "View" : item.status === "error" ? "Retry locally" : "Process locally";
+      process.setAttribute("aria-label", `${item.status === "processed" ? "View" : "Process locally"}: ${item.name}`);
+    }
+    const index = document.createElement("button");
+    index.type = "button";
+    index.className = "shared-attachment-process";
+    if (activeJob || item.status !== "processed") {
+      index.hidden = true;
+    } else {
+      index.dataset.indexAttachment = item.id;
+      index.textContent = item.indexMetadata?.id === item.digest ? "Re-index" : "Index locally";
+      index.setAttribute("aria-label", `${item.indexMetadata?.id === item.digest ? "Re-index" : "Index locally"}: ${item.name}`);
+      if (item.indexMetadata?.id === item.digest) {
+        const indexState = document.createElement("span");
+        indexState.className = "shared-attachment-index-status";
+        indexState.textContent = item.indexMetadata.semanticReady
+          ? `Semantic search · ${item.indexMetadata.embeddingModel}`
+          : "Keyword search · local only";
+        details.append(indexState);
+      }
+    }
+    card.append(preview, details, process, index, remove);
     if (item.preview?.type === "text" && item.preview.text) {
       const excerpt = document.createElement("pre");
       excerpt.className = "shared-attachment-text-preview";
@@ -604,6 +649,7 @@ function renderSharedAttachments(items = [...sharedAttachments.values()]) {
     attachmentList.append(card);
   }
   for (const [id, item] of attachmentProcessing) {
+    if (item.attachmentId) continue;
     const card = document.createElement("article");
     card.className = "shared-attachment-card";
     const preview = document.createElement("div");
@@ -614,7 +660,7 @@ function renderSharedAttachments(items = [...sharedAttachments.values()]) {
     const name = document.createElement("strong");
     name.textContent = item.name || "Preparing attachment";
     const state = document.createElement("span");
-    state.textContent = `${item.status || "Reading locally"} · ${item.progress ?? 0}%`;
+    state.textContent = `${item.message || item.status || "Reading locally"} · ${item.progress ?? 0}%`;
     details.append(name, state);
     const cancel = document.createElement("button");
     cancel.type = "button";
@@ -624,6 +670,7 @@ function renderSharedAttachments(items = [...sharedAttachments.values()]) {
     card.append(preview, details, cancel);
     attachmentList.append(card);
   }
+  void window.lisa.setActiveDocument?.(activeAttachmentId).catch(() => {});
 }
 
 function setAttachmentProgress(id, update) {
@@ -632,15 +679,180 @@ function setAttachmentProgress(id, update) {
     sharedAttachments.set(update.item.id, update.item);
     activeAttachmentId = update.item.id;
     attachmentProcessing.delete(id);
-    if (attachmentStatus) attachmentStatus.textContent = `${update.item.name} attached locally. Document parsing is not enabled yet.`;
+    if (attachmentStatus) attachmentStatus.textContent = `${update.item.name} attached locally. Choose Process locally to extract its content.`;
   } else if (update.status === "error" || update.status === "cancelled") {
     attachmentProcessing.delete(id);
+    if (update.kind !== "index" && update.attachmentId && sharedAttachments.has(update.attachmentId)) {
+      const item = sharedAttachments.get(update.attachmentId);
+      item.status = update.status;
+      item.statusLabel = update.message || (update.status === "cancelled" ? "Processing cancelled" : "Local processing failed");
+    }
     if (attachmentStatus) attachmentStatus.textContent = update.message || `Could not attach ${update.name || previous.name}.`;
+  } else if (update.status === "processed") {
+    attachmentProcessing.delete(id);
+    if (update.attachmentId && sharedAttachments.has(update.attachmentId)) {
+      const item = sharedAttachments.get(update.attachmentId);
+      item.status = "processed";
+      item.statusLabel = "Processed locally; not shared with AI";
+    }
+    if (attachmentStatus) attachmentStatus.textContent = update.message || `${update.name || previous.name} processed locally.`;
+  } else if (update.status === "indexed") {
+    attachmentProcessing.delete(id);
+    if (attachmentStatus) attachmentStatus.textContent = update.message || `${update.name || previous.name} indexed locally.`;
   } else {
     attachmentProcessing.set(id, { ...previous, ...update });
+    if (update.attachmentId && sharedAttachments.has(update.attachmentId)) {
+      const item = sharedAttachments.get(update.attachmentId);
+      if (update.status === "processing" && update.kind !== "index") {
+        item.status = "processing";
+        item.statusLabel = update.message || "Processing locally";
+      }
+    }
     if (attachmentStatus) attachmentStatus.textContent = `${update.name || previous.name}: ${update.message || "Processing locally"} (${update.progress ?? 0}%).`;
   }
   renderSharedAttachments();
+}
+
+async function showAttachmentDocument(id = activeAttachmentId) {
+  if (!attachmentDocumentPreview) return;
+  if (!id) {
+    attachmentDocumentPreview.hidden = true;
+    attachmentVisualControls.hidden = true;
+    attachmentDocumentText.textContent = "";
+    return;
+  }
+  const item = sharedAttachments.get(id);
+  if (!item || item.status !== "processed") {
+    attachmentDocumentPreview.hidden = true;
+    attachmentVisualControls.hidden = true;
+    return;
+  }
+  attachmentDocumentPreview.hidden = false;
+  attachmentDocumentTitle.textContent = item.name;
+  attachmentDocumentMeta.textContent = "Loading local previewâ€¦";
+  attachmentDocumentText.textContent = "";
+  try {
+    const doc = await window.lisa.getAttachmentDocument(id);
+    if (activeAttachmentId !== id) return;
+    if (!doc) throw new Error("The local document content is no longer available.");
+    attachmentDocumentMeta.textContent = `${doc.format} Â· ${doc.pageCount || doc.pages?.length || 0} page(s) Â· ${doc.sections?.length || 0} section(s) Â· local only`;
+    const warnings = Array.isArray(doc.warnings) ? doc.warnings : [];
+    attachmentDocumentWarning.hidden = warnings.length === 0;
+    attachmentDocumentWarning.textContent = warnings.join(" ");
+    const images = Array.isArray(doc.images) ? doc.images : [];
+    attachmentVisualElement.replaceChildren();
+    for (const [index, image] of images.entries()) {
+      const location = [image.page ? `page ${image.page}` : "", image.location || image.section || `image ${index + 1}`].filter(Boolean).join(" · ");
+      attachmentVisualElement.add(new Option(location, image.id));
+    }
+    attachmentVisualControls.hidden = images.length === 0;
+    const content = typeof doc.extractedText === "string" ? doc.extractedText : "";
+    const maxPreview = 40000;
+    attachmentDocumentText.textContent = content
+      ? content.slice(0, maxPreview) + (content.length > maxPreview ? "\n\nâ€¦preview truncated; extracted content remains local in this session." : "")
+      : "No text was extracted. This may be a scanned or visual document.";
+  } catch (error) {
+    attachmentDocumentMeta.textContent = "Local preview unavailable";
+    attachmentDocumentText.textContent = error.message;
+  }
+}
+
+async function processAttachment(id) {
+  const item = sharedAttachments.get(id);
+  if (!item) return;
+  const processId = `document-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+  attachmentProcessing.set(processId, { processId, attachmentId: id, name: item.name, status: "processing", message: "Preparing local parser", progress: 0 });
+  item.status = "processing";
+  item.statusLabel = "Preparing local parser";
+  activeAttachmentId = id;
+  renderSharedAttachments();
+  if (attachmentStatus) attachmentStatus.textContent = `${item.name}: local document processing started. No content will be sent to an AI provider.`;
+  try {
+    const result = await window.lisa.processAttachment(id, processId);
+    attachmentProcessing.delete(processId);
+    renderSharedAttachments(result.attachments);
+    if (result.cancelled) {
+      if (attachmentStatus) attachmentStatus.textContent = `${item.name}: local processing cancelled.`;
+      return;
+    }
+    if (attachmentStatus) attachmentStatus.textContent = `${item.name}: extracted locally; content remains on this device.`;
+    await showAttachmentDocument(id);
+  } catch (error) {
+    attachmentProcessing.delete(processId);
+    const attachments = await window.lisa.getAttachments().catch(() => [...sharedAttachments.values()]);
+    renderSharedAttachments(attachments);
+    if (attachmentStatus) attachmentStatus.textContent = `Could not process ${item.name}: ${error.message}`;
+  }
+}
+
+async function indexAttachment(id) {
+  const item = sharedAttachments.get(id);
+  if (!item || item.status !== "processed") return;
+  const processId = `index-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+  attachmentProcessing.set(processId, { processId, attachmentId: id, name: item.name, kind: "index", status: "processing", message: "Preparing local index", progress: 0 });
+  activeAttachmentId = id;
+  renderSharedAttachments();
+  if (attachmentStatus) attachmentStatus.textContent = `${item.name}: indexing remains on this device. No document content will be sent to an AI provider.`;
+  try {
+    const result = await window.lisa.indexAttachment(id, processId);
+    attachmentProcessing.delete(processId);
+    renderSharedAttachments(result.attachments);
+    if (result.cancelled) {
+      if (attachmentStatus) attachmentStatus.textContent = `${item.name}: local indexing cancelled.`;
+      return;
+    }
+    const index = result.index;
+    if (attachmentStatus) attachmentStatus.textContent = index?.semanticReady
+      ? `${item.name}: indexed locally using ${index.embeddingModel}.`
+      : index?.warning
+        ? `${item.name}: keyword index ready locally. ${index.warning}`
+        : `${item.name}: keyword index ready locally. Configure LISA_OLLAMA_EMBEDDING_MODEL to enable optional local embeddings.`;
+  } catch (error) {
+    attachmentProcessing.delete(processId);
+    renderSharedAttachments(await window.lisa.getAttachments().catch(() => [...sharedAttachments.values()]));
+    if (attachmentStatus) attachmentStatus.textContent = `Could not index ${item.name}: ${error.message}`;
+  }
+}
+
+async function askAboutActiveDocument() {
+  const question = attachmentQuestion?.value?.trim();
+  const item = sharedAttachments.get(activeAttachmentId);
+  if (!question || !item || item.status !== "processed") {
+    if (attachmentStatus) attachmentStatus.textContent = "Select a locally processed document and enter a question.";
+    return;
+  }
+  attachmentQuestionButton.disabled = true;
+  attachmentAnswer.hidden = false;
+  attachmentAnswer.textContent = "Searching relevant document sections locallyâ€¦";
+  if (attachmentStatus) attachmentStatus.textContent = item.indexMetadata?.id === item.digest
+    ? `Searching the local ${item.indexMetadata.semanticReady ? "semantic" : "keyword"} index; only retrieved text is sent to local Ollama.`
+    : "Searching this attachment locally; only retrieved text is sent to the configured local Ollama model.";
+  try {
+    await window.lisa.setActiveDocument(activeAttachmentId);
+    const result = await window.lisa.askAboutDocument(question, activeAttachmentId);
+    attachmentAnswer.textContent = `${result.output || "No answer returned."}${result.data?.references?.length ? `\n\nSources: ${[...new Set(result.data.references)].join(", ")}` : ""}`;
+    if (attachmentStatus) attachmentStatus.textContent = "Answered locally. No document content was sent to Gemini or another cloud provider.";
+  } catch (error) {
+    attachmentAnswer.textContent = `Local document question failed: ${error.message}`;
+    if (attachmentStatus) attachmentStatus.textContent = error.message;
+  } finally {
+    attachmentQuestionButton.disabled = sharedAttachments.get(activeAttachmentId)?.status !== "processed";
+  }
+}
+
+async function analyzeSelectedDocumentImage() {
+  const imageId = attachmentVisualElement?.value;
+  if (!imageId || !activeAttachmentId) return;
+  attachmentVisualButton.disabled = true;
+  if (attachmentStatus) attachmentStatus.textContent = "Waiting for approval before any document image is sent to Gemini.";
+  try {
+    const result = await window.lisa.analyzeDocumentImage(activeAttachmentId, imageId, attachmentQuestion?.value || "");
+    if (attachmentStatus) attachmentStatus.textContent = result.message || (result.cancelled ? "Document image sharing cancelled." : "Document image queued for Gemini Live.");
+  } catch (error) {
+    if (attachmentStatus) attachmentStatus.textContent = error.message;
+  } finally {
+    attachmentVisualButton.disabled = false;
+  }
 }
 
 function attachLocalFile(file) {
@@ -671,7 +883,7 @@ function attachLocalFile(file) {
         const result = await window.lisa.addAttachment({ name: file.name, bytes });
         renderSharedAttachments(result.attachments);
         activeAttachmentId = result.item.id;
-        if (attachmentStatus) attachmentStatus.textContent = `${result.item.name} attached locally. Document parsing is not enabled yet.`;
+        if (attachmentStatus) attachmentStatus.textContent = `${result.item.name} attached locally. Choose Process locally to extract its content.`;
         attachmentProcessing.delete(operationId);
         renderSharedAttachments();
       } catch (error) {
@@ -692,7 +904,7 @@ async function chooseSharedFiles() {
     const result = await window.lisa.chooseAttachments(processId);
     renderSharedAttachments(result.attachments);
     if (result.attachments?.length) activeAttachmentId = result.attachments.at(-1).id;
-    if (attachmentStatus && !result.cancelled) attachmentStatus.textContent = "Files are attached locally. Parsing and AI disclosure are not enabled in this checkpoint.";
+    if (attachmentStatus && !result.cancelled) attachmentStatus.textContent = "Files are attached locally. Choose Process locally to extract content; AI disclosure remains off.";
   } catch (error) {
     if (attachmentStatus) attachmentStatus.textContent = `Attachment failed: ${error.message}`;
   } finally {
@@ -3948,13 +4160,17 @@ attachmentClearButton?.addEventListener("click", async () => {
     const result = await window.lisa.clearAttachments();
     sharedAttachments.clear();
     activeAttachmentId = "";
+    if (attachmentAnswer) { attachmentAnswer.textContent = ""; attachmentAnswer.hidden = true; }
+    if (attachmentDocumentPreview) attachmentDocumentPreview.hidden = true;
     for (const [id, item] of attachmentProcessing) {
       if (item.reader?.readyState === FileReader.LOADING) item.reader.abort();
       if (item.processId) void window.lisa.cancelAttachmentProcessing(item.processId);
       attachmentProcessing.delete(id);
     }
     renderSharedAttachments(result.attachments);
-    attachmentStatus.textContent = "Shared file context cleared from session memory.";
+    attachmentStatus.textContent = result.indexesCleared
+      ? "Shared file context and persistent local document indexes cleared."
+      : "Shared file context cleared from session memory, but the persistent local index could not be cleared.";
   } catch (error) {
     attachmentStatus.textContent = `Could not clear shared context: ${error.message}`;
   }
@@ -3986,7 +4202,9 @@ attachmentList?.addEventListener("click", async (event) => {
       const result = await window.lisa.removeAttachment(remove.dataset.removeAttachment);
       activeAttachmentId = activeAttachmentId === remove.dataset.removeAttachment ? "" : activeAttachmentId;
       renderSharedAttachments(result.attachments);
-      if (attachmentStatus) attachmentStatus.textContent = "Attachment removed from session memory.";
+      if (attachmentStatus) attachmentStatus.textContent = result.indexRemoved
+        ? "Attachment and its local index removed."
+        : "Attachment removed from session memory, but its persistent local index could not be cleared.";
     } catch (error) {
       if (attachmentStatus) attachmentStatus.textContent = `Could not remove file: ${error.message}`;
     }
@@ -3994,9 +4212,15 @@ attachmentList?.addEventListener("click", async (event) => {
   }
   const cancel = event.target.closest("[data-cancel-attachment]");
   if (cancel) await cancelAttachment(cancel.dataset.cancelAttachment);
+  const process = event.target.closest("[data-process-attachment]");
+  if (process) await processAttachment(process.dataset.processAttachment);
+  const index = event.target.closest("[data-index-attachment]");
+  if (index) await indexAttachment(index.dataset.indexAttachment);
 });
 attachmentActiveSelect?.addEventListener("change", () => {
   activeAttachmentId = attachmentActiveSelect.value;
+  if (attachmentAnswer) { attachmentAnswer.textContent = ""; attachmentAnswer.hidden = true; }
+  void window.lisa.setActiveDocument(activeAttachmentId).catch(() => {});
   renderSharedAttachments();
   if (attachmentStatus) {
     const active = sharedAttachments.get(activeAttachmentId);
@@ -4004,7 +4228,10 @@ attachmentActiveSelect?.addEventListener("change", () => {
       ? `${active.name} selected as the active document. It remains local and unprocessed.`
       : "No active document selected.";
   }
+  void showAttachmentDocument(activeAttachmentId);
 });
+attachmentQuestionButton?.addEventListener("click", () => void askAboutActiveDocument());
+attachmentVisualButton?.addEventListener("click", () => void analyzeSelectedDocumentImage());
 screenCaptureButton?.addEventListener("click", () => void captureScreenPreview());
 screenCaptureActiveButton?.addEventListener("click", () => void captureScreenPreview(true));
 screenReadTextButton?.addEventListener("click", () => void readScreenTextLocally());
