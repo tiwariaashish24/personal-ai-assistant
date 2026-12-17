@@ -86,28 +86,29 @@ func main() {
 }
 
 type stdioRequest struct {
-	ID                   string                    `json:"id,omitempty"`
-	Command              string                    `json:"command"`
-	AgentDashboard       bool                      `json:"agentDashboard,omitempty"`
-	CancelScheduledTask  string                    `json:"cancelScheduledTask,omitempty"`
-	ClearConversation    bool                      `json:"clearConversation,omitempty"`
-	Confirmed            bool                      `json:"confirmed,omitempty"`
-	CancelConfirmation   bool                      `json:"cancelConfirmation,omitempty"`
-	CancelAll            bool                      `json:"cancelAll,omitempty"`
-	SkipDedup            bool                      `json:"skipDedup,omitempty"`
-	Stream               bool                      `json:"stream,omitempty"`
-	ParseDocumentPath    string                    `json:"parseDocumentPath,omitempty"`
-	IndexDocumentPath    string                    `json:"indexDocumentPath,omitempty"`
-	DocumentName         string                    `json:"documentName,omitempty"`
-	DocumentJobID        string                    `json:"documentJobId,omitempty"`
-	CancelDocument       string                    `json:"cancelDocument,omitempty"`
-	DocumentQuestion     string                    `json:"documentQuestion,omitempty"`
-	DocumentEvidence     []engine.DocumentEvidence `json:"documentEvidence,omitempty"`
-	ListDocumentIndexes  bool                      `json:"listDocumentIndexes,omitempty"`
-	DocumentSearchIDs    []string                  `json:"documentSearchIds,omitempty"`
-	DocumentSearchQuery  string                    `json:"documentSearchQuery,omitempty"`
-	RemoveDocumentIndex  string                    `json:"removeDocumentIndex,omitempty"`
-	ClearDocumentIndexes bool                      `json:"clearDocumentIndexes,omitempty"`
+	ID                   string                     `json:"id,omitempty"`
+	Command              string                     `json:"command"`
+	DesktopVoiceAction   *engine.DesktopVoiceAction `json:"desktopVoiceAction,omitempty"`
+	AgentDashboard       bool                       `json:"agentDashboard,omitempty"`
+	CancelScheduledTask  string                     `json:"cancelScheduledTask,omitempty"`
+	ClearConversation    bool                       `json:"clearConversation,omitempty"`
+	Confirmed            bool                       `json:"confirmed,omitempty"`
+	CancelConfirmation   bool                       `json:"cancelConfirmation,omitempty"`
+	CancelAll            bool                       `json:"cancelAll,omitempty"`
+	SkipDedup            bool                       `json:"skipDedup,omitempty"`
+	Stream               bool                       `json:"stream,omitempty"`
+	ParseDocumentPath    string                     `json:"parseDocumentPath,omitempty"`
+	IndexDocumentPath    string                     `json:"indexDocumentPath,omitempty"`
+	DocumentName         string                     `json:"documentName,omitempty"`
+	DocumentJobID        string                     `json:"documentJobId,omitempty"`
+	CancelDocument       string                     `json:"cancelDocument,omitempty"`
+	DocumentQuestion     string                     `json:"documentQuestion,omitempty"`
+	DocumentEvidence     []engine.DocumentEvidence  `json:"documentEvidence,omitempty"`
+	ListDocumentIndexes  bool                       `json:"listDocumentIndexes,omitempty"`
+	DocumentSearchIDs    []string                   `json:"documentSearchIds,omitempty"`
+	DocumentSearchQuery  string                     `json:"documentSearchQuery,omitempty"`
+	RemoveDocumentIndex  string                     `json:"removeDocumentIndex,omitempty"`
+	ClearDocumentIndexes bool                       `json:"clearDocumentIndexes,omitempty"`
 }
 
 type stdioResponse struct {
@@ -150,7 +151,18 @@ func runStdio(assistant *engine.Engine) error {
 
 	handleRequest := func(request stdioRequest) {
 		response := stdioResponse{ID: request.ID}
-		if request.AgentDashboard {
+		if request.DesktopVoiceAction != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			result, err := assistant.ExecuteDesktopVoiceAction(ctx, *request.DesktopVoiceAction, request.Confirmed)
+			cancel()
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Output = result.Output
+				response.Confirmation = result.Confirmation
+				response.Data = result.Data
+			}
+		} else if request.AgentDashboard {
 			snapshot, err := assistant.AgentDashboardSnapshot(100)
 			if err != nil {
 				response.Error = err.Error()

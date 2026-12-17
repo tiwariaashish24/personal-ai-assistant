@@ -552,10 +552,40 @@ func (c *Client) TypeTextDetailed(ctx context.Context, windowTarget, elementName
 	return ActionResult{Method: method, Verified: verified, Detail: detail}, nil
 }
 
+// TypeTextForeground sends text only if the originally armed foreground HWND
+// is still active at the final native input boundary.
+func (c *Client) TypeTextForeground(ctx context.Context, text string, expectedHWND int64) (ActionResult, error) {
+	if expectedHWND <= 0 {
+		return ActionResult{}, errors.New("a verified foreground window handle is required")
+	}
+	res, err := c.call(ctx, Generic, "type", map[string]any{
+		"text": text, "submit": false, "expectedHwnd": expectedHWND,
+	})
+	if err != nil {
+		return ActionResult{}, err
+	}
+	verified, _ := res["verified"].(bool)
+	method, _ := res["method"].(string)
+	detail, _ := res["detail"].(string)
+	return ActionResult{Method: method, Verified: verified, Detail: detail}, nil
+}
+
 func (c *Client) PressKeys(ctx context.Context, windowTarget, chord string) error {
 	_, err := c.call(ctx, Generic, "press_keys", map[string]any{
 		"window": windowTarget,
 		"keys":   chord,
+	})
+	return err
+}
+
+// PressKeysForeground sends a shortcut only when the armed foreground HWND
+// remains active immediately before SendInput.
+func (c *Client) PressKeysForeground(ctx context.Context, chord string, expectedHWND int64) error {
+	if expectedHWND <= 0 {
+		return errors.New("a verified foreground window handle is required")
+	}
+	_, err := c.call(ctx, Generic, "press_keys", map[string]any{
+		"keys": chord, "expectedHwnd": expectedHWND,
 	})
 	return err
 }

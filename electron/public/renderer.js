@@ -3,6 +3,8 @@ const microphoneButton = document.querySelector("#microphone-button");
 const microphoneLabel = document.querySelector("#microphone-label");
 const muteButton = document.querySelector("#mute-button");
 const dictationButton = document.querySelector("#dictation-button");
+const appDictationButton = document.querySelector("#app-dictation-button");
+const appDictationStatus = document.querySelector("#app-dictation-status");
 const languagePicker = document.querySelector("#language");
 const microphonePicker = document.querySelector("#microphone-device");
 const transcriptionVocabularyInput = document.querySelector("#transcription-vocabulary");
@@ -174,6 +176,10 @@ let diagnosticPlayback = false;
 let commandExecutionKeys = new Set();
 let manualDictation = false;
 let dictationFinalizing = false;
+let appVoiceDictationActive = false;
+let appVoiceDictationWindow;
+let appVoiceDictationGeneration = 0;
+let appVoiceDictationWriteQueue = Promise.resolve();
 let dictationChunks = [];
 let dictationSamples = 0;
 let dictationStartSampleOffset = 0;
@@ -1373,9 +1379,146 @@ function updateMicrophoneButtons() {
     : manualDictation ? "Stop and transcribe" : "Start dictation";
   dictationButton.disabled = dictationFinalizing;
   dictationButton.setAttribute("aria-pressed", String(manualDictation));
+  if (appDictationButton) {
+    appDictationButton.textContent = appVoiceDictationActive ? "Stop app dictation" : "Type to app";
+    appDictationButton.setAttribute("aria-pressed", String(appVoiceDictationActive));
+  }
   microphoneButton.disabled = !voiceSettings;
 }
 
+function updateAppDictationStatus(message = "") {
+  if (!appDictationStatus) return;
+  appDictationStatus.hidden = !message;
+  appDictationStatus.textContent = message;
+}
+
+async function startAppVoiceDictation() {
+  if (appVoiceDictationActive) return;
+  if (manualDictation || dictationFinalizing) {
+    throw new Error("Finish the review dictation before starting app dictation.");
+  }
+  if (muted || !voiceSettings?.listeningEnabled) {
+    throw new Error("Turn on microphone listening before starting app dictation.");
+  }
+  appVoiceDictationActive = true;
+  appVoiceDictationWindow = undefined;
+  appVoiceDictationGeneration += 1;
+  window.clearTimeout(geminiRetryTimer);
+  geminiRetryTimer = undefined;
+  segmenter?.reset();
+  clearDoubleClapWake();
+  updateMicrophoneButtons();
+  updateAppDictationStatus("App dictation is on. Switch to the document or message field you want to type into.");
+
+  try {
+    if (!listening) await startCapture();
+    if (!listening) throw new Error("Microphone capture is not available.");
+    await interruptCurrentSpeech();
+    if (geminiLive || geminiConnecting || geminiActivationPending) {
+      await window.lisa.geminiStop().catch(() => {});
+      resetGeminiStreamState();
+      updatePipelineDiagnostic("gemini", "paused for local Shruti app dictation");
+    }
+    if (listening) setVoiceState("Listening", "Local dictation is waiting for the target application.");
+    const deadline = Date.now() + 10_000;
+    let active;
+    while (Date.now() < deadline && appVoiceDictationActive) {
+      const response = await window.lisa.desktopVoiceAction("active_window");
+      active = response?.data;
+      const selfWindow = /^(?:electron|lisa)$/iu.test(String(active?.process || "")) || /\blisa\b/iu.test(String(active?.title || ""));
+      if (active && active.hwnd && !selfWindow) break;
+      updateAppDictationStatus("App dictation is armed. Bring the document, browser, WhatsApp, or mail window to the foreground.");
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+    if (!appVoiceDictationActive) return;
+    if (!active?.hwnd || /^(?:electron|lisa)$/iu.test(String(active.process || "")) || /\blisa\b/iu.test(String(active.title || ""))) {
+      throw new Error("No external application became active. Focus the target text field and try again.");
+    }
+    appVoiceDictationWindow = active;
+    const target = [active.process, active.title].filter(Boolean).join(" — ").slice(0, 120);
+    updateAppDictationStatus(`App dictation is on — ${target}. Say “stop dictation” or “Bye” to finish.`);
+    updatePipelineDiagnostic("vad", "local app dictation active; transcripts go directly to the foreground app through Go UI Automation");
+    setVoiceState("Listening", "Local Shruti dictation is typing into the selected application.");
+  } catch (error) {
+    await stopAppVoiceDictation(false);
+    throw error;
+  }
+}
+
+async function stopAppVoiceDictation(resumeProvider = true) {
+  if (!appVoiceDictationActive) return;
+  appVoiceDictationActive = false;
+  appVoiceDictationWindow = undefined;
+  appVoiceDictationGeneration += 1;
+  segmenter?.reset();
+  updateMicrophoneButtons();
+  updateAppDictationStatus("");
+  updatePipelineDiagnostic("vad", "app dictation stopped");
+  if (resumeProvider && listening && !muted && geminiEngineWanted()) {
+    void connectGeminiInBackground(captureGeneration, audioContext);
+  }
+}
+
+async function typeAppDictationTranscript(transcript, generation = appVoiceDictationGeneration) {
+  const text = voiceCore.sanitizeTranscript(transcript);
+  if (!text || !appVoiceDictationActive || generation !== appVoiceDictationGeneration) return;
+  if (!appVoiceDictationWindow) {
+    updateAppDictationStatus("Waiting for a supported application window; this phrase was not typed.");
+    return;
+  }
+  appVoiceDictationWriteQueue = appVoiceDictationWriteQueue.then(async () => {
+    if (!appVoiceDictationActive || generation !== appVoiceDictationGeneration) return;
+    try {
+      const result = await window.lisa.desktopVoiceAction("type", {
+        text,
+        expectedWindow: appVoiceDictationWindow,
+      });
+      if (!appVoiceDictationActive || generation !== appVoiceDictationGeneration) return;
+      addMessage("user", text);
+      addMessage("assistant", result?.output || "Dictated text was sent to the active application.");
+      updateAppDictationStatus(`App dictation is on — ${appVoiceDictationWindow.process || appVoiceDictationWindow.title}.`);
+      updatePipelineDiagnostic("transcription", `Shruti dictated ${text.length} characters to the foreground app`);
+    } catch (error) {
+      updateAppDictationStatus(`App dictation stopped: ${error.message}`);
+      await stopAppVoiceDictation(false);
+      addMessage("assistant", `App dictation stopped: ${error.message}`);
+    }
+  }).catch((error) => {
+    updateAppDictationStatus(`App dictation failed: ${error.message}`);
+  });
+  await appVoiceDictationWriteQueue;
+}
+
+async function runDesktopTextIntent(intent, originalTranscript = "") {
+  if (intent?.kind === "start_dictation") {
+    if (intent.app) {
+      await window.lisa.executeCommand(`open ${intent.app}`, false, { skipDedup: true });
+      await new Promise((resolve) => setTimeout(resolve, 450));
+    }
+    await startAppVoiceDictation();
+    if (originalTranscript) addMessage("user", originalTranscript);
+    addMessage("assistant", "Local voice dictation is active. Speak naturally; say stop dictation or Bye when finished.");
+    return { output: "Local app dictation started." };
+  }
+  if (intent?.kind === "stop_dictation") {
+    await stopAppVoiceDictation();
+    if (originalTranscript) addMessage("user", originalTranscript);
+    addMessage("assistant", "App dictation stopped.");
+    return { output: "App dictation stopped." };
+  }
+  if (intent?.kind !== "desktop_action") return null;
+  if (originalTranscript) addMessage("user", originalTranscript);
+  try {
+    const expectedWindow = appVoiceDictationActive ? appVoiceDictationWindow : undefined;
+    const result = await window.lisa.executeDesktopTextIntent(intent, expectedWindow);
+    if (result?.error) throw new Error(result.error);
+    addMessage("assistant", result?.output || "The desktop text action was completed.");
+    return result;
+  } catch (error) {
+    addMessage("assistant", `Text action failed: ${error.message}`);
+    return { error: error.message };
+  }
+}
 function copyDictationRange(chunks, sampleCount, start, end) {
   const range = new Float32Array(Math.max(0, end - start));
   for (const chunk of chunks) {
@@ -2029,6 +2172,9 @@ async function runPerformanceDiagnostics() {
 }
 
 async function stopCapture(nextState = "Sleep", detail = "") {
+  if (appVoiceDictationActive) {
+    void stopAppVoiceDictation(false);
+  }
   if (diagnosticRecording) {
     const recording = diagnosticRecording;
     diagnosticRecording = undefined;
@@ -2198,6 +2344,7 @@ function scheduleCaptureRecovery({ trackEnded = false, workletTimeout = false, d
 }
 
 function geminiEngineWanted() {
+  if (appVoiceDictationActive) return false;
   const engine = voiceSettings?.voiceEngine || "auto";
   return voiceCore.shouldUseGemini(
     engine,
@@ -2207,13 +2354,13 @@ function geminiEngineWanted() {
 }
 
 function scheduleGeminiRetry() {
-  if (geminiRetryTimer || voiceSettings?.voiceEngine !== "auto" || !voiceSettings?.gemini?.configured) return;
+  if (appVoiceDictationActive || geminiRetryTimer || voiceSettings?.voiceEngine !== "auto" || !voiceSettings?.gemini?.configured) return;
   const delay = geminiRetryDelay;
   geminiRetryDelay = Math.min(geminiRetryDelay * 3, 60000);
   debugVoice("PROVIDER", `Gemini Live reconnect scheduled in ${Math.round(delay / 1000)} seconds`);
   geminiRetryTimer = window.setTimeout(async () => {
     geminiRetryTimer = undefined;
-    if (muted || !voiceSettings?.listeningEnabled || voiceSettings?.voiceEngine !== "auto") return;
+    if (appVoiceDictationActive || muted || !voiceSettings?.listeningEnabled || voiceSettings?.voiceEngine !== "auto") return;
     geminiBroken = false;
     if (listening && audioContext) {
       void connectGeminiInBackground(captureGeneration, audioContext);
@@ -2306,7 +2453,7 @@ function flushPendingGeminiAudio() {
 }
 
 function activateGeminiSession(session, generation, context) {
-  if (generation !== captureGeneration || audioContext !== context || !listening || muted) {
+  if (appVoiceDictationActive || generation !== captureGeneration || audioContext !== context || !listening || muted) {
     return false;
   }
   if (voiceSettings?.voiceEngine === "auto" &&
@@ -2334,7 +2481,7 @@ function activateGeminiSession(session, generation, context) {
 }
 
 function tryActivatePendingGemini() {
-  if (!geminiActivationPending || !listening || !audioContext ||
+  if (appVoiceDictationActive || !geminiActivationPending || !listening || !audioContext ||
       segmenter?.active || queuedTranscriptionCount > 0 || activeExecutions > 0) {
     return;
   }
@@ -2350,7 +2497,7 @@ function tryActivatePendingGemini() {
 }
 
 async function connectGeminiInBackground(generation, context) {
-  if (geminiConnectGeneration === generation || geminiLive || !listening || generation !== captureGeneration) return;
+  if (appVoiceDictationActive || geminiConnectGeneration === generation || geminiLive || !listening || generation !== captureGeneration) return;
   geminiConnectGeneration = generation;
   geminiConnecting = true;
   updatePipelineDiagnostic("gemini", "microphone is active; connecting Gemini Live in the background");
@@ -2949,7 +3096,7 @@ async function startCapture() {
               reportVoiceError("speech", new Error(`Could not interrupt speech: ${error.message}`));
             });
           }
-          if (geminiLive && bargeInRequested) {
+          if (geminiLive && bargeInRequested && !appVoiceDictationActive) {
             rememberGeminiTurnAudio(input);
             streamGeminiAudio(input);
           }
@@ -2970,7 +3117,7 @@ async function startCapture() {
           updatePipelineDiagnostic("vad", "waiting for manual dictation transcription to finish");
           return;
         }
-        const clapWakeRequired = doubleClapWakeRequired();
+        const clapWakeRequired = !appVoiceDictationActive && doubleClapWakeRequired();
         if (clapWakeRequired && !clapWakeActive && doubleClapDetector?.push(input)) {
           segmenter.reset();
           document.body.classList.remove("is-user-speaking");
@@ -2994,7 +3141,7 @@ async function startCapture() {
           );
           return;
         }
-        if (voiceSettings?.voiceEngine === "online" && !geminiLive) {
+        if (voiceSettings?.voiceEngine === "online" && !geminiLive && !appVoiceDictationActive) {
           segmenter.reset();
           if (geminiConnecting) {
             queuePendingGeminiAudio(input);
@@ -3014,7 +3161,7 @@ async function startCapture() {
           document.body.classList.remove("is-user-speaking");
           return;
         }
-        if (geminiLive) {
+        if (geminiLive && !appVoiceDictationActive) {
           rememberGeminiTurnAudio(input);
           streamGeminiAudio(input);
           return;
@@ -3190,6 +3337,7 @@ function isImmediateStopPhrase(text) {
 }
 
 async function triggerEmergencyStop(reasonText = "stop") {
+  await stopAppVoiceDictation(false);
   setVoiceState("Stopped", "Cancelling active commands…");
   if (commandBadge) {
     commandBadge.textContent = "Command: STOP ALL";
@@ -3214,6 +3362,8 @@ function queueTranscription(samples, sampleRate) {
     if (commandBadge) commandBadge.textContent = "Recognition busy; please repeat";
     return;
   }
+  const appDictationCapture = appVoiceDictationActive;
+  const appDictationGenerationAtCapture = appVoiceDictationGeneration;
   queuedTranscriptionCount += 1;
   const processUtterance = async () => {
     let failed = false;
@@ -3247,7 +3397,10 @@ function queueTranscription(samples, sampleRate) {
       latencyMetrics.decodeTps = Number.isFinite(result?.decodeTps) ? result.decodeTps : null;
       renderLatencyMetrics();
       debugVoice("SHRUTI", `transcription completed in ${result?.totalMs ?? Date.now() - requestStartedAt} ms`);
-      debugVoice("TRANSCRIPT", transcript || "(empty transcript)");
+      debugVoice(
+        "TRANSCRIPT",
+        appDictationCapture ? `dictation transcript received (${transcript.length} characters)` : transcript || "(empty transcript)",
+      );
       showRawTranscript(transcript);
       if (recognizedTranscriptEl) {
         recognizedTranscriptEl.textContent = transcript || "No words detected in the last recording.";
@@ -3303,7 +3456,16 @@ function queueTranscription(samples, sampleRate) {
         }
         return;
       }
-      if (await handleTranscript(transcript)) {
+      if (appDictationCapture &&
+          (!appVoiceDictationActive || appDictationGenerationAtCapture !== appVoiceDictationGeneration)) {
+        updatePipelineDiagnostic("transcription", "late dictation segment discarded after app dictation stopped");
+        return;
+      }
+      if (!appDictationCapture && appVoiceDictationActive) {
+        updatePipelineDiagnostic("transcription", "pre-dictation segment discarded after app dictation started");
+        return;
+      }
+      if (await handleTranscript(transcript, { appDictationCapture, appDictationGenerationAtCapture })) {
         lastAcceptedTranscript = transcript;
         lastAcceptedTranscriptAt = now;
       } else {
@@ -3367,7 +3529,7 @@ function enqueueCommand(command, spoken = true, originalTranscript = command) {
   return executeCommand(command, spoken, originalTranscript);
 }
 
-async function handleTranscript(transcript) {
+async function handleTranscript(transcript, captureOptions = {}) {
   const preservedTranscript = String(transcript || "");
   const safeTranscript = voiceCore.sanitizeTranscript(preservedTranscript);
   if (!listening || !safeTranscript) {
@@ -3390,19 +3552,21 @@ async function handleTranscript(transcript) {
   const mediaWakeRequired = activeMediaState.playing;
   const clapWakeRequired = doubleClapWakeRequired();
   const wakeActivated = clapWakeActive || (!clapWakeRequired && wake.activated);
-  if (mediaWakeRequired && !wakeActivated) {
+  if (mediaWakeRequired && !wakeActivated && !appVoiceDictationActive) {
     updatePipelineDiagnostic("wakeWord", "media is playing; double-clap required before a voice command");
     return false;
   }
   if (voiceCore.isStandbyPhrase(command || safeTranscript)) {
-    if (clapWakeRequired && !wakeActivated) {
+    if (clapWakeRequired && !wakeActivated && !appVoiceDictationActive) {
       return false;
     }
+    await stopAppVoiceDictation(false);
     enterDoubleClapStandby();
     return true;
   }
   if (isPausePhrase(command || safeTranscript)) {
     void interruptCurrentSpeech();
+    await stopAppVoiceDictation(false);
     await window.lisa.setVoiceControl("pause");
     void restoreMediaAfterVoice();
     updatePipelineDiagnostic("wakeWord", "pause phrase recognized");
@@ -3410,8 +3574,35 @@ async function handleTranscript(transcript) {
   }
   if (isImmediateStopPhrase(command)) {
     void interruptCurrentSpeech();
+    await stopAppVoiceDictation(false);
     await triggerEmergencyStop(preservedTranscript);
     void restoreMediaAfterVoice();
+    return true;
+  }
+  const desktopIntent = voiceCore.parseDesktopTextIntent(command);
+  if (appVoiceDictationActive) {
+    if (captureOptions.appDictationCapture &&
+        (!appVoiceDictationActive || captureOptions.appDictationGenerationAtCapture !== appVoiceDictationGeneration)) {
+      return true;
+    }
+    if (desktopIntent?.kind === "stop_dictation") {
+      await stopAppVoiceDictation();
+      addMessage("user", preservedTranscript);
+      addMessage("assistant", "App dictation stopped.");
+      return true;
+    }
+    if (!appVoiceDictationWindow) {
+      updateAppDictationStatus("Waiting for the target application. No text was typed.");
+      return true;
+    }
+    if (desktopIntent?.kind === "desktop_action") {
+      await runDesktopTextIntent(desktopIntent, preservedTranscript);
+      return true;
+    }
+    if (desktopIntent?.kind === "start_dictation") {
+      return true;
+    }
+    await typeAppDictationTranscript(preservedTranscript, captureOptions.appDictationGenerationAtCapture ?? appVoiceDictationGeneration);
     return true;
   }
   if (!voiceCore.shouldAcceptHandsFreeCommand(command, wakeActivated, {
@@ -3429,6 +3620,10 @@ async function handleTranscript(transcript) {
       commandBadge.classList.remove("is-detected");
     }
     return false;
+  }
+  if (desktopIntent) {
+    await runDesktopTextIntent(desktopIntent, preservedTranscript);
+    return true;
   }
   updatePipelineDiagnostic(
     "wakeWord",
@@ -3806,6 +4001,16 @@ dictationButton.addEventListener("click", () => {
   });
 });
 
+appDictationButton?.addEventListener("click", () => {
+  const operation = appVoiceDictationActive
+    ? stopAppVoiceDictation()
+    : startAppVoiceDictation();
+  void operation.catch((error) => {
+    updateAppDictationStatus(`App dictation could not start: ${error.message}`);
+    addMessage("assistant", `App dictation could not start: ${error.message}`);
+  });
+});
+
 muteButton.addEventListener("click", () => {
   void window.lisa.setVoiceControl(muted ? "unmute" : "mute")
     .catch((error) => setVoiceState("Error", error.message));
@@ -3816,6 +4021,17 @@ stopAllButton?.addEventListener("click", () => {
 });
 
 window.lisa.onVoiceAction((action) => {
+  if (action?.type === "start-app-dictation") {
+    void startAppVoiceDictation().catch((error) => {
+      updateAppDictationStatus(`App dictation could not start: ${error.message}`);
+      addMessage("assistant", `App dictation could not start: ${error.message}`);
+    });
+    return;
+  }
+  if (action?.type === "stop-app-dictation") {
+    void stopAppVoiceDictation();
+    return;
+  }
   if (!voiceSettings) {
     return;
   }

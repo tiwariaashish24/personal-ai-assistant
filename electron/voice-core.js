@@ -1199,8 +1199,87 @@
         return true;
       }
     }
-    return /^(?:open|close|launch|start|quit|exit|focus|switch|minimize|maximize|restore|restart|type|click|double click|right click|press|copy|paste|scroll|select|play|pause|resume|stop|next|previous|skip|search|find|navigate|go to|set|volume|mute|unmute|increase|decrease|turn up|turn down|turn off|brightness|take screenshot|screenshot|lock|battery|time|what time|send|message|whatsapp|outlook|create|read|list|delete|move|rename|remind|duck|cancel|abort|help|system|permissions|notifications|media|ruko|roko|band|kholo|kolo|chalao|chalu|bajao|lagao|awaaz|awaz|agla|pichla)\b/iu.test(normalized) ||
+    return /^(?:open|show|close|launch|start|quit|exit|focus|switch|minimize|maximize|restore|restart|type|write|click|double click|right click|press|copy|paste|scroll|select|play|pause|resume|stop|next|previous|skip|search|find|navigate|go to|set|volume|mute|unmute|increase|decrease|turn up|turn down|turn off|brightness|take screenshot|screenshot|lock|battery|time|what time|send|message|whatsapp|outlook|create|read|list|delete|remove|move|rename|remind|duck|cancel|abort|help|system|permissions|notifications|media|ruko|roko|band|kholo|kolo|chalao|chalu|bajao|lagao|awaaz|awaz|agla|pichla|save document|delete last word|select last paragraph|make this professional|translate|undo that|undo previous edit|begin dictation|dictation mode)\b/iu.test(normalized) ||
       /\b(?:kholo|kolo|chalao|band karo|roko|badhao|kam karo)\b/iu.test(normalized);
+  }
+
+  function parseDesktopTextIntent(text) {
+    const original = sanitizeTranscript(text);
+    const heard = normalizeSpeechText(original).replace(/[+]/gu, " ").replace(/\s+/gu, " ").trim();
+    if (!heard) return null;
+    if (/^(?:start typing what i say|start typing|start app dictation|begin dictation in this app|dictation mode)$/u.test(heard)) {
+      return { kind: "start_dictation" };
+    }
+    if (/^(?:write this in notepad|start dictation in notepad)$/u.test(heard)) {
+      return { kind: "start_dictation", app: "notepad" };
+    }
+    if (/^(?:stop dictation|stop app dictation|finish dictation|done dictating)$/u.test(heard)) {
+      return { kind: "stop_dictation" };
+    }
+    if (/^(?:select the last paragraph|select last paragraph)$/u.test(heard)) {
+      return { kind: "desktop_action", action: "press_keys", keys: "ctrl+shift+up" };
+    }
+    if (/^(?:delete the last word|delete last word|remove the last word)$/u.test(heard)) {
+      return { kind: "desktop_action", action: "delete_last_word" };
+    }
+    if (/^(?:remove text|remove selected text|delete selected text)$/u.test(heard)) {
+      return { kind: "desktop_action", action: "press_keys", keys: "delete" };
+    }
+    if (/^(?:save document|save this document|press control s|press ctrl s|control s|ctrl s)$/u.test(heard)) {
+      return { kind: "desktop_action", action: "press_keys", keys: "ctrl+s" };
+    }
+    if (/^(?:copy this paragraph|copy selected text|copy this text)$/u.test(heard)) {
+      if (/^copy this paragraph$/u.test(heard)) {
+        return { kind: "desktop_action", action: "copy_paragraph" };
+      }
+      return { kind: "desktop_action", action: "press_keys", keys: "ctrl+c" };
+    }
+    if (/^(?:paste it into word|paste into word)$/u.test(heard)) {
+      return { kind: "desktop_action", action: "paste_into_word" };
+    }
+    if (/^(?:list|show)(?: my| the)? folders$/u.test(heard)) {
+      return { kind: "desktop_action", action: "search_folders", target: "" };
+    }
+    if (/^(?:list|show)(?: my| the)? (?:files?|documents?)$/u.test(heard)) {
+      return { kind: "desktop_action", action: "search_files", target: "" };
+    }
+    if (/^(?:undo that|undo previous edit|undo the last edit)$/u.test(heard)) {
+      return { kind: "desktop_action", action: "press_keys", keys: "ctrl+z" };
+    }
+    if (/^(?:make this professional|rewrite selected text|make selected text professional)$/u.test(heard)) {
+      return { kind: "desktop_action", action: "rewrite_selected" };
+    }
+    if (/^(?:translate this into hindi|translate selected content into hindi|translate selected text into hindi|translate this to hindi)$/u.test(heard)) {
+      return { kind: "desktop_action", action: "translate_selected" };
+    }
+    const selection = original.match(/^select text\s+(.+)$/iu);
+    if (selection?.[1]) return { kind: "desktop_action", action: "select_text", target: selection[1].trim() };
+    const typing = original.match(/^(?:type|write)\s+(.+)$/iu);
+    if (typing?.[1]) return { kind: "desktop_action", action: "type", text: typing[1].trim() };
+    const search = original.match(/^(?:find|search)(?:\s+(?:my|the|a))?\s+(?:files?|documents?)(?:\s+(?:for|named|called))?\s+(.+)$/iu)
+      || original.match(/^(?:search|find)\s+for\s+(?:my\s+)?(?:files?|documents?)\s+(.+)$/iu);
+    if (search?.[1]) return { kind: "desktop_action", action: "search_files", target: search[1].trim() };
+    const folderSearch = original.match(/^(?:find|search)(?:\s+(?:my|the|a))?\s+folders?(?:\s+(?:for|named|called))?\s+(.+)$/iu);
+    if (folderSearch?.[1]) return { kind: "desktop_action", action: "search_folders", target: folderSearch[1].trim() };
+    const open = original.match(/^open\s+file\s+(.+)$/iu);
+    if (open?.[1]) {
+      const path = open[1].trim().replace(/^["']|["']$/gu, "");
+      if (/[\\/]/u.test(path) || /^[A-Za-z]:/u.test(path)) {
+        return { kind: "desktop_action", action: "open_file", path };
+      }
+      return { kind: "desktop_action", action: "open_matching_file", target: path };
+    }
+    const openFolder = original.match(/^open\s+folder\s+(.+)$/iu);
+    if (openFolder?.[1]) {
+      const path = openFolder[1].trim().replace(/^["']|["']$/gu, "");
+      if (/[\\/]/u.test(path) || /^[A-Za-z]:/u.test(path)) {
+        return { kind: "desktop_action", action: "open_folder", path };
+      }
+      return { kind: "desktop_action", action: "open_matching_folder", target: path.replace(/^(?:named|called)\s+/iu, "") };
+    }
+    const openDocument = original.match(/^(?:open|show)(?:\s+(?:my|the))?\s+(?:document|file)(?:\s+(?:named|called))?\s+(.+)$/iu);
+    if (openDocument?.[1]) return { kind: "desktop_action", action: "open_matching_file", target: openDocument[1].trim() };
+    return null;
   }
 
   function shouldAcceptHandsFreeCommand(command, wakeActivated, options = {}) {
@@ -1249,6 +1328,7 @@
     isWithinQuietHours,
     mergeTranscriptChunks,
     normalizeCommand,
+    parseDesktopTextIntent,
     normalizeVoicePreferences,
     normalizeSpeechText,
     prepareSpeechAudio,

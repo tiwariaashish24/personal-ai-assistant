@@ -2241,12 +2241,16 @@ function Invoke-GenericType {
   $automationId = [string](Get-Param 'automationId')
   $text = [string](Get-Param 'text')
   $submit = [bool](Get-Param 'submit' $false)
+  $expectedHwnd = [int64](Get-Param 'expectedHwnd' 0)
   if ([string]::IsNullOrEmpty($text)) { throw "text is required" }
 
   $targetElement = $null
   $lookupTarget = if ($targetWin) { $targetWin } else { 'foreground' }
   $winInfo = Find-TargetWindowHandle $lookupTarget
   if (-not $winInfo) { throw "No active or matching window found" }
+  if ($expectedHwnd -gt 0 -and [int64]$winInfo.hwnd -ne $expectedHwnd) {
+    throw "The active application changed; dictated text was not entered"
+  }
   if ($targetWin) {
     [void][LisaWin32]::ForceForeground([IntPtr][int64]$winInfo.hwnd)
     Start-Sleep -Milliseconds 120
@@ -2271,9 +2275,42 @@ function Invoke-GenericType {
   } else {
     try { $targetElement = [System.Windows.Automation.AutomationElement]::FocusedElement } catch {}
   }
+  if ($expectedHwnd -gt 0) {
+    if (-not $targetElement) { throw "No accessible text input has keyboard focus; dictated text was not entered" }
+    try {
+      $controlHwnd = [int64]$targetElement.Current.NativeWindowHandle
+      if ($controlHwnd -gt 0 -and $controlHwnd -ne $expectedHwnd) {
+        throw "The focused text field belongs to a different application; dictated text was not entered"
+      }
+      $controlName = [string]$targetElement.Current.ControlType.ProgrammaticName
+      if ($controlName -notmatch 'Edit|Document|ComboBox') {
+        throw "The focused control is not an editable text field; dictated text was not entered"
+      }
+      if (-not $targetElement.Current.HasKeyboardFocus) {
+        throw "The text field is not focused; dictated text was not entered"
+      }
+    } catch {
+      throw "The focused text field could not be verified; dictated text was not entered"
+    }
+  }
   $before = if ($targetElement) { Get-ElementValue $targetElement } else { '' }
   Start-Sleep -Milliseconds 100
-  [LisaWin32]::SendUnicodeText($text)
+  if ($expectedHwnd -gt 0 -and [int64][LisaWin32]::GetForegroundWindow() -ne $expectedHwnd) {
+    throw "The active application changed; dictated text was not entered"
+  }
+  if ($expectedHwnd -gt 0) {
+    try {
+      $focusedNow = [System.Windows.Automation.AutomationElement]::FocusedElement
+      $originalRuntimeId = (($targetElement.GetRuntimeId() | ForEach-Object { [string]$_ }) -join ',')
+      $currentRuntimeId = if ($focusedNow) { (($focusedNow.GetRuntimeId() | ForEach-Object { [string]$_ }) -join ',') } else { '' }
+      if ($currentRuntimeId -ne $originalRuntimeId) { throw "The focused text field changed; dictated text was not entered" }
+    } catch {
+      throw "The focused text field changed; dictated text was not entered"
+    }
+  }
+  # Foreground voice typing uses Shift+Enter for line breaks so a transcript
+  # containing a newline can never submit a chat or mail message.
+  [LisaWin32]::SendUnicodeText($text, ($expectedHwnd -gt 0))
   if ($submit) {
     Start-Sleep -Milliseconds 60
     [LisaWin32]::SendKeyCombo(@(0x0D))
@@ -2975,6 +3012,10 @@ try {
       }
       'press_keys' {
         $winTarget = [string](Get-Param 'window')
+        $expectedHwnd = [int64](Get-Param 'expectedHwnd' 0)
+        if ($expectedHwnd -gt 0 -and [int64][LisaWin32]::GetForegroundWindow() -ne $expectedHwnd) {
+          throw "The active application changed; shortcut was not sent"
+        }
         if ($winTarget) {
           $winInfo = Find-TargetWindowHandle $winTarget
           if ($winInfo) { [void][LisaWin32]::ForceForeground([IntPtr][int64]$winInfo.hwnd); Start-Sleep -Milliseconds 80 }
@@ -2993,6 +3034,9 @@ try {
           }
         }
         if ($vkList.Count -eq 0) { throw "No valid virtual keys supplied" }
+        if ($expectedHwnd -gt 0 -and [int64][LisaWin32]::GetForegroundWindow() -ne $expectedHwnd) {
+          throw "The active application changed; shortcut was not sent"
+        }
         [LisaWin32]::SendKeyCombo($vkList.ToArray([uint16]))
         $script:Response.pressed = $true
       }
