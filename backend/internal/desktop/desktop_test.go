@@ -317,6 +317,38 @@ func TestSemanticUIAutomationContracts(t *testing.T) {
 	}
 }
 
+func TestForegroundDictationPassesExpectedHWNDWithoutSubmit(t *testing.T) {
+	runner := &fakeRunner{responses: map[string]map[string]any{
+		"generic/type": {"ok": true, "typed": float64(5), "method": "send_input", "verified": true},
+	}}
+	client := NewClientWithRunner(runner)
+	result, err := client.TypeTextForeground(context.Background(), "hello", 1234)
+	if err != nil || !result.Verified {
+		t.Fatalf("foreground type = %+v, err=%v", result, err)
+	}
+	params := runner.params["generic/type"]
+	if params["expectedHwnd"] != int64(1234) || params["submit"] != false {
+		t.Fatalf("foreground guard or non-submit setting missing: %#v", params)
+	}
+	if _, err := client.TypeTextForeground(context.Background(), "hello", 0); err == nil {
+		t.Fatal("expected a foreground handle to be required")
+	}
+}
+
+func TestForegroundShortcutPassesExpectedHWND(t *testing.T) {
+	runner := &fakeRunner{responses: map[string]map[string]any{
+		"generic/press_keys": {"ok": true, "pressed": true},
+	}}
+	client := NewClientWithRunner(runner)
+	if err := client.PressKeysForeground(context.Background(), "ctrl+v", 77); err != nil {
+		t.Fatal(err)
+	}
+	params := runner.params["generic/press_keys"]
+	if params["expectedHwnd"] != int64(77) || params["keys"] != "ctrl+v" {
+		t.Fatalf("foreground shortcut params = %#v", params)
+	}
+}
+
 func TestClickElementDoesNotRetryAfterAnActionError(t *testing.T) {
 	runner := &fakeRunner{responses: map[string]map[string]any{
 		"generic/click": {"ok": false, "error": "UIA_ACTION_OUTCOME_UNKNOWN: inspect before retrying"},
