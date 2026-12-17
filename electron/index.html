@@ -369,6 +369,7 @@
                 <span id="permission-badge" class="telemetry-badge is-perm" hidden>Permission Required</span>
               </div>
               <p id="live-transcript" class="live-transcript">Listening for voice commands…</p>
+              <p id="app-dictation-status" class="app-dictation-status" role="status" aria-live="polite" hidden></p>
               <div class="recognized-transcript" aria-live="polite">
                 <span class="recognized-transcript-label">LAST HEARD</span>
                 <output id="recognized-transcript">Waiting for speech…</output>
@@ -388,6 +389,7 @@
               </button>
               <button id="mute-button" class="mute-button" type="button">Mute mic</button>
               <button id="dictation-button" class="mute-button" type="button">Dictation</button>
+                <button id="app-dictation-button" class="mute-button" type="button" aria-pressed="false">Type to app</button>
               <button id="stop-all-button" class="mute-button stop-all-button" type="button">Stop all</button>
             </div>
           </div>
