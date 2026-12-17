@@ -2,6 +2,8 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("lisa", {
   executeCommand: (command, stream = false, options = {}) => ipcRenderer.invoke("lisa:execute", command, stream, options),
+  desktopVoiceAction: (action, payload = {}) => ipcRenderer.invoke("lisa:desktop-voice-action", action, payload),
+  executeDesktopTextIntent: (intent, expectedWindow) => ipcRenderer.invoke("lisa:desktop-text-intent", intent, expectedWindow),
   cancelAll: () => ipcRenderer.invoke("lisa:cancel-all"),
   clearConversation: () => ipcRenderer.invoke("lisa:clear-conversation"),
   getIntegrations: () => ipcRenderer.invoke("lisa:integrations"),

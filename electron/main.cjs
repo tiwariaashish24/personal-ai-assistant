@@ -10,6 +10,7 @@ const { ShrutiProvider } = require("./shruti-provider.cjs");
 const { GeminiLiveBridge } = require("./gemini-live.cjs");
 const { mayExposePrivateContent } = require("./content-disclosure.cjs");
 const voiceCore = require("./voice-core.js");
+const { createDesktopTextIntentDeduper, validateDesktopTextIntent } = require("./desktop-text-intent.cjs");
 const { appendVoiceDiagnostic } = require("./voice-diagnostics.cjs");
 const screenVision = require("./screen-vision.cjs");
 const { geminiLiveModelSupportsImages } = screenVision;
@@ -261,16 +262,24 @@ function ensureGeminiBridge() {
           return "Screen observation stopped.";
         }
         const documentDisclosure = Boolean(activeSharedDocumentId && isDocumentReferenceQuestion(command));
-        if (mayExposePrivateContent(command) || documentDisclosure) {
+        const wake = voiceCore.extractWakeCommand(command);
+        const desktopIntent = voiceCore.parseDesktopTextIntent(wake.activated ? wake.command : command);
+        const fileSearchDisclosure = desktopIntent?.kind === "desktop_action" && ["search_files", "search_folders"].includes(desktopIntent.action);
+        const privateReadDisclosure = !desktopIntent && mayExposePrivateContent(command);
+        if (privateReadDisclosure || fileSearchDisclosure || documentDisclosure) {
           if (!mainWindow || mainWindow.isDestroyed()) {
             return "Cancelled. LISA could not ask permission to share private application content, so it did not read it.";
           }
           const approval = await dialog.showMessageBox(mainWindow, {
             type: "warning",
             title: "Share private content with Gemini?",
-            message: documentDisclosure ? "Use the selected document to answer this request through Gemini?" : "This request may read private content from an app, file, screen, or clipboard.",
+            message: documentDisclosure
+              ? "Use the selected document to answer this request through Gemini?"
+              : fileSearchDisclosure ? "Share matching file or folder names and locations with Gemini?" : "This request may read private content from an app, file, screen, or clipboard.",
             detail: documentDisclosure
               ? "LISA will retrieve relevant sections locally and answer with the local model, then return that answer to Gemini so it can speak. This may reveal document information. Cancel to keep the document and answer on this device."
+              : fileSearchDisclosure
+                ? "LISA searches locally in folders where file reading is allowed. Matching file or folder names and paths will be returned to Gemini so it can answer."
               : "If you continue, LISA will send the retrieved content to Gemini to answer your request. Choose Cancel to keep it on this device.",
             buttons: ["Cancel", "Share with Gemini"],
             defaultId: 0,
@@ -281,7 +290,9 @@ function ensureGeminiBridge() {
             return "Cancelled. No private application content was read or shared.";
           }
         }
-        const result = await executeCommand(command, false, { spoken: true });
+        const result = desktopIntent
+          ? await executeDesktopTextIntent(desktopIntent)
+          : await executeCommand(command, false, { spoken: true });
         return result?.output || "Command completed.";
       },
     });
@@ -2237,6 +2248,131 @@ async function executeCommand(command, stream = false, options = {}) {
   return confirmedResult;
 }
 
+async function executeDesktopVoiceAction(action, details = {}) {
+  const allowed = new Set(["active_window", "type", "press_keys", "select_text", "rewrite_selected", "translate_selected", "search_files", "search_folders", "open_matching_file", "open_matching_folder", "open_file", "open_folder"]);
+  if (!allowed.has(action) || !details || typeof details !== "object" || Array.isArray(details)) {
+    throw new Error("Unsupported desktop text action.");
+  }
+  const foregroundBoundActions = new Set(["type", "press_keys", "select_text", "rewrite_selected", "translate_selected"]);
+  if (foregroundBoundActions.has(action) && !details.expectedWindow) {
+    const active = await executeDesktopVoiceAction("active_window");
+    if (active?.error) throw new Error(active.error);
+    if (!active?.data?.hwnd) throw new Error("LISA could not verify the active application window; no text action was sent.");
+    details = { ...details, expectedWindow: active.data };
+  }
+  const operationId = randomUUID();
+  const desktopVoiceAction = { ...details, operationId, action };
+  const timeoutMs = action === "rewrite_selected" || action === "translate_selected" ? 90_000 : 30_000;
+  const request = { desktopVoiceAction };
+  const result = await sendAssistantRequest(request, undefined, timeoutMs);
+  if (!result.confirmation) {
+    if (result.error) throw new Error(result.error);
+    return result;
+  }
+
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("lisa:task-event", {
+      id: `confirm-${operationId}`,
+      command: result.confirmation,
+      status: "permission_required",
+    });
+  }
+  const confirmation = await dialog.showMessageBox(mainWindow, {
+    type: "warning",
+    title: "Confirm LISA text action",
+    message: result.confirmation,
+    detail: "LISA will only act on the current selection and active application described above.",
+    buttons: ["Cancel", "Confirm"],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  });
+  if (confirmation.response !== 1) {
+    await sendAssistantRequest({
+      command: `desktop-voice-action:${operationId}`,
+      cancelConfirmation: true,
+    });
+    return { output: "Cancelled. No changes were made." };
+  }
+  const approved = await sendAssistantRequest({ desktopVoiceAction, confirmed: true }, undefined, timeoutMs);
+  if (approved.error) throw new Error(approved.error);
+  return approved;
+}
+
+const isDuplicateDesktopTextIntent = createDesktopTextIntentDeduper();
+
+async function executeDesktopTextIntent(rawIntent, requestedWindow) {
+  const intent = validateDesktopTextIntent(rawIntent);
+  const readOnlyFileSearch = intent.action === "search_files" || intent.action === "search_folders";
+  const foregroundAction = ["delete_last_word", "copy_paragraph", "press_keys", "rewrite_selected", "translate_selected", "select_text", "type"].includes(intent.action);
+  let expectedWindow = requestedWindow;
+  if (intent.kind === "desktop_action" && foregroundAction && !expectedWindow) {
+    const active = await executeDesktopVoiceAction("active_window");
+    expectedWindow = active?.data;
+    if (active?.error || !expectedWindow?.hwnd) {
+      throw new Error(active?.error || "LISA could not verify the active application window; no text action was sent.");
+    }
+  }
+  const dedupeKey = expectedWindow?.hwnd
+    ? { ...intent, targetWindow: { hwnd: expectedWindow.hwnd, pid: expectedWindow.pid || 0 } }
+    : intent;
+  if (intent.kind === "desktop_action" && !readOnlyFileSearch && isDuplicateDesktopTextIntent(dedupeKey)) {
+    return { output: "Duplicate voice action ignored; no second edit was sent." };
+  }
+  if (intent.kind === "start_dictation") {
+    if (intent.app) {
+      await executeCommand(`open ${intent.app}`, false, { skipDedup: true });
+      await new Promise((resolve) => setTimeout(resolve, 450));
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("lisa:voice-action", { type: "start-app-dictation" });
+    }
+    return { output: "Starting local voice dictation in the foreground application." };
+  }
+  if (intent.kind === "stop_dictation") {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("lisa:voice-action", { type: "stop-app-dictation" });
+    }
+    return { output: "Stopping app dictation." };
+  }
+  if (intent.kind !== "desktop_action") throw new Error("Unsupported desktop text intent.");
+
+  if (intent.action === "copy_paragraph") {
+    const selected = await executeDesktopVoiceAction("press_keys", { keys: "ctrl+shift+up", expectedWindow });
+    if (selected?.error) throw new Error(selected.error);
+    return executeDesktopVoiceAction("press_keys", { keys: "ctrl+c", expectedWindow });
+  }
+
+  if (intent.action === "delete_last_word") {
+    const selected = await executeDesktopVoiceAction("press_keys", { keys: "ctrl+shift+left", expectedWindow });
+    if (selected?.error) throw new Error(selected.error);
+    return executeDesktopVoiceAction("press_keys", { keys: "backspace", expectedWindow });
+  }
+  if (intent.action === "paste_into_word") {
+    await executeCommand("open word", false, { skipDedup: true });
+    const deadline = Date.now() + 10_000;
+    let target;
+    while (Date.now() < deadline) {
+      const active = await executeDesktopVoiceAction("active_window");
+      target = active?.data;
+      if (target && (/winword/i.test(target.process || "") || /\bword\b/i.test(target.title || ""))) break;
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    }
+    if (!target || !(/winword/i.test(target.process || "") || /\bword\b/i.test(target.title || ""))) {
+      throw new Error("Microsoft Word did not become the active window; nothing was pasted.");
+    }
+    return executeDesktopVoiceAction("press_keys", { keys: "ctrl+v", expectedWindow: target });
+  }
+  const details = {};
+  for (const key of ["text", "keys", "target", "path"]) {
+    if (typeof intent[key] === "string") details[key] = intent[key];
+  }
+  if (expectedWindow && typeof expectedWindow === "object" && Number.isFinite(expectedWindow.hwnd)) {
+    details.expectedWindow = expectedWindow;
+  }
+  return executeDesktopVoiceAction(intent.action, details);
+}
+
 function publishScreenGuidanceContext(result) {
   const context = result?.data?.screenGuidance;
   if (!context || !mainWindow || mainWindow.isDestroyed()) return;
@@ -2355,6 +2491,18 @@ function registerIPC() {
       throw new Error("Untrusted command request.");
     }
     return executeCommand(command, stream, options);
+  });
+  ipcMain.handle("lisa:desktop-voice-action", (event, action, details) => {
+    if (!isTrustedWindow(event)) {
+      throw new Error("Untrusted desktop text action.");
+    }
+    return executeDesktopVoiceAction(action, details);
+  });
+  ipcMain.handle("lisa:desktop-text-intent", (event, intent, expectedWindow) => {
+    if (!isTrustedWindow(event)) {
+      throw new Error("Untrusted desktop text intent.");
+    }
+    return executeDesktopTextIntent(intent, expectedWindow);
   });
   ipcMain.handle("lisa:cancel-all", (event) => {
     if (!isTrustedWindow(event)) {
