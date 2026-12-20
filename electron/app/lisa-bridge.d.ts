@@ -54,6 +54,11 @@ declare global {
   interface Window {
     lisa: {
       getAgentDashboard: () => Promise<AgentDashboardResponse>;
+      getMemoryGraph: (query?: string) => Promise<{data?: unknown;error?:string}>;
+      saveMemoryNode: (node: Record<string,unknown>) => Promise<{data?:unknown;error?:string}>;
+      saveMemoryEdge: (edge: Record<string,unknown>) => Promise<{data?:unknown;error?:string}>;
+      deleteMemoryNode: (id: string) => Promise<{error?:string}>;
+      getRelatedMemories: (id: string) => Promise<{data?:unknown;error?:string}>;
       cancelAgentTask: (taskId: string) => Promise<AgentDashboardResponse>;
       onTaskEvent?: (listener: (task: { id: string; status: string }) => void) => () => void;
     };
