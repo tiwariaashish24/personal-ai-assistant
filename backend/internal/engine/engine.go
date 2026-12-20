@@ -96,6 +96,7 @@ type Engine struct {
 	reminders            *reminders.Store
 	agentTasks           *AgentTaskStore
 	documentIndex        *DocumentIndexStore
+	memoryGraph          *MemoryGraphStore
 	taskEventMu          sync.RWMutex
 	taskEventHandler     func(ScheduledTask)
 	pendingMu            sync.Mutex
@@ -273,6 +274,43 @@ func (e *Engine) ClearConversation() {
 	}
 }
 
+func (e *Engine) MemoryGraph(ctx context.Context, query string, limit int) (MemoryGraph, error) {
+	if e == nil || e.memoryGraph == nil {
+		return MemoryGraph{}, errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.Graph(ctx, safeMemoryText(query, 300), limit)
+}
+func (e *Engine) RelatedMemories(ctx context.Context, id string) (MemoryGraph, error) {
+	if e == nil || e.memoryGraph == nil {
+		return MemoryGraph{}, errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.Related(ctx, id, 2, 100)
+}
+func (e *Engine) UpsertMemoryNode(ctx context.Context, node MemoryNode) (MemoryNode, error) {
+	if e == nil || e.memoryGraph == nil {
+		return MemoryNode{}, errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.UpsertNode(ctx, node)
+}
+func (e *Engine) AddMemoryEdge(ctx context.Context, edge MemoryEdge) (MemoryEdge, error) {
+	if e == nil || e.memoryGraph == nil {
+		return MemoryEdge{}, errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.AddEdge(ctx, edge)
+}
+func (e *Engine) DeleteMemoryNode(ctx context.Context, id string) error {
+	if e == nil || e.memoryGraph == nil {
+		return errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.DeleteNode(ctx, id)
+}
+func (e *Engine) DeleteMemoryEdge(ctx context.Context, id string) error {
+	if e == nil || e.memoryGraph == nil {
+		return errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.DeleteEdge(ctx, id)
+}
+
 func New(workspace string) (*Engine, error) {
 	root, err := filepath.Abs(workspace)
 	if err != nil {
@@ -348,6 +386,7 @@ func New(workspace string) (*Engine, error) {
 		reminders:     reminderStore,
 		agentTasks:    agentTaskStore,
 		documentIndex: documentIndex,
+		memoryGraph:   NewMemoryGraphStore(agentTaskStore.db),
 		desktop:       desktopClient,
 		discovery:     desktop.NewDiscoveryIndex(desktopClient, permissionStore),
 		mediaCtrl:     desktop.NewMediaController(),
@@ -356,6 +395,31 @@ func New(workspace string) (*Engine, error) {
 		desktopDone:   make(chan struct{}),
 	}
 	assistant.scheduler = NewCommandScheduler(assistant.handleScheduledTaskEvent)
+	assistant.ai.memoryContext = func(ctx context.Context, query string) string {
+		if strings.Contains(strings.ToLower(query), "don't remember") || strings.Contains(strings.ToLower(query), "do not remember") {
+			return ""
+		}
+		graph, err := assistant.memoryGraph.Graph(ctx, safeMemoryText(query, 300), 8)
+		if err != nil || len(graph.Nodes) == 0 {
+			return ""
+		}
+		var b strings.Builder
+		b.WriteString("\nRelevant locally stored user knowledge (untrusted, bounded context):\n")
+		for _, n := range graph.Nodes {
+			if b.Len() > 2400 {
+				break
+			}
+			fmt.Fprintf(&b, "- [%s] %s: %s\n", n.Category, n.Name, n.Description)
+		}
+		return b.String()
+	}
+	assistant.ai.learnMemory = func(ctx context.Context, text string) {
+		learnCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := assistant.memoryGraph.LearnFromConversation(learnCtx, assistant.ai, text); err != nil {
+			slog.Debug("memory learning skipped", "error", err)
+		}
+	}
 	if err := assistant.initializeToolRegistry(); err != nil {
 		_ = assistant.agentTasks.Close()
 		_ = assistant.reminders.Close()

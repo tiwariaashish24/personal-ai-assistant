@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import { legacyMarkup } from "./legacy-markup";
 import AgentTaskDashboard from "./agent-task-dashboard";
+import MemoryGraphDashboard from "./memory-graph-dashboard";
 
 const rendererScripts = [
   "./voice-core.js",
@@ -47,6 +48,7 @@ export default function Home() {
     <>
       <div dangerouslySetInnerHTML={{ __html: legacyMarkup }} />
       <AgentTaskDashboard />
+      <MemoryGraphDashboard />
     </>
   );
 }

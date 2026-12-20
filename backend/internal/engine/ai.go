@@ -44,6 +44,8 @@ type aiAssistant struct {
 	ollamaAutoStart bool
 	statusMu        sync.RWMutex
 	status          AIProviderStatus
+	memoryContext   func(context.Context, string) string
+	learnMemory     func(context.Context, string)
 }
 
 type AIProviderStatus struct {
@@ -415,7 +417,11 @@ func (a *aiAssistant) respondStreamingContext(
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		messages := []chatMessage{{Role: "system", Content: aiSystemPrompt + "\nScreen guidance policy: Explain visible desktop context and recommend next steps, but never click, type, or change the desktop unless the user explicitly requests that action."}}
+		systemPrompt := aiSystemPrompt + "\nScreen guidance policy: Explain visible desktop context and recommend next steps, but never click, type, or change the desktop unless the user explicitly requests that action."
+		if a.memoryContext != nil {
+			systemPrompt += a.memoryContext(ctx, input)
+		}
+		messages := []chatMessage{{Role: "system", Content: systemPrompt}}
 		for _, previousTurn := range a.history {
 			messages = append(messages, previousTurn...)
 		}
@@ -457,6 +463,9 @@ func (a *aiAssistant) respondStreamingContext(
 			}
 			turn = append(turn, chatMessage{Role: "assistant", Content: reply})
 			a.history = append(a.history, turn)
+			if a.learnMemory != nil {
+				a.learnMemory(ctx, input)
+			}
 			if len(a.history) > maxAIHistory {
 				a.history = a.history[len(a.history)-maxAIHistory:]
 			}

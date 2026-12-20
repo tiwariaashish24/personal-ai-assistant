@@ -90,6 +90,13 @@ type stdioRequest struct {
 	Command              string                     `json:"command"`
 	DesktopVoiceAction   *engine.DesktopVoiceAction `json:"desktopVoiceAction,omitempty"`
 	AgentDashboard       bool                       `json:"agentDashboard,omitempty"`
+	MemoryGraph          bool                       `json:"memoryGraph,omitempty"`
+	MemorySearch         string                     `json:"memorySearch,omitempty"`
+	MemoryNode           *engine.MemoryNode         `json:"memoryNode,omitempty"`
+	MemoryEdge           *engine.MemoryEdge         `json:"memoryEdge,omitempty"`
+	MemoryDeleteNode     string                     `json:"memoryDeleteNode,omitempty"`
+	MemoryDeleteEdge     string                     `json:"memoryDeleteEdge,omitempty"`
+	MemoryRelated        string                     `json:"memoryRelated,omitempty"`
 	CancelScheduledTask  string                     `json:"cancelScheduledTask,omitempty"`
 	ClearConversation    bool                       `json:"clearConversation,omitempty"`
 	Confirmed            bool                       `json:"confirmed,omitempty"`
@@ -168,6 +175,46 @@ func runStdio(assistant *engine.Engine) error {
 				response.Error = err.Error()
 			} else {
 				response.Data = snapshot
+			}
+		} else if request.MemoryGraph || request.MemorySearch != "" {
+			graph, err := assistant.MemoryGraph(context.Background(), request.MemorySearch, 200)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = graph
+			}
+		} else if request.MemoryRelated != "" {
+			graph, err := assistant.RelatedMemories(context.Background(), request.MemoryRelated)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = graph
+			}
+		} else if request.MemoryNode != nil {
+			node, err := assistant.UpsertMemoryNode(context.Background(), *request.MemoryNode)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = node
+			}
+		} else if request.MemoryEdge != nil {
+			edge, err := assistant.AddMemoryEdge(context.Background(), *request.MemoryEdge)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = edge
+			}
+		} else if request.MemoryDeleteNode != "" || request.MemoryDeleteEdge != "" {
+			var err error
+			if request.MemoryDeleteNode != "" {
+				err = assistant.DeleteMemoryNode(context.Background(), request.MemoryDeleteNode)
+			} else {
+				err = assistant.DeleteMemoryEdge(context.Background(), request.MemoryDeleteEdge)
+			}
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Output = "Memory graph updated."
 			}
 		} else if request.CancelScheduledTask != "" {
 			if err := assistant.CancelScheduledTask(request.CancelScheduledTask); err != nil {
