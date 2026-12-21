@@ -781,3 +781,35 @@ test("Shruti benchmark computes Unicode-aware word and character error rates", (
   assert.equal(error.wer, 0.5);
   assert.ok(error.cer > 0);
 });
+
+test("hands-free voice gating accepts natural-language personal memory commands", () => {
+  const { shouldAcceptHandsFreeCommand } = require("./voice-core.js");
+  for (const cmd of [
+    "Remember that I prefer Rust for systems programming",
+    "Remember this: I am building Project Nova",
+    "What do you know about me?",
+    "Show my profile",
+    "Show my skills",
+    "Show my projects",
+    "Show previous decisions",
+    "What did we discuss about my project Nova?",
+    "Update my information: Nova to distributed desktop agent",
+    "Correct this memory: Nova to local desktop agent",
+    "Forget this information: Nova",
+    "Show everything connected to Nova",
+    "Pending memory approvals",
+    "Approve memory abc-123",
+    "Reject memory abc-123",
+  ]) {
+    assert.equal(
+      shouldAcceptHandsFreeCommand(cmd, false, { requireWakeTrigger: false, communicationMode: "one-way" }),
+      true,
+      `expected one-way hands-free voice gating to accept: ${cmd}`,
+    );
+  }
+  // Casual non-command chatter must still be ignored
+  assert.equal(
+    shouldAcceptHandsFreeCommand("yeah I had lunch earlier today", false, { requireWakeTrigger: false, communicationMode: "one-way" }),
+    false,
+  );
+});
