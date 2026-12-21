@@ -90,14 +90,54 @@ type stdioRequest struct {
 	Command              string                     `json:"command"`
 	DesktopVoiceAction   *engine.DesktopVoiceAction `json:"desktopVoiceAction,omitempty"`
 	AgentDashboard       bool                       `json:"agentDashboard,omitempty"`
-	MemoryGraph          bool                       `json:"memoryGraph,omitempty"`
-	MemorySearch         string                     `json:"memorySearch,omitempty"`
-	MemoryNode           *engine.MemoryNode         `json:"memoryNode,omitempty"`
-	MemoryEdge           *engine.MemoryEdge         `json:"memoryEdge,omitempty"`
-	MemoryDeleteNode     string                     `json:"memoryDeleteNode,omitempty"`
-	MemoryDeleteEdge     string                     `json:"memoryDeleteEdge,omitempty"`
-	MemoryRelated        string                     `json:"memoryRelated,omitempty"`
-	CancelScheduledTask  string                     `json:"cancelScheduledTask,omitempty"`
+	MemoryGraph              bool                   `json:"memoryGraph,omitempty"`
+	MemoryDashboard          bool                   `json:"memoryDashboard,omitempty"`
+	MemorySearch             string                 `json:"memorySearch,omitempty"`
+	MemoryNode               *engine.MemoryNode     `json:"memoryNode,omitempty"`
+	MemoryNodeDetails        string                 `json:"memoryNodeDetails,omitempty"`
+	MemoryEdge               *engine.MemoryEdge     `json:"memoryEdge,omitempty"`
+	MemoryEdgeUpdate         *engine.MemoryEdge     `json:"memoryEdgeUpdate,omitempty"`
+	MemoryDeleteNode         string                 `json:"memoryDeleteNode,omitempty"`
+	MemoryDeleteEdge         string                 `json:"memoryDeleteEdge,omitempty"`
+	MemoryDeleteAll          bool                   `json:"memoryDeleteAll,omitempty"`
+	MemoryRelated            string                 `json:"memoryRelated,omitempty"`
+	MemorySettingsGet        bool                   `json:"memorySettingsGet,omitempty"`
+	MemorySettingsSet        *engine.MemorySettings `json:"memorySettingsSet,omitempty"`
+	MemoryPendingList        bool                   `json:"memoryPendingList,omitempty"`
+	MemoryPendingApprove     string                 `json:"memoryPendingApprove,omitempty"`
+	MemoryPendingReject      string                 `json:"memoryPendingReject,omitempty"`
+	MemoryConflictsList      bool                   `json:"memoryConflictsList,omitempty"`
+	MemoryConflictResolve    *memoryConflictResolve `json:"memoryConflictResolve,omitempty"`
+	MemoryBackfillEmbeddings   bool                        `json:"memoryBackfillEmbeddings,omitempty"`
+	MemoryEpisodesList         bool                        `json:"memoryEpisodesList,omitempty"`
+	MemoryEpisodeKind          string                      `json:"memoryEpisodeKind,omitempty"`
+	MemoryEpisodeSave          *engine.MemoryEpisode       `json:"memoryEpisodeSave,omitempty"`
+	MemoryEpisodeDelete        string                      `json:"memoryEpisodeDelete,omitempty"`
+	MemoryRoutinesList         bool                        `json:"memoryRoutinesList,omitempty"`
+	MemoryRoutineSet           *memoryRoutineSetReq        `json:"memoryRoutineSet,omitempty"`
+	MemoryRoutineDelete        string                      `json:"memoryRoutineDelete,omitempty"`
+	MemorySuggestionsList      bool                        `json:"memorySuggestionsList,omitempty"`
+	MemorySuggestionResolve    *memorySuggestionResolveReq `json:"memorySuggestionResolve,omitempty"`
+	MemoryDailyBriefing        bool                        `json:"memoryDailyBriefing,omitempty"`
+	MemoryConsolidate          bool                        `json:"memoryConsolidate,omitempty"`
+	MemoryConsolidationRuns    bool                        `json:"memoryConsolidationRuns,omitempty"`
+	MemoryProactiveSettingsGet bool                        `json:"memoryProactiveSettingsGet,omitempty"`
+	MemoryProactiveSettingsSet *engine.ProactiveSettings   `json:"memoryProactiveSettingsSet,omitempty"`
+	MemoryExplainSearch        string                      `json:"memoryExplainSearch,omitempty"`
+	MemoryBackupExport         string                      `json:"memoryBackupExport,omitempty"`
+	MemoryBackupRestore        *memoryBackupRestoreReq     `json:"memoryBackupRestore,omitempty"`
+	MemoryProfileGet           bool                        `json:"memoryProfileGet,omitempty"`
+	MemoryProfileSet           *engine.UserProfile         `json:"memoryProfileSet,omitempty"`
+	MemoryCheckpointsList      bool                        `json:"memoryCheckpointsList,omitempty"`
+	MemoryCheckpointSave       *engine.ProjectCheckpoint   `json:"memoryCheckpointSave,omitempty"`
+	MemoryCheckpointDelete     string                      `json:"memoryCheckpointDelete,omitempty"`
+	MemorySummariesList        bool                        `json:"memorySummariesList,omitempty"`
+	MemorySummaryDelete        string                      `json:"memorySummaryDelete,omitempty"`
+	MemoryCategoryControlsGet  bool                        `json:"memoryCategoryControlsGet,omitempty"`
+	MemoryCategoryControlSet   *memoryCategoryControlReq   `json:"memoryCategoryControlSet,omitempty"`
+	MemoryTemporarySet         *bool                       `json:"memoryTemporarySet,omitempty"`
+	MemoryDiagnosticsGet       bool                        `json:"memoryDiagnosticsGet,omitempty"`
+	CancelScheduledTask      string                 `json:"cancelScheduledTask,omitempty"`
 	ClearConversation    bool                       `json:"clearConversation,omitempty"`
 	Confirmed            bool                       `json:"confirmed,omitempty"`
 	CancelConfirmation   bool                       `json:"cancelConfirmation,omitempty"`
@@ -116,6 +156,35 @@ type stdioRequest struct {
 	DocumentSearchQuery  string                     `json:"documentSearchQuery,omitempty"`
 	RemoveDocumentIndex  string                     `json:"removeDocumentIndex,omitempty"`
 	ClearDocumentIndexes bool                       `json:"clearDocumentIndexes,omitempty"`
+}
+
+type memoryConflictResolve struct {
+	ID         string `json:"id"`
+	Resolution string `json:"resolution"`
+}
+
+type memoryRoutineSetReq struct {
+	ID        string `json:"id"`
+	Confirmed bool   `json:"confirmed"`
+	Enabled   bool   `json:"enabled"`
+}
+
+type memorySuggestionResolveReq struct {
+	ID            string `json:"id"`
+	Action        string `json:"action"`
+	SnoozeMinutes int    `json:"snoozeMinutes"`
+}
+
+type memoryBackupRestoreReq struct {
+	Backup     engine.EncryptedMemoryBackup `json:"backup"`
+	Passphrase string                       `json:"passphrase"`
+	Replace    bool                         `json:"replace"`
+	Confirmed  bool                         `json:"confirmed"`
+}
+
+type memoryCategoryControlReq struct {
+	Category string `json:"category"`
+	Enabled  bool   `json:"enabled"`
 }
 
 type stdioResponse struct {
@@ -176,12 +245,26 @@ func runStdio(assistant *engine.Engine) error {
 			} else {
 				response.Data = snapshot
 			}
+		} else if request.MemoryDashboard {
+			dashboard, err := assistant.MemoryDashboard(context.Background(), request.MemorySearch, 300)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = dashboard
+			}
 		} else if request.MemoryGraph || request.MemorySearch != "" {
 			graph, err := assistant.MemoryGraph(context.Background(), request.MemorySearch, 200)
 			if err != nil {
 				response.Error = err.Error()
 			} else {
 				response.Data = graph
+			}
+		} else if request.MemoryNodeDetails != "" {
+			details, err := assistant.MemoryNodeDetails(context.Background(), request.MemoryNodeDetails)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = details
 			}
 		} else if request.MemoryRelated != "" {
 			graph, err := assistant.RelatedMemories(context.Background(), request.MemoryRelated)
@@ -204,6 +287,19 @@ func runStdio(assistant *engine.Engine) error {
 			} else {
 				response.Data = edge
 			}
+		} else if request.MemoryEdgeUpdate != nil {
+			edge, err := assistant.UpdateMemoryEdge(context.Background(), *request.MemoryEdgeUpdate)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = edge
+			}
+		} else if request.MemoryDeleteAll {
+			if err := assistant.DeleteAllMemories(context.Background()); err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Output = "All memories cleared."
+			}
 		} else if request.MemoryDeleteNode != "" || request.MemoryDeleteEdge != "" {
 			var err error
 			if request.MemoryDeleteNode != "" {
@@ -216,6 +312,233 @@ func runStdio(assistant *engine.Engine) error {
 			} else {
 				response.Output = "Memory graph updated."
 			}
+		} else if request.MemorySettingsGet {
+			settings, err := assistant.GetMemorySettings(context.Background())
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = settings
+			}
+		} else if request.MemorySettingsSet != nil {
+			settings, err := assistant.UpdateMemorySettings(context.Background(), *request.MemorySettingsSet)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = settings
+			}
+		} else if request.MemoryPendingList {
+			items, err := assistant.ListPendingMemories(context.Background())
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = items
+			}
+		} else if request.MemoryPendingApprove != "" {
+			saved, err := assistant.ApprovePendingMemory(context.Background(), request.MemoryPendingApprove)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = saved
+			}
+		} else if request.MemoryPendingReject != "" {
+			if err := assistant.RejectPendingMemory(context.Background(), request.MemoryPendingReject); err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Output = "Pending memory rejected."
+			}
+		} else if request.MemoryConflictsList {
+			conflicts, err := assistant.ListMemoryConflicts(context.Background(), true)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = conflicts
+			}
+		} else if request.MemoryConflictResolve != nil {
+			saved, err := assistant.ResolveMemoryConflict(context.Background(), request.MemoryConflictResolve.ID, request.MemoryConflictResolve.Resolution)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = saved
+			}
+		} else if request.MemoryBackfillEmbeddings {
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			updated, err := assistant.BackfillMemoryEmbeddings(ctx, 200)
+			cancel()
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = map[string]any{"updated": updated}
+			}
+		} else if request.MemoryEpisodesList {
+			eps, err := assistant.ListMemoryEpisodes(context.Background(), request.MemoryEpisodeKind, request.MemorySearch, 100)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = eps
+			}
+		} else if request.MemoryEpisodeSave != nil {
+			var ep engine.MemoryEpisode
+			var err error
+			if request.MemoryEpisodeSave.ID != "" {
+				ep, err = assistant.UpdateMemoryEpisode(context.Background(), *request.MemoryEpisodeSave)
+			} else {
+				ep, err = assistant.RecordMemoryEpisode(context.Background(), *request.MemoryEpisodeSave)
+			}
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = ep
+			}
+		} else if request.MemoryEpisodeDelete != "" {
+			if err := assistant.DeleteMemoryEpisode(context.Background(), request.MemoryEpisodeDelete); err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Output = "Episode deleted."
+			}
+		} else if request.MemoryRoutinesList {
+			items, err := assistant.ListMemoryRoutines(context.Background())
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = items
+			}
+		} else if request.MemoryRoutineSet != nil {
+			r, err := assistant.SetMemoryRoutineState(context.Background(), request.MemoryRoutineSet.ID, request.MemoryRoutineSet.Confirmed, request.MemoryRoutineSet.Enabled)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = r
+			}
+		} else if request.MemoryRoutineDelete != "" {
+			if err := assistant.DeleteMemoryRoutine(context.Background(), request.MemoryRoutineDelete); err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Output = "Routine deleted."
+			}
+		} else if request.MemorySuggestionsList {
+			items, err := assistant.GenerateProactiveSuggestions(context.Background())
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = items
+			}
+		} else if request.MemorySuggestionResolve != nil {
+			sg, err := assistant.ResolveMemorySuggestion(context.Background(), request.MemorySuggestionResolve.ID, request.MemorySuggestionResolve.Action, request.MemorySuggestionResolve.SnoozeMinutes)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = sg
+			}
+		} else if request.MemoryDailyBriefing {
+			b, err := assistant.GenerateDailyBriefing(context.Background())
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = b
+			}
+		} else if request.MemoryConsolidate {
+			run, err := assistant.RunMemoryConsolidation(context.Background())
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = run
+			}
+		} else if request.MemoryConsolidationRuns {
+			runs, err := assistant.ListMemoryConsolidationRuns(context.Background(), 15)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = runs
+			}
+		} else if request.MemoryProactiveSettingsGet {
+			response.Data = assistant.GetProactiveSettings(context.Background())
+		} else if request.MemoryProactiveSettingsSet != nil {
+			st, err := assistant.UpdateProactiveSettings(context.Background(), *request.MemoryProactiveSettingsSet)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = st
+			}
+		} else if request.MemoryExplainSearch != "" {
+			items, err := assistant.ExplainMemorySearch(context.Background(), request.MemoryExplainSearch, 10)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = items
+			}
+		} else if request.MemoryBackupExport != "" {
+			bk, err := assistant.ExportMemoryBackup(context.Background(), request.MemoryBackupExport)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = bk
+			}
+		} else if request.MemoryBackupRestore != nil {
+			counts, err := assistant.RestoreMemoryBackup(context.Background(), request.MemoryBackupRestore.Backup, request.MemoryBackupRestore.Passphrase, request.MemoryBackupRestore.Replace, request.MemoryBackupRestore.Confirmed)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = counts
+			}
+		} else if request.MemoryProfileGet {
+			p, err := assistant.GetUserProfile(context.Background())
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = p
+			}
+		} else if request.MemoryProfileSet != nil {
+			p, err := assistant.UpdateUserProfile(context.Background(), *request.MemoryProfileSet)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = p
+			}
+		} else if request.MemoryCheckpointsList {
+			items, err := assistant.ListProjectCheckpoints(context.Background())
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = items
+			}
+		} else if request.MemoryCheckpointSave != nil {
+			cp, err := assistant.UpsertProjectCheckpoint(context.Background(), *request.MemoryCheckpointSave)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = cp
+			}
+		} else if request.MemoryCheckpointDelete != "" {
+			if err := assistant.DeleteProjectCheckpoint(context.Background(), request.MemoryCheckpointDelete); err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Output = "Project checkpoint deleted."
+			}
+		} else if request.MemorySummariesList {
+			items, err := assistant.ListConversationSummaries(context.Background())
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = items
+			}
+		} else if request.MemorySummaryDelete != "" {
+			if err := assistant.DeleteConversationSummary(context.Background(), request.MemorySummaryDelete); err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Output = "Conversation summary deleted."
+			}
+		} else if request.MemoryCategoryControlsGet {
+			response.Data = assistant.GetMemoryCategoryControls(context.Background())
+		} else if request.MemoryCategoryControlSet != nil {
+			if err := assistant.SetMemoryCategoryEnabled(context.Background(), request.MemoryCategoryControlSet.Category, request.MemoryCategoryControlSet.Enabled); err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = assistant.GetMemoryCategoryControls(context.Background())
+			}
+		} else if request.MemoryTemporarySet != nil {
+			response.Data = map[string]any{"temporaryMode": assistant.SetTemporaryConversation(*request.MemoryTemporarySet)}
+		} else if request.MemoryDiagnosticsGet {
+			response.Data = assistant.MemoryDiagnosticsSnapshot(context.Background())
 		} else if request.CancelScheduledTask != "" {
 			if err := assistant.CancelScheduledTask(request.CancelScheduledTask); err != nil {
 				response.Error = err.Error()

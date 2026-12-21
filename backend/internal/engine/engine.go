@@ -97,6 +97,7 @@ type Engine struct {
 	agentTasks           *AgentTaskStore
 	documentIndex        *DocumentIndexStore
 	memoryGraph          *MemoryGraphStore
+	memoryOrchestrator   *MemoryOrchestrator
 	taskEventMu          sync.RWMutex
 	taskEventHandler     func(ScheduledTask)
 	pendingMu            sync.Mutex
@@ -115,6 +116,7 @@ type Engine struct {
 	desktopStateMu       sync.Mutex
 	desktopState         *desktopState
 	desktopDone          chan struct{}
+	proactiveCancel      context.CancelFunc
 }
 
 func (e *Engine) SetTaskEventHandler(handler func(ScheduledTask)) {
@@ -310,6 +312,237 @@ func (e *Engine) DeleteMemoryEdge(ctx context.Context, id string) error {
 	}
 	return e.memoryGraph.DeleteEdge(ctx, id)
 }
+func (e *Engine) UpdateMemoryEdge(ctx context.Context, edge MemoryEdge) (MemoryEdge, error) {
+	if e == nil || e.memoryGraph == nil {
+		return MemoryEdge{}, errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.UpdateEdge(ctx, edge)
+}
+func (e *Engine) MemoryDashboard(ctx context.Context, query string, limit int) (MemoryDashboard, error) {
+	if e == nil || e.memoryGraph == nil {
+		return MemoryDashboard{}, errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.DashboardSnapshot(ctx, safeMemoryText(query, 300), limit)
+}
+func (e *Engine) MemoryNodeDetails(ctx context.Context, id string) (MemoryNodeDetails, error) {
+	if e == nil || e.memoryGraph == nil {
+		return MemoryNodeDetails{}, errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.NodeDetails(ctx, id)
+}
+func (e *Engine) GetMemorySettings(ctx context.Context) (MemorySettings, error) {
+	if e == nil || e.memoryGraph == nil {
+		return MemorySettings{}, errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.GetSettings(ctx)
+}
+func (e *Engine) UpdateMemorySettings(ctx context.Context, settings MemorySettings) (MemorySettings, error) {
+	if e == nil || e.memoryGraph == nil {
+		return MemorySettings{}, errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.UpdateSettings(ctx, settings)
+}
+func (e *Engine) ListPendingMemories(ctx context.Context) ([]MemoryPendingItem, error) {
+	if e == nil || e.memoryGraph == nil {
+		return nil, errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.ListPending(ctx)
+}
+func (e *Engine) ApprovePendingMemory(ctx context.Context, id string) (MemoryNode, error) {
+	if e == nil || e.memoryGraph == nil {
+		return MemoryNode{}, errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.ApprovePending(ctx, id)
+}
+func (e *Engine) RejectPendingMemory(ctx context.Context, id string) error {
+	if e == nil || e.memoryGraph == nil {
+		return errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.RejectPending(ctx, id)
+}
+func (e *Engine) ListMemoryConflicts(ctx context.Context, openOnly bool) ([]MemoryConflict, error) {
+	if e == nil || e.memoryGraph == nil {
+		return nil, errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.ListConflicts(ctx, openOnly)
+}
+func (e *Engine) ResolveMemoryConflict(ctx context.Context, id, resolution string) (MemoryNode, error) {
+	if e == nil || e.memoryGraph == nil {
+		return MemoryNode{}, errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.ResolveConflict(ctx, id, resolution)
+}
+func (e *Engine) DeleteAllMemories(ctx context.Context) error {
+	if e == nil || e.memoryGraph == nil {
+		return errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.DeleteAll(ctx)
+}
+
+func (e *Engine) BackfillMemoryEmbeddings(ctx context.Context, limit int) (int, error) {
+	if e == nil || e.memoryGraph == nil {
+		return 0, errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.BackfillEmbeddings(ctx, limit)
+}
+
+func (e *Engine) RecordMemoryEpisode(ctx context.Context, ep MemoryEpisode) (MemoryEpisode, error) {
+	if e == nil || e.memoryGraph == nil {
+		return MemoryEpisode{}, errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.RecordEpisode(ctx, ep)
+}
+func (e *Engine) UpdateMemoryEpisode(ctx context.Context, ep MemoryEpisode) (MemoryEpisode, error) {
+	if e == nil || e.memoryGraph == nil {
+		return MemoryEpisode{}, errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.UpdateEpisode(ctx, ep)
+}
+func (e *Engine) DeleteMemoryEpisode(ctx context.Context, id string) error {
+	if e == nil || e.memoryGraph == nil {
+		return errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.DeleteEpisode(ctx, id)
+}
+func (e *Engine) ListMemoryEpisodes(ctx context.Context, kind, query string, limit int) ([]MemoryEpisode, error) {
+	if e == nil || e.memoryGraph == nil {
+		return nil, errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.ListEpisodes(ctx, kind, query, time.Time{}, time.Time{}, limit)
+}
+func (e *Engine) ListMemoryRoutines(ctx context.Context) ([]MemoryRoutine, error) {
+	if e == nil || e.memoryGraph == nil {
+		return nil, errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.ListRoutines(ctx, false, 1)
+}
+func (e *Engine) SetMemoryRoutineState(ctx context.Context, id string, confirmed, enabled bool) (MemoryRoutine, error) {
+	if e == nil || e.memoryGraph == nil {
+		return MemoryRoutine{}, errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.SetRoutineState(ctx, id, confirmed, enabled)
+}
+func (e *Engine) DeleteMemoryRoutine(ctx context.Context, id string) error {
+	if e == nil || e.memoryGraph == nil {
+		return errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.DeleteRoutine(ctx, id)
+}
+func (e *Engine) ExplainMemorySearch(ctx context.Context, query string, limit int) ([]MemoryExplanation, error) {
+	if e == nil || e.memoryGraph == nil {
+		return nil, errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.SearchWithExplanation(ctx, query, limit)
+}
+func (e *Engine) GetProactiveSettings(ctx context.Context) ProactiveSettings {
+	if e == nil || e.memoryGraph == nil {
+		return ProactiveSettings{}
+	}
+	return e.memoryGraph.GetProactiveSettings(ctx)
+}
+func (e *Engine) UpdateProactiveSettings(ctx context.Context, st ProactiveSettings) (ProactiveSettings, error) {
+	if e == nil || e.memoryGraph == nil {
+		return ProactiveSettings{}, errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.UpdateProactiveSettings(ctx, st)
+}
+func (e *Engine) ResolveMemorySuggestion(ctx context.Context, id, action string, snoozeMinutes int) (MemorySuggestion, error) {
+	if e == nil || e.memoryGraph == nil {
+		return MemorySuggestion{}, errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.ResolveSuggestion(ctx, id, action, snoozeMinutes)
+}
+func (e *Engine) RunMemoryConsolidation(ctx context.Context) (MemoryConsolidationRun, error) {
+	if e == nil || e.memoryGraph == nil {
+		return MemoryConsolidationRun{}, errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.RunConsolidation(ctx)
+}
+func (e *Engine) ListMemoryConsolidationRuns(ctx context.Context, limit int) ([]MemoryConsolidationRun, error) {
+	if e == nil || e.memoryGraph == nil {
+		return nil, errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.ListConsolidationRuns(ctx, limit)
+}
+func (e *Engine) ExportMemoryBackup(ctx context.Context, passphrase string) (EncryptedMemoryBackup, error) {
+	if e == nil || e.memoryGraph == nil {
+		return EncryptedMemoryBackup{}, errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.ExportEncryptedBackup(ctx, passphrase)
+}
+func (e *Engine) RestoreMemoryBackup(ctx context.Context, backup EncryptedMemoryBackup, passphrase string, replace, confirmed bool) (map[string]int, error) {
+	if e == nil || e.memoryGraph == nil {
+		return nil, errors.New("memory graph is unavailable")
+	}
+	return e.memoryGraph.RestoreEncryptedBackup(ctx, backup, passphrase, replace, confirmed)
+}
+func (e *Engine) GetUserProfile(ctx context.Context) (UserProfile, error) {
+	if e == nil || e.memoryOrchestrator == nil {
+		return UserProfile{}, errors.New("memory orchestrator is unavailable")
+	}
+	return e.memoryOrchestrator.GetProfile(ctx)
+}
+func (e *Engine) UpdateUserProfile(ctx context.Context, p UserProfile) (UserProfile, error) {
+	if e == nil || e.memoryOrchestrator == nil {
+		return UserProfile{}, errors.New("memory orchestrator is unavailable")
+	}
+	return e.memoryOrchestrator.UpdateProfile(ctx, p)
+}
+func (e *Engine) ListProjectCheckpoints(ctx context.Context) ([]ProjectCheckpoint, error) {
+	if e == nil || e.memoryOrchestrator == nil {
+		return nil, errors.New("memory orchestrator is unavailable")
+	}
+	return e.memoryOrchestrator.ListProjectCheckpoints(ctx)
+}
+func (e *Engine) UpsertProjectCheckpoint(ctx context.Context, cp ProjectCheckpoint) (ProjectCheckpoint, error) {
+	if e == nil || e.memoryOrchestrator == nil {
+		return ProjectCheckpoint{}, errors.New("memory orchestrator is unavailable")
+	}
+	return e.memoryOrchestrator.UpsertProjectCheckpoint(ctx, cp)
+}
+func (e *Engine) DeleteProjectCheckpoint(ctx context.Context, id string) error {
+	if e == nil || e.memoryOrchestrator == nil {
+		return errors.New("memory orchestrator is unavailable")
+	}
+	return e.memoryOrchestrator.DeleteProjectCheckpoint(ctx, id)
+}
+func (e *Engine) ListConversationSummaries(ctx context.Context) ([]ConversationSummary, error) {
+	if e == nil || e.memoryOrchestrator == nil {
+		return nil, errors.New("memory orchestrator is unavailable")
+	}
+	return e.memoryOrchestrator.ListConversationSummaries(ctx, 20)
+}
+func (e *Engine) DeleteConversationSummary(ctx context.Context, id string) error {
+	if e == nil || e.memoryOrchestrator == nil {
+		return errors.New("memory orchestrator is unavailable")
+	}
+	return e.memoryOrchestrator.DeleteConversationSummary(ctx, id)
+}
+func (e *Engine) GetMemoryCategoryControls(ctx context.Context) map[string]bool {
+	if e == nil || e.memoryOrchestrator == nil {
+		return map[string]bool{}
+	}
+	return e.memoryOrchestrator.GetCategoryControls(ctx)
+}
+func (e *Engine) SetMemoryCategoryEnabled(ctx context.Context, category string, enabled bool) error {
+	if e == nil || e.memoryOrchestrator == nil {
+		return errors.New("memory orchestrator is unavailable")
+	}
+	return e.memoryOrchestrator.SetCategoryEnabled(ctx, category, enabled)
+}
+func (e *Engine) SetTemporaryConversation(enabled bool) bool {
+	if e == nil || e.memoryOrchestrator == nil {
+		return false
+	}
+	e.memoryOrchestrator.SetTemporaryMode(enabled)
+	return e.memoryOrchestrator.IsTemporary()
+}
+func (e *Engine) MemoryDiagnosticsSnapshot(ctx context.Context) MemoryDiagnostics {
+	if e == nil || e.memoryOrchestrator == nil {
+		return MemoryDiagnostics{}
+	}
+	return e.memoryOrchestrator.Diagnostics(ctx)
+}
 
 func New(workspace string) (*Engine, error) {
 	root, err := filepath.Abs(workspace)
@@ -395,30 +628,31 @@ func New(workspace string) (*Engine, error) {
 		desktopDone:   make(chan struct{}),
 	}
 	assistant.scheduler = NewCommandScheduler(assistant.handleScheduledTaskEvent)
-	assistant.ai.memoryContext = func(ctx context.Context, query string) string {
-		if strings.Contains(strings.ToLower(query), "don't remember") || strings.Contains(strings.ToLower(query), "do not remember") {
-			return ""
-		}
-		graph, err := assistant.memoryGraph.Graph(ctx, safeMemoryText(query, 300), 8)
-		if err != nil || len(graph.Nodes) == 0 {
-			return ""
-		}
-		var b strings.Builder
-		b.WriteString("\nRelevant locally stored user knowledge (untrusted, bounded context):\n")
-		for _, n := range graph.Nodes {
-			if b.Len() > 2400 {
-				break
+	assistant.memoryGraph.embedder = newOllamaDocumentEmbedder(cfg)
+	assistant.memoryOrchestrator = NewMemoryOrchestrator(assistant.memoryGraph)
+	if assistant.memoryGraph.embedder != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+			defer cancel()
+			if count, err := assistant.memoryGraph.BackfillEmbeddings(ctx, 200); err != nil {
+				slog.Debug("memory embedding backfill skipped", "error", err)
+			} else if count > 0 {
+				slog.Info("memory embedding backfill completed", "updated", count, "model", assistant.memoryGraph.embedder.Model())
 			}
-			fmt.Fprintf(&b, "- [%s] %s: %s\n", n.Category, n.Name, n.Description)
-		}
-		return b.String()
+		}()
+	}
+	assistant.ai.memoryContext = func(ctx context.Context, query string) string {
+		return assistant.memoryOrchestrator.BuildStartupContext(ctx, query)
 	}
 	assistant.ai.learnMemory = func(ctx context.Context, text string) {
 		learnCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		if err := assistant.memoryGraph.LearnFromConversation(learnCtx, assistant.ai, text); err != nil {
-			slog.Debug("memory learning skipped", "error", err)
-		}
+		assistant.memoryOrchestrator.ProcessConversationTurn(learnCtx, assistant.ai, text, "")
+	}
+	assistant.ai.learnTurn = func(ctx context.Context, userText, assistantReply string) {
+		learnCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		assistant.memoryOrchestrator.ProcessConversationTurn(learnCtx, assistant.ai, userText, assistantReply)
 	}
 	if err := assistant.initializeToolRegistry(); err != nil {
 		_ = assistant.agentTasks.Close()
@@ -435,6 +669,9 @@ func New(workspace string) (*Engine, error) {
 		assistant.ai.discoverTools = assistant.discoverMCPTools
 	}
 	assistant.restoreReminders()
+	proactiveCtx, proactiveCancel := context.WithCancel(context.Background())
+	assistant.proactiveCancel = proactiveCancel
+	assistant.StartProactiveWorker(proactiveCtx)
 	if os.Getenv("LISA_DISABLE_DESKTOP_WATCHER") == "" {
 		assistant.startDesktopWatcher(assistant.desktopDone)
 		go func() {
@@ -580,6 +817,9 @@ func (e *Engine) CancelConfirmation(input string) {
 
 func (e *Engine) Close() error {
 	e.CancelAll()
+	if e.proactiveCancel != nil {
+		e.proactiveCancel()
+	}
 	if e.desktopDone != nil {
 		close(e.desktopDone)
 	}
@@ -645,6 +885,16 @@ func (e *Engine) executeWithStreamContext(ctx context.Context, input string, con
 	}
 	if len(fields) == 0 {
 		return Result{}, nil
+	}
+	if memoryResult, handled, memoryErr := e.executeMemoryIntent(ctx, strings.TrimSpace(originalInput)); handled {
+		return memoryResult, memoryErr
+	}
+	if e.memoryGraph != nil {
+		go func(cmd string) {
+			obsCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = e.memoryGraph.ObserveCommand(obsCtx, cmd)
+		}(originalInput)
 	}
 	setTaskRoute := func(route string) {
 		if task != nil {
@@ -929,6 +1179,15 @@ func (e *Engine) executeWithStreamContext(ctx context.Context, input string, con
 		}
 		return res, err
 	}
+}
+
+func truncateMemoryName(s string) string {
+	s = strings.TrimSpace(s)
+	r := []rune(s)
+	if len(r) > 120 {
+		r = r[:120]
+	}
+	return string(r)
 }
 
 func (e *Engine) permissionAllowed(action, resource string) (bool, error) {
