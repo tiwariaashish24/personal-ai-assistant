@@ -108,6 +108,10 @@ func OpenAgentTaskStore(path string) (*AgentTaskStore, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("enable secure local document deletion: %w", err)
 	}
+	if _, err := db.Exec(`PRAGMA foreign_keys = ON`); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("enable foreign key constraints: %w", err)
+	}
 	migrationFS, err := fs.Sub(agentTaskMigrations, "migrations")
 	if err != nil {
 		_ = db.Close()
