@@ -21,6 +21,7 @@ const { retrieveDocumentEvidence } = require("./document-context.cjs");
 const screenGuidance = require("./screen-guidance.cjs");
 const fsSync = require("node:fs");
 const { applyE2EVoicePreferences, e2eWorkspacePath, isE2ETestMode } = require("./e2e-test-mode.cjs");
+const { registerMemoryIPC } = require("./memory-ipc.cjs");
 
 const backendDirectory = path.resolve(__dirname, "..", "backend");
 let mainWindow;
@@ -2777,31 +2778,7 @@ function registerIPC() {
     checkTrustedWindow(event);
     return sendAssistantRequest({ agentDashboard: true });
   });
-  ipcMain.handle("lisa:memory-graph", async (event, query = "") => {
-    checkTrustedWindow(event);
-    if (typeof query !== "string" || query.length > 300) throw new Error("Invalid memory search.");
-    return sendAssistantRequest({ memoryGraph: true, memorySearch: query });
-  });
-  ipcMain.handle("lisa:memory-node-save", async (event, node) => {
-    checkTrustedWindow(event);
-    if (!node || typeof node !== "object" || typeof node.name !== "string" || typeof node.category !== "string" || node.name.length > 200 || node.category.length > 80 || typeof node.description !== "string" || node.description.length > 4000) throw new Error("Invalid memory node.");
-    return sendAssistantRequest({ memoryNode: node });
-  });
-  ipcMain.handle("lisa:memory-edge-save", async (event, edge) => {
-    checkTrustedWindow(event);
-    if (!edge || typeof edge !== "object" || typeof edge.source !== "string" || typeof edge.target !== "string" || typeof edge.relationship !== "string" || edge.relationship.length > 100) throw new Error("Invalid memory relationship.");
-    return sendAssistantRequest({ memoryEdge: edge });
-  });
-  ipcMain.handle("lisa:memory-node-delete", async (event, id) => {
-    checkTrustedWindow(event);
-    if (typeof id !== "string" || id.length > 100) throw new Error("Invalid memory identifier.");
-    return sendAssistantRequest({ memoryDeleteNode: id });
-  });
-  ipcMain.handle("lisa:memory-related", async (event, id) => {
-    checkTrustedWindow(event);
-    if (typeof id !== "string" || id.length > 100) throw new Error("Invalid memory identifier.");
-    return sendAssistantRequest({ memoryRelated: id });
-  });
+  registerMemoryIPC({ ipcMain, checkTrustedWindow, sendAssistantRequest });
   ipcMain.handle("lisa:agent-task-cancel", async (event, taskId) => {
     checkTrustedWindow(event);
     if (typeof taskId !== "string" || !/^cmd-[a-f0-9-]{20,}$/i.test(taskId)) {
