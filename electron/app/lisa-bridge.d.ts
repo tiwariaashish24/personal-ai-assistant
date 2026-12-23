@@ -375,6 +375,8 @@ declare global {
       setMemoryCategoryEnabled: (category: string, enabled: boolean) => Promise<{ data?: Record<string, boolean>; error?: string }>;
       setTemporaryConversation: (enabled: boolean) => Promise<{ data?: { temporaryMode: boolean }; error?: string }>;
       getMemoryDiagnostics: () => Promise<{ data?: MemoryDiagnosticsData; error?: string }>;
+      getStartupGreeting: () => Promise<{ output?: string; error?: string }>;
+      continuePreviousWork: (projectName?: string) => Promise<{ output?: string; data?: ProjectCheckpointData; error?: string }>;
       cancelAgentTask: (taskId: string) => Promise<AgentDashboardResponse>;
       onTaskEvent?: (listener: (task: { id: string; status: string }) => void) => () => void;
     };

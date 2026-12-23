@@ -358,6 +358,15 @@ function registerMemoryIPC({ ipcMain, checkTrustedWindow, sendAssistantRequest }
     checkTrustedWindow(event);
     return sendAssistantRequest({ memoryDiagnosticsGet: true });
   });
+  ipcMain.handle("lisa:memory-startup-greeting", async (event) => {
+    checkTrustedWindow(event);
+    return sendAssistantRequest({ memoryStartupGreeting: true });
+  });
+  ipcMain.handle("lisa:memory-continue-work", async (event, projectName = "") => {
+    checkTrustedWindow(event);
+    const name = typeof projectName === "string" ? projectName.trim().slice(0, 120) : "";
+    return sendAssistantRequest(name ? { memoryContinueWork: name } : { memoryContinueWorkLatest: true });
+  });
 }
 
 module.exports = {
