@@ -162,12 +162,18 @@ func (o *MemoryOrchestrator) NewSession() {
 }
 
 var (
-	identityNameRe     = regexp.MustCompile(`(?i)\b(?:my\s+(?:full\s+)?name\s+is|call\s+me|i\s+am\s+called|mera\s+naam\s+(?:hai\s+)?)\s*([A-Za-z][A-Za-z .'-]{1,60})`)
+	identityNameRe     = regexp.MustCompile(`(?i)\b(?:my\s+(?:full\s+)?name\s+is|call\s+me|i\s+am\s+called|mera\s+naam\s+(?:hai\s+)?)\s*([A-Za-z][A-Za-z '-]{1,60})`)
 	identityStopTailRe = regexp.MustCompile(`(?i)\s+(?:and|but|who|from|in|working|building|currently|please|hai)\b.*$`)
 	learningSignalRe   = regexp.MustCompile(`(?i)\b(?:i(?:'m|\s+am)\s+(?:currently\s+)?(?:learning|studying)|main\s+.+\s+seekh\s+raha)\s+([^.!?\n]{2,120})`)
 	goalSignalRe       = regexp.MustCompile(`(?i)\b(?:my\s+goal\s+is\s+(?:to\s+)?|i\s+want\s+to\s+become\s+|i\s+aim\s+to\s+)([^.!?\n]{3,160})`)
 	workingOnRe        = regexp.MustCompile(`(?i)\b(?:i(?:'m|\s+am)\s+(?:currently\s+)?(?:working\s+on|building)|project\s+update\s*[:\-])\s*([^.!?\n]{3,160})`)
 	decisionSignalRe   = regexp.MustCompile(`(?i)\b(?:we\s+decided\s+(?:to\s+)?|i\s+decided\s+(?:to\s+)?|architecture\s+decision\s*[:\-])\s*([^.!?\n]{3,200})`)
+	activeTaskSignalRe = regexp.MustCompile(`(?i)\b(?:active\s+task\s*[:\-]|current\s+task\s*[:\-]|working\s+on\s+task\s*[:\-]?)\s*([^.!?\n]{3,160})`)
+	doneTaskSignalRe   = regexp.MustCompile(`(?i)\b(?:last\s+completed\s+task\s*[:\-]|completed\s+task\s*[:\-]|completed\s*[:\-]|i\s+(?:just\s+)?finished\s+)\s*([^.!?\n]{3,160})`)
+	nextStepSignalRe   = regexp.MustCompile(`(?i)\b(?:next\s+(?:step|action)\s*[:\-]|next\s+i\s+need\s+to\s+)\s*([^.!?\n]{3,160})`)
+	pendingTaskRe      = regexp.MustCompile(`(?i)\b(?:pending\s+task\s*[:\-]|todo\s*[:\-])\s*([^.!?\n]{3,160})`)
+	educationSignalRe  = regexp.MustCompile(`(?i)\b(?:my\s+education\s+is\s+|i\s+studied\s+|i\s+am\s+studying\s+|meri\s+education\s+(?:hai\s+)?)\s*([^!?\n]{3,160})`)
+	backgroundSignalRe = regexp.MustCompile(`(?i)\b(?:my\s+background\s+is\s+|i\s+work\s+as\s+(?:an?\s+)?)\s*([^.!?\n]{3,160})`)
 )
 
 func (o *MemoryOrchestrator) GetProfile(ctx context.Context) (UserProfile, error) {
@@ -330,7 +336,7 @@ func (o *MemoryOrchestrator) ListProjectCheckpoints(ctx context.Context) ([]Proj
 	if o == nil || o.store == nil || o.store.db == nil {
 		return []ProjectCheckpoint{}, nil
 	}
-	rows, err := o.store.db.QueryContext(ctx, `SELECT id,profile_id,project_name,description,repo_ref,tech_stack,architecture_decisions,current_phase,last_completed_task,active_task,pending_tasks_json,known_errors_json,previous_solutions_json,file_refs_json,next_action,last_activity_at,created_at,updated_at FROM memory_project_checkpoints WHERE profile_id=? ORDER BY last_activity_at DESC LIMIT 50`, o.ProfileID())
+	rows, err := o.store.db.QueryContext(ctx, `SELECT id,profile_id,project_name,description,repo_ref,tech_stack,architecture_decisions,current_phase,last_completed_task,active_task,pending_tasks_json,known_errors_json,previous_solutions_json,file_refs_json,next_action,last_activity_at,created_at,updated_at FROM memory_project_checkpoints WHERE profile_id=? ORDER BY last_activity_at DESC, rowid DESC LIMIT 50`, o.ProfileID())
 	if err != nil {
 		return []ProjectCheckpoint{}, err
 	}
@@ -580,6 +586,68 @@ func (o *MemoryOrchestrator) ProcessConversationTurn(ctx context.Context, ai *ai
 		}
 	}
 
+	// 2b. Deterministic education & background capture
+	if o.categoryEnabled(controls, "profile") {
+		if m := educationSignalRe.FindStringSubmatch(text); len(m) > 1 {
+			edu := strings.TrimSpace(m[1])
+			if idx := strings.Index(edu, ". "); idx > 0 {
+				edu = strings.TrimSpace(edu[:idx])
+			}
+			edu = strings.TrimRight(edu, ".,")
+			if !isCredentialMemory(edu) {
+				if det, _ := detectSensitiveMemory(edu, "profile"); !det {
+					if p, err := o.GetProfile(ctx); err == nil {
+						p.Education = edu
+						_, _ = o.UpdateProfile(ctx, p)
+					}
+				}
+			}
+		}
+		if m := backgroundSignalRe.FindStringSubmatch(text); len(m) > 1 {
+			bg := strings.TrimSpace(m[1])
+			if !isCredentialMemory(bg) {
+				if det, _ := detectSensitiveMemory(bg, "profile"); !det {
+					if p, err := o.GetProfile(ctx); err == nil {
+						p.Background = bg
+						_, _ = o.UpdateProfile(ctx, p)
+					}
+				}
+			}
+		}
+	}
+
+	// 2c. Incremental project work progress checkpoint (survives unexpected SIGKILL!)
+	if o.categoryEnabled(controls, "project") {
+		if ap := o.ActiveProject(); ap != "" {
+			var patch ProjectCheckpoint
+			dirty := false
+			if m := activeTaskSignalRe.FindStringSubmatch(text); len(m) > 1 && !isCredentialMemory(m[1]) {
+				patch.ActiveTask = strings.TrimSpace(m[1])
+				dirty = true
+			}
+			if m := doneTaskSignalRe.FindStringSubmatch(text); len(m) > 1 && !isCredentialMemory(m[1]) {
+				patch.LastCompletedTask = strings.TrimSpace(m[1])
+				dirty = true
+			}
+			if m := nextStepSignalRe.FindStringSubmatch(text); len(m) > 1 && !isCredentialMemory(m[1]) {
+				patch.NextAction = strings.TrimSpace(m[1])
+				dirty = true
+			}
+			if m := pendingTaskRe.FindStringSubmatch(text); len(m) > 1 && !isCredentialMemory(m[1]) {
+				if cur, err := o.GetProjectCheckpoint(ctx, ap); err == nil {
+					patch.PendingTasks = appendUniqueBounded(cur.PendingTasks, strings.TrimSpace(m[1]), 15)
+				} else {
+					patch.PendingTasks = []string{strings.TrimSpace(m[1])}
+				}
+				dirty = true
+			}
+			if dirty {
+				patch.ProjectName = ap
+				_, _ = o.UpsertProjectCheckpoint(ctx, patch)
+			}
+		}
+	}
+
 	// 3. Incremental conversation summary (always saved during conversation, not just shutdown)
 	o.UpdateIncrementalSummary(ctx, text, assistantReply)
 
@@ -700,8 +768,10 @@ func (o *MemoryOrchestrator) BuildStartupContext(ctx context.Context, query stri
 			}
 		}
 		if chosen != nil {
-			line := fmt.Sprintf("Active Project Checkpoint [%s]: phase=%s; last_done=%s; active=%s; next=%s; stack=%s\n",
-				chosen.ProjectName, chosen.CurrentPhase, chosen.LastCompletedTask, chosen.ActiveTask, chosen.NextAction, chosen.TechStack)
+			line := fmt.Sprintf(
+				"Active Project Checkpoint [%s]:\n  CURRENT_ACTIVE_TASK: %s\n  LAST_COMPLETED_TASK: %s\n  NEXT_RECOMMENDED_ACTION: %s\n  PHASE: %s\n  STACK: %s\n  (Exact field rule: Do NOT confuse CURRENT_ACTIVE_TASK with LAST_COMPLETED_TASK or NEXT_RECOMMENDED_ACTION.)\n",
+				chosen.ProjectName, chosen.ActiveTask, chosen.LastCompletedTask, chosen.NextAction, chosen.CurrentPhase, chosen.TechStack,
+			)
 			if b.Len()+len(line) <= maxChars {
 				b.WriteString(line)
 			}
@@ -796,4 +866,71 @@ func (o *MemoryOrchestrator) Diagnostics(ctx context.Context) MemoryDiagnostics 
 	}
 	d.Proactive = o.store.GetProactiveSettings(ctx)
 	return d
+}
+
+// GetStartupGreeting returns an optional personalized greeting using preferred name
+// and latest project checkpoint. Returns "" if personalization is disabled or empty.
+func (o *MemoryOrchestrator) GetStartupGreeting(ctx context.Context) string {
+	if o == nil || o.store == nil || o.store.db == nil {
+		return ""
+	}
+	p, err := o.GetProfile(ctx)
+	if err != nil || !p.PersonalizationEnabled {
+		return ""
+	}
+	name := strings.TrimSpace(p.PreferredName)
+	if name == "" {
+		name = strings.TrimSpace(p.FullName)
+	}
+	cps, _ := o.ListProjectCheckpoints(ctx)
+	if name == "" && len(cps) == 0 {
+		return ""
+	}
+	greeting := "Welcome back"
+	if name != "" {
+		greeting += ", " + name
+	}
+	greeting += "."
+	if len(cps) > 0 {
+		cp := cps[0]
+		greeting += fmt.Sprintf(" Last project: %s", cp.ProjectName)
+		if cp.ActiveTask != "" {
+			greeting += fmt.Sprintf(" (active task: %s", cp.ActiveTask)
+			if cp.NextAction != "" {
+				greeting += fmt.Sprintf("; next action: %s", cp.NextAction)
+			}
+			greeting += ")"
+		}
+		greeting += "."
+	}
+	return greeting
+}
+
+// ContinuePreviousWork restores active project context without executing any external action.
+func (o *MemoryOrchestrator) ContinuePreviousWork(ctx context.Context, projectName string) (ProjectCheckpoint, string, error) {
+	if o == nil || o.store == nil || o.store.db == nil {
+		return ProjectCheckpoint{}, "", errors.New("memory store unavailable")
+	}
+	cps, err := o.ListProjectCheckpoints(ctx)
+	if err != nil || len(cps) == 0 {
+		return ProjectCheckpoint{}, "", errors.New("no previous project checkpoint found")
+	}
+	var chosen *ProjectCheckpoint
+	if target := strings.TrimSpace(projectName); target != "" {
+		for i := range cps {
+			if strings.EqualFold(cps[i].ProjectName, target) {
+				chosen = &cps[i]
+				break
+			}
+		}
+	}
+	if chosen == nil {
+		chosen = &cps[0]
+	}
+	o.SetActiveProject(chosen.ProjectName)
+	summary := fmt.Sprintf(
+		"Restored context for %s (phase: %s). Last completed task: %s. Active task: %s. Next action: %s. No external actions were executed.",
+		chosen.ProjectName, chosen.CurrentPhase, chosen.LastCompletedTask, chosen.ActiveTask, chosen.NextAction,
+	)
+	return *chosen, summary, nil
 }
