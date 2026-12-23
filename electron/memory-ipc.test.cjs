@@ -72,6 +72,8 @@ test("memory IPC enforces trusted-window authorization on every handler", async 
     "lisa:memory-category-control-set",
     "lisa:memory-temporary-set",
     "lisa:memory-diagnostics-get",
+    "lisa:memory-startup-greeting",
+    "lisa:memory-continue-work",
   ];
 
   for (const ch of expectedChannels) {
