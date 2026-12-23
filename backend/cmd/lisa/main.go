@@ -137,6 +137,9 @@ type stdioRequest struct {
 	MemoryCategoryControlSet   *memoryCategoryControlReq   `json:"memoryCategoryControlSet,omitempty"`
 	MemoryTemporarySet         *bool                       `json:"memoryTemporarySet,omitempty"`
 	MemoryDiagnosticsGet       bool                        `json:"memoryDiagnosticsGet,omitempty"`
+	MemoryStartupGreeting      bool                        `json:"memoryStartupGreeting,omitempty"`
+	MemoryContinueWork         string                      `json:"memoryContinueWork,omitempty"`
+	MemoryContinueWorkLatest   bool                        `json:"memoryContinueWorkLatest,omitempty"`
 	CancelScheduledTask      string                 `json:"cancelScheduledTask,omitempty"`
 	ClearConversation    bool                       `json:"clearConversation,omitempty"`
 	Confirmed            bool                       `json:"confirmed,omitempty"`
@@ -539,6 +542,16 @@ func runStdio(assistant *engine.Engine) error {
 			response.Data = map[string]any{"temporaryMode": assistant.SetTemporaryConversation(*request.MemoryTemporarySet)}
 		} else if request.MemoryDiagnosticsGet {
 			response.Data = assistant.MemoryDiagnosticsSnapshot(context.Background())
+		} else if request.MemoryStartupGreeting {
+			response.Output = assistant.GetStartupGreeting(context.Background())
+		} else if request.MemoryContinueWorkLatest || request.MemoryContinueWork != "" {
+			cp, summary, err := assistant.ContinuePreviousWork(context.Background(), request.MemoryContinueWork)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Output = summary
+				response.Data = cp
+			}
 		} else if request.CancelScheduledTask != "" {
 			if err := assistant.CancelScheduledTask(request.CancelScheduledTask); err != nil {
 				response.Error = err.Error()

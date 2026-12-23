@@ -53,6 +53,8 @@ contextBridge.exposeInMainWorld("lisa", {
   setMemoryCategoryEnabled: (category, enabled) => ipcRenderer.invoke("lisa:memory-category-control-set", { category, enabled }),
   setTemporaryConversation: (enabled) => ipcRenderer.invoke("lisa:memory-temporary-set", enabled),
   getMemoryDiagnostics: () => ipcRenderer.invoke("lisa:memory-diagnostics-get"),
+  getStartupGreeting: () => ipcRenderer.invoke("lisa:memory-startup-greeting"),
+  continuePreviousWork: (projectName = "") => ipcRenderer.invoke("lisa:memory-continue-work", projectName),
   cancelAgentTask: (taskId) => ipcRenderer.invoke("lisa:agent-task-cancel", taskId),
   getNotifications: () => ipcRenderer.invoke("lisa:notifications"),
   getVoiceSettings: () => ipcRenderer.invoke("lisa:voice-settings"),

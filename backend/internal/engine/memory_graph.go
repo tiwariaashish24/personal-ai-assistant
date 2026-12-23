@@ -391,6 +391,8 @@ func (s *MemoryGraphStore) DeleteNode(ctx context.Context, id string) error {
 	if id == "" {
 		return errors.New("memory node id is required")
 	}
+	// Capture node before deletion so related profile, checkpoint, and summary references can be scrubbed.
+	deletedNode, hadNode := s.GetNodeByID(ctx, id)
 	// Remove any pending approval/conflict items referencing this deleted node.
 	var stalePendingIDs []string
 	if rows, err := s.db.QueryContext(ctx, `SELECT id, payload_json FROM memory_pending`); err == nil {
@@ -434,6 +436,30 @@ func (s *MemoryGraphStore) DeleteNode(ctx context.Context, id string) error {
 		if _, err := tx.ExecContext(ctx, q.sql, q.args...); err != nil {
 			_ = tx.Rollback()
 			return err
+		}
+	}
+	if hadNode == nil {
+		name := strings.TrimSpace(deletedNode.Name)
+		if strings.EqualFold(deletedNode.Category, "profile") && strings.EqualFold(name, "User Name") {
+			_, _ = tx.ExecContext(ctx, `UPDATE user_profiles SET full_name='', preferred_name=''`)
+		}
+		if strings.EqualFold(deletedNode.Category, "project") && name != "" {
+			_, _ = tx.ExecContext(ctx, `DELETE FROM memory_project_checkpoints WHERE project_name=? COLLATE NOCASE`, name)
+		}
+		// Scrub matching references from conversation summaries so deleted facts never resurface.
+		if name != "" && len([]rune(name)) >= 3 {
+			if strings.EqualFold(name, "User Name") {
+				// Extract actual name value from "User's name is X"
+				if val := strings.TrimSpace(strings.TrimPrefix(deletedNode.Description, "User's name is ")); len([]rune(val)) >= 2 {
+					_, _ = tx.ExecContext(ctx, `DELETE FROM memory_conversation_summaries WHERE summary LIKE '%'||?||'%' OR facts_json LIKE '%'||?||'%'`, val, val)
+				}
+			} else {
+				_, _ = tx.ExecContext(ctx, `DELETE FROM memory_conversation_summaries WHERE project_name=? COLLATE NOCASE OR summary LIKE '%'||?||'%' OR facts_json LIKE '%'||?||'%'`, name, name, name)
+			}
+		}
+		// Also clear matching user_profiles fields if description/name matches
+		if val := strings.TrimSpace(deletedNode.Description); len([]rune(val)) >= 3 {
+			_, _ = tx.ExecContext(ctx, `UPDATE user_profiles SET full_name=CASE WHEN full_name=? THEN '' ELSE full_name END, preferred_name=CASE WHEN preferred_name=? THEN '' ELSE preferred_name END, education=CASE WHEN education=? THEN '' ELSE education END, background=CASE WHEN background=? THEN '' ELSE background END`, name, name, val, val)
 		}
 	}
 	return tx.Commit()
