@@ -21,3 +21,5 @@ electron/_smoke-electron.cjs
 node_modules/
 /backend/jarvis.exe
 /backend/lisa.exe
+
+.gocache-baseline/
