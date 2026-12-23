@@ -7,6 +7,19 @@ import (
 	"time"
 )
 
+func isMemoryRecallQuestion(raw, lower string) bool {
+	if strings.HasSuffix(strings.TrimSpace(raw), "?") {
+		return true
+	}
+	for _, pfx := range []string{"what ", "what's ", "where ", "which ", "who ", "when ", "show ", "tell ", "give ", "list ", "mera ", "meri ", "mere ", "kya ", "kaun ", "kis ", "agla ", "aakhiri ", "kahan "} {
+		if strings.HasPrefix(lower, pfx) {
+			return true
+		}
+	}
+	// Exact bare phrases like "my education", "my background", "active task on Nebula"
+	return !strings.Contains(lower, " is ") && !strings.Contains(lower, ":") && !strings.Contains(lower, "=")
+}
+
 func (e *Engine) executeMemoryPhase51Intent(ctx context.Context, cleaned, lower string) (Result, bool, error) {
 	if e == nil || e.memoryOrchestrator == nil || e.memoryGraph == nil {
 		return Result{}, false, nil
@@ -63,21 +76,90 @@ func (e *Engine) executeMemoryPhase51Intent(ctx context.Context, cleaned, lower 
 		}
 	}
 
-	// "What is my name?" / "mera naam kya hai"
-	if lower == "what is my name" || lower == "what's my name" || strings.Contains(lower, "mera naam kya hai") || strings.Contains(lower, "my name") && strings.Contains(lower, "what") {
+	// "What is my name?" / "who am i" / "mera naam kya hai"
+	if lower == "what is my name" || lower == "what's my name" || lower == "who am i" || lower == "tell me my name" ||
+		strings.Contains(lower, "mera naam") || strings.Contains(lower, "main kaun hoon") ||
+		(strings.Contains(lower, "my name") && strings.Contains(lower, "what")) {
 		p, _ := o.GetProfile(ctx)
 		name := p.PreferredName
 		if name == "" {
 			name = p.FullName
 		}
 		if name == "" {
-			// Fallback to profile node named User Name
 			if n, err := e.memoryGraph.FindNode(ctx, "profile", "User Name"); err == nil && n.Description != "" {
 				return Result{Output: n.Description, Data: n}, true, nil
 			}
 			return Result{Output: "You haven't told me your name yet."}, true, nil
 		}
 		return Result{Output: fmt.Sprintf("Your name is %s.", name), Data: p}, true, nil
+	}
+
+	// Deterministic education, background & interests recall (English / Hindi / Hinglish)
+	if isMemoryRecallQuestion(cleaned, lower) {
+		if strings.Contains(lower, "my education") || strings.Contains(lower, "where did i study") || strings.Contains(lower, "meri education") || strings.Contains(lower, "meri padhai") {
+			p, _ := o.GetProfile(ctx)
+			if p.Education == "" {
+				return Result{Output: "You haven't saved your education details yet."}, true, nil
+			}
+			return Result{Output: "Your education: " + p.Education, Data: p}, true, nil
+		}
+		if strings.Contains(lower, "my background") || strings.Contains(lower, "mera background") {
+			p, _ := o.GetProfile(ctx)
+			if p.Background == "" {
+				return Result{Output: "You haven't saved your background yet."}, true, nil
+			}
+			return Result{Output: "Your background: " + p.Background, Data: p}, true, nil
+		}
+		if strings.Contains(lower, "my interests") || strings.Contains(lower, "mere interests") {
+			p, _ := o.GetProfile(ctx)
+			if p.Interests == "" {
+				return Result{Output: "You haven't saved your interests yet."}, true, nil
+			}
+			return Result{Output: "Your interests: " + p.Interests, Data: p}, true, nil
+		}
+	}
+
+	// Exact deterministic project checkpoint field recall (prevents LLM confusing activeTask / lastCompletedTask / nextAction!)
+	if isMemoryRecallQuestion(cleaned, lower) && (strings.Contains(lower, "active task") || strings.Contains(lower, "last completed task") || strings.Contains(lower, "next action") || strings.Contains(lower, "next step") || strings.Contains(lower, "agla step") || strings.Contains(lower, "aakhiri kaam")) {
+		cps, _ := o.ListProjectCheckpoints(ctx)
+		if len(cps) > 0 {
+			var chosen *ProjectCheckpoint
+			for i := range cps {
+				if strings.Contains(lower, strings.ToLower(cps[i].ProjectName)) {
+					chosen = &cps[i]
+					break
+				}
+			}
+			if chosen == nil && o.ActiveProject() != "" {
+				for i := range cps {
+					if strings.EqualFold(cps[i].ProjectName, o.ActiveProject()) {
+						chosen = &cps[i]
+						break
+					}
+				}
+			}
+			if chosen == nil {
+				chosen = &cps[0]
+			}
+			o.SetActiveProject(chosen.ProjectName)
+			switch {
+			case strings.Contains(lower, "last completed") || strings.Contains(lower, "aakhiri kaam"):
+				return Result{Output: fmt.Sprintf("Last completed task on %s: %s.", chosen.ProjectName, chosen.LastCompletedTask), Data: chosen}, true, nil
+			case strings.Contains(lower, "next action") || strings.Contains(lower, "next step") || strings.Contains(lower, "agla step"):
+				return Result{Output: fmt.Sprintf("Next action on %s: %s.", chosen.ProjectName, chosen.NextAction), Data: chosen}, true, nil
+			default:
+				return Result{Output: fmt.Sprintf("Active task on %s: %s.", chosen.ProjectName, chosen.ActiveTask), Data: chosen}, true, nil
+			}
+		}
+	}
+
+	// Personalized startup greeting
+	if lower == "startup greeting" || lower == "greet me" {
+		g := o.GetStartupGreeting(ctx)
+		if g == "" {
+			return Result{Output: "Hello! How can I help you today?"}, true, nil
+		}
+		return Result{Output: g}, true, nil
 	}
 
 	// "Do you remember me?" / Hindi/Hinglish equivalent
@@ -104,22 +186,15 @@ func (e *Engine) executeMemoryPhase51Intent(ctx context.Context, cleaned, lower 
 	}
 
 	// "What was my last work?" / "Where did we leave off?" / "Continue my previous work"
-	if strings.Contains(lower, "last work") || strings.Contains(lower, "where did we leave off") || strings.Contains(lower, "continue my previous work") || strings.Contains(lower, "pichla kaam") || strings.Contains(lower, "continue previous work") {
-		cps, _ := o.ListProjectCheckpoints(ctx)
-		if len(cps) == 0 {
-			sums, _ := o.ListConversationSummaries(ctx, 1)
-			if len(sums) > 0 {
-				return Result{Output: fmt.Sprintf("From your last session (%s): %s", sums[0].UpdatedAt.Local().Format("Jan 2 15:04"), sums[0].Summary), Data: sums[0]}, true, nil
-			}
-			return Result{Output: "No previous project checkpoint or session summary is saved yet."}, true, nil
+	if strings.Contains(lower, "last work") || strings.Contains(lower, "where did we leave off") || strings.Contains(lower, "continue my previous work") || strings.Contains(lower, "pichla kaam") || strings.Contains(lower, "kahan chhoda tha") || strings.Contains(lower, "continue previous work") {
+		if cp, summary, err := o.ContinuePreviousWork(ctx, ""); err == nil {
+			return Result{Output: summary, Data: cp}, true, nil
 		}
-		cp := cps[0]
-		o.SetActiveProject(cp.ProjectName)
-		return Result{
-			Output: fmt.Sprintf("Last work on %s (phase: %s): last completed %q; active task %q; next recommended action: %s.",
-				cp.ProjectName, cp.CurrentPhase, cp.LastCompletedTask, cp.ActiveTask, cp.NextAction),
-			Data: cp,
-		}, true, nil
+		sums, _ := o.ListConversationSummaries(ctx, 1)
+		if len(sums) > 0 {
+			return Result{Output: fmt.Sprintf("From your last session (%s): %s", sums[0].UpdatedAt.Local().Format("Jan 2 15:04"), sums[0].Summary), Data: sums[0]}, true, nil
+		}
+		return Result{Output: "No previous project checkpoint or session summary is saved yet."}, true, nil
 	}
 
 	// "Show my current projects" / "mere projects"

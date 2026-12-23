@@ -543,6 +543,18 @@ func (e *Engine) MemoryDiagnosticsSnapshot(ctx context.Context) MemoryDiagnostic
 	}
 	return e.memoryOrchestrator.Diagnostics(ctx)
 }
+func (e *Engine) GetStartupGreeting(ctx context.Context) string {
+	if e == nil || e.memoryOrchestrator == nil {
+		return ""
+	}
+	return e.memoryOrchestrator.GetStartupGreeting(ctx)
+}
+func (e *Engine) ContinuePreviousWork(ctx context.Context, projectName string) (ProjectCheckpoint, string, error) {
+	if e == nil || e.memoryOrchestrator == nil {
+		return ProjectCheckpoint{}, "", errors.New("memory orchestrator is unavailable")
+	}
+	return e.memoryOrchestrator.ContinuePreviousWork(ctx, projectName)
+}
 
 func New(workspace string) (*Engine, error) {
 	root, err := filepath.Abs(workspace)
