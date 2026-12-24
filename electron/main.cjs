@@ -22,6 +22,7 @@ const screenGuidance = require("./screen-guidance.cjs");
 const fsSync = require("node:fs");
 const { applyE2EVoicePreferences, e2eWorkspacePath, isE2ETestMode } = require("./e2e-test-mode.cjs");
 const { registerMemoryIPC } = require("./memory-ipc.cjs");
+const { registerDocIntelIPC } = require("./doc-intel-ipc.cjs");
 
 const backendDirectory = path.resolve(__dirname, "..", "backend");
 let mainWindow;
@@ -1987,13 +1988,51 @@ function rejectPendingRequests(message) {
   }
 }
 
+const EXPECTED_BACKEND_VERSION = "6.1.0";
+const MIN_BACKEND_SCHEMA_VERSION = 11;
+let latestBackendHealth = null;
+
 function resolvePrebuiltBackend() {
-  if (!app.isPackaged) {
+  if (process.env.LISA_USE_PREBUILT_BACKEND === "0") {
     return "";
   }
   const exeName = process.platform === "win32" ? "lisa.exe" : "lisa";
   const exePath = path.join(backendDirectory, exeName);
   return fsSync.existsSync(exePath) ? exePath : "";
+}
+
+async function runBackendHealthHandshake() {
+  try {
+    const res = await sendAssistantRequest({ healthCheck: true }, undefined, 10_000);
+    const data = res?.data || {};
+    const versionOK = data.buildVersion === EXPECTED_BACKEND_VERSION;
+    const schemaOK = Number(data.schemaVersion || 0) >= MIN_BACKEND_SCHEMA_VERSION;
+    const migrationsOK = data.migrationsOk === true;
+    const compatible = versionOK && schemaOK && migrationsOK && !data.isTempGoBuild;
+    let warning = "";
+    if (data.isTempGoBuild) {
+      warning = `Backend is running from a temporary go-build binary (${data.executablePath}). Rebuild backend/lisa.exe and restart LISA.`;
+    } else if (!versionOK) {
+      warning = `Backend version mismatch: got ${data.buildVersion || "unknown"}, expected ${EXPECTED_BACKEND_VERSION}.`;
+    } else if (!schemaOK || !migrationsOK) {
+      warning = `Database migration incomplete: schema v${data.schemaVersion || 0}, expected >= v${MIN_BACKEND_SCHEMA_VERSION}. ${data.migrationError || ""}`.trim();
+    }
+    latestBackendHealth = { ...data, expectedVersion: EXPECTED_BACKEND_VERSION, requiredSchema: MIN_BACKEND_SCHEMA_VERSION, compatible, warning };
+    if (warning) {
+      console.error(`[LISA HEALTH] ${warning}`);
+      setVoiceState("Error", warning);
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("lisa:backend-health", latestBackendHealth);
+    }
+    return latestBackendHealth;
+  } catch (err) {
+    latestBackendHealth = { compatible: false, warning: `Backend health check failed: ${err.message}`, expectedVersion: EXPECTED_BACKEND_VERSION, requiredSchema: MIN_BACKEND_SCHEMA_VERSION };
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("lisa:backend-health", latestBackendHealth);
+    }
+    return latestBackendHealth;
+  }
 }
 
 function resolveGoExecutable() {
@@ -2151,6 +2190,11 @@ function startAssistant() {
   });
   child.once("spawn", () => {
     restartDelay = 1000;
+    setTimeout(() => {
+      if (assistantProcess === child) {
+        void runBackendHealthHandshake();
+      }
+    }, 500);
   });
   return child;
 }
@@ -2779,6 +2823,7 @@ function registerIPC() {
     return sendAssistantRequest({ agentDashboard: true });
   });
   registerMemoryIPC({ ipcMain, checkTrustedWindow, sendAssistantRequest });
+  registerDocIntelIPC({ ipcMain, checkTrustedWindow, sendAssistantRequest });
   ipcMain.handle("lisa:agent-task-cancel", async (event, taskId) => {
     checkTrustedWindow(event);
     if (typeof taskId !== "string" || !/^cmd-[a-f0-9-]{20,}$/i.test(taskId)) {
