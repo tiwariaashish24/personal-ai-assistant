@@ -96,6 +96,7 @@ type Engine struct {
 	reminders            *reminders.Store
 	agentTasks           *AgentTaskStore
 	documentIndex        *DocumentIndexStore
+	docIntel             *DocIntelStore
 	memoryGraph          *MemoryGraphStore
 	memoryOrchestrator   *MemoryOrchestrator
 	taskEventMu          sync.RWMutex
@@ -555,6 +556,30 @@ func (e *Engine) ContinuePreviousWork(ctx context.Context, projectName string) (
 	}
 	return e.memoryOrchestrator.ContinuePreviousWork(ctx, projectName)
 }
+func (e *Engine) DocIntel() *DocIntelStore {
+	if e == nil {
+		return nil
+	}
+	return e.docIntel
+}
+func (e *Engine) AskDocumentIntel(ctx context.Context, question string, docIDs []string) (string, []DocSearchHit, error) {
+	if e == nil || e.docIntel == nil {
+		return "", nil, errors.New("document intelligence is unavailable")
+	}
+	return e.docIntel.AnswerQuestion(ctx, e.ai, question, docIDs)
+}
+func (e *Engine) ChatDocumentIntel(ctx context.Context, threadID string, docIDs []string, question string) (DocChatReply, error) {
+	if e == nil || e.docIntel == nil {
+		return DocChatReply{}, errors.New("document intelligence is unavailable")
+	}
+	return e.docIntel.ChatWithDocuments(ctx, e.ai, threadID, docIDs, question)
+}
+func (e *Engine) RuntimeHealth(ctx context.Context) BackendHealth {
+	return e.HealthCheck(ctx, config.Load().DBPath)
+}
+func (e *Engine) LocalVisionCapability(ctx context.Context) LocalVisionCapability {
+	return DetectLocalVisionCapability(ctx, config.Load().AIBaseURL)
+}
 
 func New(workspace string) (*Engine, error) {
 	root, err := filepath.Abs(workspace)
@@ -641,6 +666,7 @@ func New(workspace string) (*Engine, error) {
 	}
 	assistant.scheduler = NewCommandScheduler(assistant.handleScheduledTaskEvent)
 	assistant.memoryGraph.embedder = newOllamaDocumentEmbedder(cfg)
+	assistant.docIntel = NewDocIntelStore(agentTaskStore.db, assistant.memoryGraph.embedder)
 	assistant.memoryOrchestrator = NewMemoryOrchestrator(assistant.memoryGraph)
 	if assistant.memoryGraph.embedder != nil {
 		go func() {
@@ -677,6 +703,7 @@ func New(workspace string) (*Engine, error) {
 	if hub, hubErr := mcpbridge.NewHub(root); hubErr == nil {
 		assistant.mcpHub = hub
 		assistant.registerBuiltinMCPTools()
+		assistant.registerDocumentIntelMCPTools()
 		_ = hub.ConnectBuiltin(context.Background())
 		assistant.ai.discoverTools = assistant.discoverMCPTools
 	}
@@ -900,6 +927,9 @@ func (e *Engine) executeWithStreamContext(ctx context.Context, input string, con
 	}
 	if memoryResult, handled, memoryErr := e.executeMemoryIntent(ctx, strings.TrimSpace(originalInput)); handled {
 		return memoryResult, memoryErr
+	}
+	if docResult, handled, docErr := e.executeDocumentIntelIntent(ctx, strings.TrimSpace(originalInput)); handled {
+		return docResult, docErr
 	}
 	if e.memoryGraph != nil {
 		go func(cmd string) {
@@ -1849,6 +1879,7 @@ func (e *Engine) runAIToolContext(ctx context.Context, input, name string, argum
 			Source      *string `json:"source"`
 			Destination *string `json:"destination"`
 			Pattern     *string `json:"pattern"`
+			Extension   *string `json:"extension"`
 		}
 		if err := decodeToolArguments(arguments, &args); err != nil {
 			return "", err
@@ -1863,7 +1894,7 @@ func (e *Engine) runAIToolContext(ctx context.Context, input, name string, argum
 		if !allowed {
 			return "File operations are not permitted.", nil
 		}
-		src, dst, pat := "", "", ""
+		src, dst, pat, ext := "", "", "", ""
 		if args.Source != nil {
 			src = *args.Source
 		}
@@ -1872,6 +1903,12 @@ func (e *Engine) runAIToolContext(ctx context.Context, input, name string, argum
 		}
 		if args.Pattern != nil {
 			pat = *args.Pattern
+		}
+		if args.Extension != nil {
+			ext = *args.Extension
+		}
+		if ext != "" && (strings.EqualFold(*args.Action, "search") || strings.EqualFold(*args.Action, "open")) {
+			pat = strings.TrimSpace(pat + " " + ext)
 		}
 		return e.runAdvancedFileOpContext(ctx, *args.Action, src, dst, pat)
 	case "run_terminal_command":

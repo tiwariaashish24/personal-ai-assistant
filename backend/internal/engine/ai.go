@@ -1041,12 +1041,13 @@ var aiTools = []chatTool{
 		Type: "function",
 		Function: chatToolFunction{
 			Name:        "manage_files_advanced",
-			Description: "Move, copy, rename, or search files in the workspace or permitted desktop folders (Desktop, Downloads, Documents, Pictures, Music, Videos).",
+			Description: "Search, open, move, copy, or rename files and folders across the workspace, permitted desktop folders (Desktop, Downloads, Documents, Pictures, Music, Videos, including OneDrive-redirected paths), and approved document roots. Supports fuzzy matching, partial names, extension filters, and ranked disambiguation.",
 			Parameters: objectSchema(map[string]any{
-				"action":      map[string]any{"type": "string", "enum": []string{"move", "copy", "rename", "search"}},
-				"source":      map[string]any{"type": "string", "description": "Source file or folder path"},
+				"action":      map[string]any{"type": "string", "enum": []string{"move", "copy", "rename", "search", "search_folders", "open"}},
+				"source":      map[string]any{"type": "string", "description": "Source file/folder path or named root (desktop, downloads, documents, pictures, music, videos)"},
 				"destination": map[string]any{"type": "string", "description": "Destination path for move, copy, or rename"},
-				"pattern":     map[string]any{"type": "string", "description": "Filename pattern for search"},
+				"pattern":     map[string]any{"type": "string", "description": "Filename or folder query (supports partial names, typos/fuzzy, and *.ext)"},
+				"extension":   map[string]any{"type": "string", "description": "Optional file extension filter such as .pdf or .docx"},
 			}, "action"),
 		},
 	},

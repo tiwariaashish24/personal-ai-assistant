@@ -140,6 +140,49 @@ type stdioRequest struct {
 	MemoryStartupGreeting      bool                        `json:"memoryStartupGreeting,omitempty"`
 	MemoryContinueWork         string                      `json:"memoryContinueWork,omitempty"`
 	MemoryContinueWorkLatest   bool                        `json:"memoryContinueWorkLatest,omitempty"`
+	DocRootsList               bool                        `json:"docRootsList,omitempty"`
+	DocRootAdd                 *docRootAddReq              `json:"docRootAdd,omitempty"`
+	DocRootRemove              string                      `json:"docRootRemove,omitempty"`
+	DocIndexRun                bool                        `json:"docIndexRun,omitempty"`
+	DocIndexStatus             bool                        `json:"docIndexStatus,omitempty"`
+	DocIndexClear              bool                        `json:"docIndexClear,omitempty"`
+	DocSearch                  *engine.DocSearchFilter     `json:"docSearch,omitempty"`
+	DocRecent                  bool                        `json:"docRecent,omitempty"`
+	DocPreview                 string                      `json:"docPreview,omitempty"`
+	DocAsk                     *docAskReq                  `json:"docAsk,omitempty"`
+	DocSpreadsheetAnalyze      string                      `json:"docSpreadsheetAnalyze,omitempty"`
+	DocRepoInspect             *docRepoReq                 `json:"docRepoInspect,omitempty"`
+	DocDuplicates              bool                        `json:"docDuplicates,omitempty"`
+	DocStorageAnalyze          string                      `json:"docStorageAnalyze,omitempty"`
+	DocFileRemove              string                      `json:"docFileRemove,omitempty"`
+	HealthCheck                bool                        `json:"healthCheck,omitempty"`
+	DocDrivesList              bool                        `json:"docDrivesList,omitempty"`
+	DocIndexPause              bool                        `json:"docIndexPause,omitempty"`
+	DocIndexResume             bool                        `json:"docIndexResume,omitempty"`
+	DocIndexCancel             bool                        `json:"docIndexCancel,omitempty"`
+	DocIndexControl            bool                        `json:"docIndexControl,omitempty"`
+	DocSetFavorite             *docFavReq                  `json:"docSetFavorite,omitempty"`
+	DocFavoritesList           bool                        `json:"docFavoritesList,omitempty"`
+	DocSetProgress             *docProgressReq             `json:"docSetProgress,omitempty"`
+	DocActivityList            bool                        `json:"docActivityList,omitempty"`
+	DocRenderPage              *docRenderPageReq           `json:"docRenderPage,omitempty"`
+	DocOCRReport               string                      `json:"docOCRReport,omitempty"`
+	DocVisionCap               bool                        `json:"docVisionCap,omitempty"`
+	DocCopy                    *docMoveCopyReq             `json:"docCopy,omitempty"`
+	DocMove                    *docMoveCopyReq             `json:"docMove,omitempty"`
+	DocRename                  *docRenameReq               `json:"docRename,omitempty"`
+	DocMkdir                   string                      `json:"docMkdir,omitempty"`
+	DocOpen                    string                      `json:"docOpen,omitempty"`
+	DocReveal                  string                      `json:"docReveal,omitempty"`
+	DocOrganize                *docOrganizeReq             `json:"docOrganize,omitempty"`
+	DocUnusedLarge             string                      `json:"docUnusedLarge,omitempty"`
+	DocCompare                 *docCompareReq              `json:"docCompare,omitempty"`
+	DocCreate                  *engine.CreateDocRequest    `json:"docCreate,omitempty"`
+	DocPreviewEdit             *docPreviewEditReq          `json:"docPreviewEdit,omitempty"`
+	DocRevisionsList           bool                        `json:"docRevisionsList,omitempty"`
+	DocChatSend                *docChatSendReq             `json:"docChatSend,omitempty"`
+	DocChatThreads             bool                        `json:"docChatThreads,omitempty"`
+	DocChatMessages            string                      `json:"docChatMessages,omitempty"`
 	CancelScheduledTask      string                 `json:"cancelScheduledTask,omitempty"`
 	ClearConversation    bool                       `json:"clearConversation,omitempty"`
 	Confirmed            bool                       `json:"confirmed,omitempty"`
@@ -188,6 +231,74 @@ type memoryBackupRestoreReq struct {
 type memoryCategoryControlReq struct {
 	Category string `json:"category"`
 	Enabled  bool   `json:"enabled"`
+}
+
+type docRootAddReq struct {
+	Path         string `json:"path"`
+	Label        string `json:"label"`
+	WriteAllowed bool   `json:"writeAllowed"`
+}
+
+type docAskReq struct {
+	Question string   `json:"question"`
+	DocIDs   []string `json:"docIds"`
+}
+
+type docRepoReq struct {
+	Path   string `json:"path"`
+	Symbol string `json:"symbol"`
+}
+
+type docFavReq struct {
+	DocID    string `json:"docId"`
+	Favorite bool   `json:"favorite"`
+}
+
+type docProgressReq struct {
+	DocID     string `json:"docId"`
+	Page      int    `json:"page"`
+	ScrollPct int    `json:"scrollPct"`
+	Note      string `json:"note,omitempty"`
+}
+
+type docRenderPageReq struct {
+	Path     string `json:"path"`
+	Page     int    `json:"page"`
+	MaxWidth int    `json:"maxWidth,omitempty"`
+}
+
+type docMoveCopyReq struct {
+	Source      string `json:"source"`
+	Destination string `json:"destination"`
+	Confirmed   bool   `json:"confirmed,omitempty"`
+}
+
+type docRenameReq struct {
+	Source    string `json:"source"`
+	NewName   string `json:"newName"`
+	Confirmed bool   `json:"confirmed,omitempty"`
+}
+
+type docOrganizeReq struct {
+	Path      string `json:"path"`
+	Apply     bool   `json:"apply,omitempty"`
+	Confirmed bool   `json:"confirmed,omitempty"`
+}
+
+type docCompareReq struct {
+	First  string `json:"first"`
+	Second string `json:"second"`
+}
+
+type docPreviewEditReq struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+}
+
+type docChatSendReq struct {
+	ThreadID string   `json:"threadId,omitempty"`
+	DocIDs   []string `json:"docIds,omitempty"`
+	Question string   `json:"question"`
 }
 
 type stdioResponse struct {
@@ -551,6 +662,265 @@ func runStdio(assistant *engine.Engine) error {
 			} else {
 				response.Output = summary
 				response.Data = cp
+			}
+		} else if request.DocRootsList {
+			items, err := assistant.DocIntel().ListRoots(context.Background())
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = items
+			}
+		} else if request.DocRootAdd != nil {
+			r, err := assistant.DocIntel().AddRoot(context.Background(), request.DocRootAdd.Path, request.DocRootAdd.Label, request.DocRootAdd.WriteAllowed)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = r
+			}
+		} else if request.DocRootRemove != "" {
+			if err := assistant.DocIntel().RemoveRoot(context.Background(), request.DocRootRemove); err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Output = "Indexed root removed."
+			}
+		} else if request.DocIndexRun {
+			ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+			res, err := assistant.DocIntel().IndexApprovedRoots(ctx)
+			cancel()
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = res
+			}
+		} else if request.DocIndexStatus {
+			response.Data = assistant.DocIntel().Status(context.Background())
+		} else if request.DocIndexClear {
+			if err := assistant.DocIntel().ClearIndex(context.Background()); err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Output = "Document index cleared."
+			}
+		} else if request.DocSearch != nil {
+			hits, err := assistant.DocIntel().Search(context.Background(), *request.DocSearch)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = hits
+			}
+		} else if request.DocRecent {
+			items, err := assistant.DocIntel().RecentDocuments(context.Background(), 20)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = items
+			}
+		} else if request.DocPreview != "" {
+			doc, err := assistant.DocIntel().ReadFilePreview(context.Background(), request.DocPreview)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = doc
+			}
+		} else if request.DocAsk != nil {
+			ans, hits, err := assistant.AskDocumentIntel(context.Background(), request.DocAsk.Question, request.DocAsk.DocIDs)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Output = ans
+				response.Data = map[string]any{"answer": ans, "citations": hits}
+			}
+		} else if request.DocSpreadsheetAnalyze != "" {
+			rep, err := assistant.DocIntel().AnalyzeSpreadsheet(context.Background(), request.DocSpreadsheetAnalyze)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = rep
+			}
+		} else if request.DocRepoInspect != nil {
+			rep, err := assistant.DocIntel().InspectRepository(context.Background(), request.DocRepoInspect.Path, request.DocRepoInspect.Symbol)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = rep
+			}
+		} else if request.DocDuplicates {
+			dups, err := assistant.DocIntel().FindDuplicates(context.Background())
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = dups
+			}
+		} else if request.DocStorageAnalyze != "" {
+			rep, err := assistant.DocIntel().AnalyzeStorage(context.Background(), request.DocStorageAnalyze)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = rep
+			}
+		} else if request.DocFileRemove != "" {
+			if err := assistant.DocIntel().RemoveFile(context.Background(), request.DocFileRemove); err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Output = "Document removed from index."
+			}
+		} else if request.HealthCheck {
+			response.Data = assistant.RuntimeHealth(context.Background())
+		} else if request.DocDrivesList {
+			response.Data = assistant.DocIntel().ListAvailableDrives(context.Background())
+		} else if request.DocIndexPause {
+			response.Data = assistant.DocIntel().PauseIndex()
+		} else if request.DocIndexResume {
+			response.Data = assistant.DocIntel().ResumeIndex()
+		} else if request.DocIndexCancel {
+			response.Data = assistant.DocIntel().CancelIndex()
+		} else if request.DocIndexControl {
+			response.Data = assistant.DocIntel().IndexControlState()
+		} else if request.DocSetFavorite != nil {
+			if err := assistant.DocIntel().SetFavorite(context.Background(), request.DocSetFavorite.DocID, request.DocSetFavorite.Favorite); err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Output = "Favorite updated."
+			}
+		} else if request.DocFavoritesList {
+			favs, err := assistant.DocIntel().ListFavorites(context.Background())
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = favs
+			}
+		} else if request.DocSetProgress != nil {
+			if err := assistant.DocIntel().SetReadingProgress(context.Background(), request.DocSetProgress.DocID, request.DocSetProgress.Page, request.DocSetProgress.ScrollPct, request.DocSetProgress.Note); err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Output = "Reading progress saved."
+			}
+		} else if request.DocActivityList {
+			items, err := assistant.DocIntel().GetActivityTimeline(context.Background(), 40)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = items
+			}
+		} else if request.DocRenderPage != nil {
+			pg, err := assistant.DocIntel().RenderPDFPage(context.Background(), request.DocRenderPage.Path, request.DocRenderPage.Page, request.DocRenderPage.MaxWidth)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = pg
+			}
+		} else if request.DocOCRReport != "" {
+			rep, err := assistant.DocIntel().ExtractOCRReport(context.Background(), request.DocOCRReport)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = rep
+			}
+		} else if request.DocVisionCap {
+			response.Data = assistant.LocalVisionCapability(context.Background())
+		} else if request.DocCopy != nil {
+			res, err := assistant.DocIntel().CopyFile(context.Background(), request.DocCopy.Source, request.DocCopy.Destination, request.DocCopy.Confirmed)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = res
+			}
+		} else if request.DocMove != nil {
+			res, err := assistant.DocIntel().MoveFile(context.Background(), request.DocMove.Source, request.DocMove.Destination, request.DocMove.Confirmed)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = res
+			}
+		} else if request.DocRename != nil {
+			res, err := assistant.DocIntel().RenameFile(context.Background(), request.DocRename.Source, request.DocRename.NewName, request.DocRename.Confirmed)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = res
+			}
+		} else if request.DocMkdir != "" {
+			res, err := assistant.DocIntel().CreateFolder(context.Background(), request.DocMkdir)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = res
+			}
+		} else if request.DocOpen != "" {
+			res, err := assistant.DocIntel().OpenFile(context.Background(), request.DocOpen)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = res
+			}
+		} else if request.DocReveal != "" {
+			res, err := assistant.DocIntel().OpenContainingFolder(context.Background(), request.DocReveal)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = res
+			}
+		} else if request.DocOrganize != nil {
+			res, err := assistant.DocIntel().OrganizeByType(context.Background(), request.DocOrganize.Path, request.DocOrganize.Apply, request.DocOrganize.Confirmed)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = res
+			}
+		} else if request.DocUnusedLarge != "" {
+			rep, err := assistant.DocIntel().FindUnusedAndLargeFiles(context.Background(), request.DocUnusedLarge, 5<<20, 90)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = rep
+			}
+		} else if request.DocCompare != nil {
+			rep, err := assistant.DocIntel().CompareDocuments(context.Background(), request.DocCompare.First, request.DocCompare.Second)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = rep
+			}
+		} else if request.DocCreate != nil {
+			res, err := assistant.DocIntel().CreateDocument(context.Background(), *request.DocCreate)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = res
+			}
+		} else if request.DocPreviewEdit != nil {
+			rep, err := assistant.DocIntel().PreviewDocumentEdit(context.Background(), request.DocPreviewEdit.Path, request.DocPreviewEdit.Content)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = rep
+			}
+		} else if request.DocRevisionsList {
+			revs, err := assistant.DocIntel().ListRevisions(context.Background(), 30)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = revs
+			}
+		} else if request.DocChatSend != nil {
+			rep, err := assistant.ChatDocumentIntel(context.Background(), request.DocChatSend.ThreadID, request.DocChatSend.DocIDs, request.DocChatSend.Question)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = rep
+			}
+		} else if request.DocChatThreads {
+			threads, err := assistant.DocIntel().ListDocChatThreads(context.Background(), 20)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = threads
+			}
+		} else if request.DocChatMessages != "" {
+			msgs, err := assistant.DocIntel().GetDocChatMessages(context.Background(), request.DocChatMessages)
+			if err != nil {
+				response.Error = err.Error()
+			} else {
+				response.Data = msgs
 			}
 		} else if request.CancelScheduledTask != "" {
 			if err := assistant.CancelScheduledTask(request.CancelScheduledTask); err != nil {

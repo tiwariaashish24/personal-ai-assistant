@@ -1174,26 +1174,10 @@ func (e *Engine) tryContextualCommand(ctx context.Context, cleaned, lower string
 }
 
 func resolveNamedUserFolder(value string) string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return value
+	if resolved, ok := ResolveUserFolderPath(value); ok {
+		return resolved
 	}
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "desktop":
-		return filepath.Join(home, "Desktop")
-	case "downloads":
-		return filepath.Join(home, "Downloads")
-	case "documents":
-		return filepath.Join(home, "Documents")
-	case "pictures":
-		return filepath.Join(home, "Pictures")
-	case "music":
-		return filepath.Join(home, "Music")
-	case "videos":
-		return filepath.Join(home, "Videos")
-	default:
-		return value
-	}
+	return value
 }
 
 var commandLeadVerbs = []string{

@@ -186,10 +186,9 @@ func (e *Engine) resolvePermittedDesktopPath(raw string) (string, error) {
 		return "", fmt.Errorf("resolve permitted file path: %w", err)
 	}
 	allowedRoots := []string{e.root}
-	home, err := os.UserHomeDir()
-	if err == nil {
-		for _, sub := range []string{"Desktop", "Downloads", "Documents", "Pictures", "Music", "Videos"} {
-			allowedRoots = append(allowedRoots, filepath.Join(home, sub))
+	for key, p := range ResolveKnownUserFolders() {
+		if key != "home" && p != "" {
+			allowedRoots = append(allowedRoots, p)
 		}
 	}
 	for _, allowedRoot := range allowedRoots {
@@ -330,55 +329,56 @@ func (e *Engine) runAdvancedFileOpContext(ctx context.Context, action, source, d
 			return "", fmt.Errorf("close copy destination: %w", err)
 		}
 		return fmt.Sprintf("Copied %s to %s.", src, dst), nil
-	case "search":
-		root := e.root
-		if strings.TrimSpace(source) != "" {
-			resolved, err := e.resolvePermittedDesktopPath(source)
+	case "search", "search_folders":
+		resp, err := e.UnifiedFileSearch(ctx, UnifiedSearchRequest{
+			Query:   pattern,
+			Root:    source,
+			Folders: action == "search_folders",
+			Limit:   25,
+		})
+		if err != nil {
+			return "", err
+		}
+		if len(resp.Results) == 0 {
+			return "No matching files found.", nil
+		}
+		lines := make([]string, 0, len(resp.Results))
+		for _, r := range resp.Results {
+			lines = append(lines, r.Path)
+		}
+		return strings.Join(lines, "\n"), nil
+	case "open":
+		target := strings.TrimSpace(source)
+		if target == "" {
+			target = strings.TrimSpace(pattern)
+		}
+		if target == "" {
+			return "", errors.New("file path or search query is required")
+		}
+		if filepath.IsAbs(target) {
+			verified, err := e.verifyPathExistsForOpen(ctx, target, false)
 			if err != nil {
 				return "", err
 			}
-			root = resolved
+			res, err := e.openApprovedFile(ctx, target, verified)
+			return res.Output, err
 		}
-		pat := strings.ToLower(strings.TrimSpace(pattern))
-		if pat == "" {
-			pat = "*"
-		}
-		var matches []string
-		walkErr := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-			if cancelErr := ctx.Err(); cancelErr != nil {
-				return cancelErr
-			}
-			if err != nil || len(matches) >= 25 {
-				return nil
-			}
-			if d.IsDir() {
-				return nil
-			}
-			nameMatch := pat == "*" || strings.Contains(strings.ToLower(d.Name()), pat)
-			contentMatch := false
-			if pat != "*" && (strings.EqualFold(filepath.Ext(d.Name()), ".txt") ||
-				strings.EqualFold(filepath.Ext(d.Name()), ".md") ||
-				strings.EqualFold(filepath.Ext(d.Name()), ".json") ||
-				strings.EqualFold(filepath.Ext(d.Name()), ".csv")) {
-				if data, readErr := os.ReadFile(path); readErr == nil && len(data) <= 8*1024*1024 {
-					contentMatch = strings.Contains(strings.ToLower(string(data)), pat)
-				}
-			}
-			if nameMatch || contentMatch {
-				matches = append(matches, path)
-			}
-			return nil
-		})
-		if walkErr != nil {
-			return "", walkErr
-		}
-		if err := ctx.Err(); err != nil {
+		resp, err := e.UnifiedFileSearch(ctx, UnifiedSearchRequest{Query: target, Limit: 10})
+		if err != nil {
 			return "", err
 		}
-		if len(matches) == 0 {
-			return "No matching files found.", nil
+		if len(resp.Results) == 0 {
+			return "No matching files found in permitted folders.", nil
 		}
-		return strings.Join(matches, "\n"), nil
+		if len(resp.Results) > 1 {
+			return formatClarificationList("file", resp.Results), nil
+		}
+		verified, err := e.verifyPathExistsForOpen(ctx, resp.Results[0].Path, false)
+		if err != nil {
+			return "", err
+		}
+		res, err := e.openApprovedFile(ctx, target, verified)
+		return res.Output, err
 	default:
 		return "", fmt.Errorf("unsupported file operation %q", action)
 	}
