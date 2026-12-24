@@ -111,6 +111,13 @@ Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
   $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -like 'IAsyncOperation*'
 })[0]
+$asTaskAction = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+  $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction'
+})[0]
+function Await-WinRTAction($operation) {
+  $task = $asTaskAction.Invoke($null, @($operation))
+  if (-not $task.Wait(120000)) { throw 'Windows OCR action timed out' }
+}
 function Await-WinRT($operation, $resultType) {
   $task = $asTaskGeneric.MakeGenericMethod($resultType).Invoke($null, @($operation))
   if (-not $task.Wait(120000)) { throw 'Windows OCR operation timed out' }
@@ -160,12 +167,11 @@ if ($env:LISA_DOCUMENT_OCR_MODE -eq 'image') {
     $options.DestinationHeight = [uint32][Math]::Max(1, [Math]::Floor($height * $scale))
     $stream = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
     try {
-      [void]$page.RenderToStreamAsync($stream, $options).AsTask().Wait()
+      Await-WinRTAction ($page.RenderToStreamAsync($stream, $options))
       $text = Get-TextFromStream $stream
       [void]$pages.Add(@{ number = $i + 1; text = $text })
     } finally { $stream.Dispose(); $page.Dispose() }
   }
-  $pdf.Dispose()
 } else { throw 'Unsupported OCR mode' }
 @{ pages = @($pages.ToArray()) } | ConvertTo-Json -Compress -Depth 4
 `
