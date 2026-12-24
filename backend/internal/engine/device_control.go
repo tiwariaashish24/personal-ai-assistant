@@ -236,20 +236,8 @@ func runDeviceControlContext(ctx context.Context, action, value string) (string,
 		}
 		return "Saved screenshot to " + target, nil
 	case "open_folder":
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		folderMap := map[string]string{
-			"home":      home,
-			"desktop":   filepath.Join(home, "Desktop"),
-			"downloads": filepath.Join(home, "Downloads"),
-			"documents": filepath.Join(home, "Documents"),
-			"pictures":  filepath.Join(home, "Pictures"),
-			"music":     filepath.Join(home, "Music"),
-			"videos":    filepath.Join(home, "Videos"),
-		}
-		key := strings.ToLower(value)
+		folderMap := ResolveKnownUserFolders()
+		key := strings.ToLower(strings.TrimSpace(value))
 		target, ok := folderMap[key]
 		if !ok {
 			return "", fmt.Errorf("unsupported folder %q; try desktop, downloads, documents, pictures, music, or videos", value)

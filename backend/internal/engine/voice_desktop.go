@@ -404,133 +404,45 @@ func (e *Engine) approvedReadRoots() ([]string, error) {
 }
 
 func (e *Engine) findApprovedFiles(ctx context.Context, query string) (Result, error) {
-	roots, err := e.approvedReadRoots()
+	if e.permissions == nil {
+		return Result{}, errors.New("file permission manager is unavailable")
+	}
+	resp, err := e.UnifiedFileSearch(ctx, UnifiedSearchRequest{Query: query, Folders: false, Limit: 30, MaxVisited: 20_000})
 	if err != nil {
 		return Result{}, err
 	}
-	query = strings.ToLower(strings.TrimSpace(query))
-	var matches []string
-	examined := 0
-	const maxMatches = 30
-	const maxFiles = 20_000
-	for _, root := range roots {
-		walkErr := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return ctxErr
-			}
-			if walkErr != nil {
-				return nil
-			}
-			if entry.Type()&os.ModeSymlink != 0 {
-				if entry.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if entry.IsDir() {
-				decision, decisionErr := e.permissions.ReadFolderDecision(path)
-				if decisionErr != nil {
-					return decisionErr
-				}
-				if decision != permissions.Allow {
-					return filepath.SkipDir
-				}
-				base := strings.ToLower(entry.Name())
-				if base == ".git" || base == "node_modules" || base == "$recycle.bin" || base == "system volume information" || base == trashDirectory {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			examined++
-			if examined > maxFiles || len(matches) >= maxMatches {
-				return filepath.SkipAll
-			}
-			decision, decisionErr := e.permissions.ReadFolderDecision(path)
-			if decisionErr != nil {
-				return decisionErr
-			}
-			if decision == permissions.Allow && fileNameMatches(entry.Name(), query) {
-				matches = append(matches, path)
-			}
-			return nil
-		})
-		if walkErr != nil && !errors.Is(walkErr, context.Canceled) && !errors.Is(walkErr, context.DeadlineExceeded) {
-			return Result{}, walkErr
-		}
-		if err := ctx.Err(); err != nil {
-			return Result{}, err
-		}
-		if len(matches) >= maxMatches || examined > maxFiles {
-			break
-		}
-	}
-	if len(matches) == 0 {
+	if len(resp.Results) == 0 {
 		return Result{Output: "No matching filenames were found in folders where file reading is allowed."}, nil
 	}
-	return Result{Output: fmt.Sprintf("Found %d matching file(s) in permitted folders:\n%s", len(matches), strings.Join(matches, "\n")), Data: map[string]any{"matches": matches, "limited": len(matches) == maxMatches || examined > maxFiles}}, nil
+	matches := make([]string, 0, len(resp.Results))
+	for _, r := range resp.Results {
+		matches = append(matches, r.Path)
+	}
+	return Result{
+		Output: fmt.Sprintf("Found %d matching file(s) via %s:\n%s", len(matches), resp.Source, strings.Join(matches, "\n")),
+		Data:   map[string]any{"matches": matches, "limited": resp.Limited, "source": resp.Source, "results": resp.Results},
+	}, nil
 }
 
 func (e *Engine) findApprovedFolders(ctx context.Context, query string) (Result, error) {
-	roots, err := e.approvedReadRoots()
+	if e.permissions == nil {
+		return Result{}, errors.New("file permission manager is unavailable")
+	}
+	resp, err := e.UnifiedFileSearch(ctx, UnifiedSearchRequest{Query: query, Folders: true, Limit: 30, MaxVisited: 20_000})
 	if err != nil {
 		return Result{}, err
 	}
-	query = strings.ToLower(strings.TrimSpace(query))
-	var matches []string
-	examined := 0
-	const maxMatches = 30
-	const maxFolders = 20_000
-	for _, root := range roots {
-		walkErr := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return ctxErr
-			}
-			if walkErr != nil {
-				return nil
-			}
-			if entry.Type()&os.ModeSymlink != 0 {
-				return nil
-			}
-			if !entry.IsDir() {
-				return nil
-			}
-			decision, decisionErr := e.permissions.ReadFolderDecision(path)
-			if decisionErr != nil {
-				return decisionErr
-			}
-			if decision != permissions.Allow {
-				return filepath.SkipDir
-			}
-			base := strings.ToLower(entry.Name())
-			if base == ".git" || base == "node_modules" || base == "$recycle.bin" || base == "system volume information" || base == trashDirectory {
-				return filepath.SkipDir
-			}
-			if filepath.Clean(path) == filepath.Clean(root) {
-				return nil
-			}
-			examined++
-			if examined > maxFolders || len(matches) >= maxMatches {
-				return filepath.SkipAll
-			}
-			if fileNameMatches(entry.Name(), query) {
-				matches = append(matches, path)
-			}
-			return nil
-		})
-		if walkErr != nil && !errors.Is(walkErr, context.Canceled) && !errors.Is(walkErr, context.DeadlineExceeded) {
-			return Result{}, walkErr
-		}
-		if err := ctx.Err(); err != nil {
-			return Result{}, err
-		}
-		if len(matches) >= maxMatches || examined > maxFolders {
-			break
-		}
-	}
-	if len(matches) == 0 {
+	if len(resp.Results) == 0 {
 		return Result{Output: "No matching folders were found in folders where file reading is allowed."}, nil
 	}
-	return Result{Output: fmt.Sprintf("Found %d matching folder(s) in permitted folders:\n%s", len(matches), strings.Join(matches, "\n")), Data: map[string]any{"matches": matches, "limited": len(matches) == maxMatches || examined > maxFolders}}, nil
+	matches := make([]string, 0, len(resp.Results))
+	for _, r := range resp.Results {
+		matches = append(matches, r.Path)
+	}
+	return Result{
+		Output: fmt.Sprintf("Found %d matching folder(s) via %s:\n%s", len(matches), resp.Source, strings.Join(matches, "\n")),
+		Data:   map[string]any{"matches": matches, "limited": resp.Limited, "source": resp.Source, "results": resp.Results},
+	}, nil
 }
 
 func (e *Engine) openApprovedFile(ctx context.Context, input, name string) (Result, error) {
@@ -539,13 +451,16 @@ func (e *Engine) openApprovedFile(ctx context.Context, input, name string) (Resu
 	}
 	path, err := e.readableFilePath(name)
 	if err != nil {
-		return Result{}, err
+		// Also accept verified paths inside enabled approved doc_roots
+		if verified, vErr := e.verifyPathExistsForOpen(ctx, name, false); vErr == nil {
+			path = verified
+		} else {
+			return Result{}, err
+		}
 	}
-	decision, err := e.permissions.ReadFolderDecision(path)
-	if err != nil {
-		return Result{}, err
-	}
-	if decision != permissions.Allow {
+	rules := e.loadReadPolicySnapshot()
+	roots, _ := e.unifiedSearchRoots(ctx, "", rules, false)
+	if !e.isPathAllowedForSearch(ctx, path, rules, roots) {
 		return Result{}, errors.New("opening this file requires an Allow read grant for its containing folder")
 	}
 	if !isOpenableDocument(filepath.Ext(path)) {
@@ -588,11 +503,9 @@ func (e *Engine) openApprovedFolder(ctx context.Context, input, name string) (Re
 	if err != nil {
 		return Result{}, err
 	}
-	decision, err := e.permissions.ReadFolderDecision(path)
-	if err != nil {
-		return Result{}, err
-	}
-	if decision != permissions.Allow {
+	rules := e.loadReadPolicySnapshot()
+	roots, _ := e.unifiedSearchRoots(ctx, "", rules, false)
+	if !e.isPathAllowedForSearch(ctx, path, rules, roots) {
 		return Result{}, errors.New("opening this folder requires an Allow read grant for that folder")
 	}
 	output := "The folder was handed to Windows Explorer; the opened window could not be independently verified."
