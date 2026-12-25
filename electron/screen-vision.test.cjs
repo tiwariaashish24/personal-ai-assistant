@@ -4,6 +4,9 @@ const {
   MAX_VISION_IMAGE_BYTES,
   geminiLiveModelSupportsImages,
   isScreenReferenceQuestion,
+  isUncapturableError,
+  isBlankOrBlackBitmap,
+  selectMonitorFallback,
   isOwnWindowSource,
   normalizeVisionPrompt,
   matchActiveWindowSource,
@@ -95,4 +98,43 @@ test("screen reference detection routes natural English and Hindi questions to t
   ]) assert.equal(isScreenReferenceQuestion(prompt), true, prompt);
   assert.equal(isScreenReferenceQuestion("Set a timer for ten minutes"), false);
   assert.equal(isScreenReferenceQuestion("Close the window"), false);
+  assert.equal(isScreenReferenceQuestion("Do you remember my name?"), false);
+  assert.equal(isScreenReferenceQuestion("Where did we leave off on my project?"), false);
+  for (const phrase of [
+    "LISA, can you see my screen?",
+    "Meri desktop screen dekho.",
+    "Meri screen par kya dikh raha hai?",
+    "Meri screen visible hai?",
+    "Mera desktop dekho.",
+    "Arey mere ko ye batao mera skin visible hai tumko?",
+    "Which application is currently open?",
+    "Read this error.",
+    "Explain the code on my screen.",
+    "Tell me where the settings button is.",
+    "Read the currently visible webpage.",
+  ]) assert.equal(isScreenReferenceQuestion(phrase), true, phrase);
+});
+
+test("blank/black frame detection, WGC error classification, and multi-monitor fallback work reliably", () => {
+  const black = Buffer.alloc(16 * 16 * 4, 0);
+  for (let i = 3; i < black.length; i += 4) black[i] = 255; // opaque black
+  assert.equal(isBlankOrBlackBitmap(black, 16, 16), true);
+
+  const transparent = Buffer.alloc(16 * 16 * 4, 0);
+  assert.equal(isBlankOrBlackBitmap(transparent, 16, 16), true);
+
+  const lit = Buffer.alloc(16 * 16 * 4, 180);
+  assert.equal(isBlankOrBlackBitmap(lit, 16, 16), false);
+
+  assert.equal(isUncapturableError(new Error("CreateForWindow failed with hr: -2147024809")), true);
+  assert.equal(isUncapturableError(new Error("Source is not capturable.")), true);
+  assert.equal(isUncapturableError(new Error("Network timeout")), false);
+
+  const displays = [
+    { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+    { id: 2, bounds: { x: 1920, y: 0, width: 2560, height: 1440 } },
+  ];
+  assert.equal(selectMonitorFallback(displays, { x: 2200, y: 100, width: 800, height: 600 })?.id, 2);
+  assert.equal(selectMonitorFallback(displays, { x: 100, y: 100, width: 800, height: 600 })?.id, 1);
+  assert.equal(selectMonitorFallback(displays, null)?.id, 1);
 });

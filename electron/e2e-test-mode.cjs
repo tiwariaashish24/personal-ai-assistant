@@ -14,6 +14,9 @@ function applyE2EVoicePreferences(preferences, environment = process.env) {
     startAtLogin: false,
     voiceEngine: "offline",
     communicationMode: "one-way",
+    alwaysAllowDesktop: false,
+    autoStartObservation: false,
+    geminiScreenSharingAuthorized: false,
   };
 }
 
