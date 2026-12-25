@@ -96,11 +96,58 @@ function normalizeVisionPrompt(value) {
 
 function isScreenReferenceQuestion(value) {
   if (typeof value !== "string") return false;
-  const prompt = value.toLocaleLowerCase();
-  if (/\b(?:what am i looking at|what changed(?: on my screen)?|what should i do next|which button should i click|where should i click|explain this|read this|read selected text|explain selected text)\b|स्क्रीन पर क्या|स्क्रीन पे क्या|इस एरर|इस बटन|यहाँ क्या/iu.test(prompt)) return true;
-  const intent = /\b(?:what(?:'s| is| does)|explain|describe|read|show|compare|tell me|where|which)\b/iu.test(prompt);
-  const target = /\b(?:my|the|this|current|active|selected|visible|shown|screen|screenshot|display|window|page|button|error|code|diagram|paragraph|form|selected text)\b/iu.test(prompt);
+  const prompt = value.toLocaleLowerCase().trim();
+  // Never hijack personal-memory or timer questions into screen analysis.
+  if (/\b(?:remember my|what is my name|what's my name|do you remember|forget my|set a timer|remind me|my projects|where did we leave off)\b/iu.test(prompt)) {
+    return false;
+  }
+  if (/\b(?:can you see my screen|see my screen|look at my screen|what am i looking at|what changed(?: on my screen)?|what should i do next|which button should i click|where should i click|show me where to click|which application is (?:currently )?open|which app is (?:currently )?open|read this error|explain the code on my screen|read the currently visible webpage|explain this|read this|read selected text|explain selected text|explain the second paragraph)\b|mer[ia]\s+(?:desktop\s+)?(?:screen|skin)\s+(?:visible|dikh|dekho)|(?:screen|skin)\s+visible\s+hai|(?:screen|skin)\s+dikh\s+rahi|meri (?:desktop )?screen dekho|mera desktop dekho|screen dikhao|meri screen par kya|meri screen pe kya|ab kya karna chahiye|is error ko samjhao|settings button kahan hai|स्क्रीन पर क्या|स्क्रीन पे क्या|स्क्रीन दिख|इस एरर|इस बटन|यहाँ क्या/iu.test(prompt)) return true;
+  const intent = /\b(?:what(?:'s| is| does)|explain|describe|read|show|compare|tell me|where|which|see|look)\b/iu.test(prompt);
+  const target = /\b(?:my|the|this|current|active|selected|visible|shown|screen|screenshot|display|window|page|webpage|button|error|code|diagram|paragraph|form|selected text)\b/iu.test(prompt);
   return intent && target;
+}
+
+function isUncapturableError(err) {
+  const msg = String(err?.message || err || "");
+  return /CreateForWindow failed|-2147024809|0x80070057|Source is not capturable|E_INVALIDARG|no longer available|minimized|empty|blank/iu.test(msg);
+}
+
+function isBlankOrBlackBitmap(bitmap, width, height) {
+  if (!bitmap || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return true;
+  }
+  const expected = width * height * 4;
+  if (bitmap.byteLength < expected) return true;
+  const totalPixels = width * height;
+  const step = Math.max(1, Math.floor(totalPixels / 256));
+  let nonZeroAlpha = 0;
+  let visibleLuminance = 0;
+  let sampled = 0;
+  for (let p = 0; p < totalPixels; p += step) {
+    const off = p * 4;
+    const b = bitmap[off];
+    const g = bitmap[off + 1];
+    const r = bitmap[off + 2];
+    const a = bitmap[off + 3];
+    if (a > 0) nonZeroAlpha += 1;
+    if ((r + g + b) > 18) visibleLuminance += 1;
+    sampled += 1;
+  }
+  return sampled === 0 || nonZeroAlpha === 0 || visibleLuminance === 0;
+}
+
+function selectMonitorFallback(displays = [], targetBounds = null) {
+  if (!Array.isArray(displays) || displays.length === 0) return null;
+  if (targetBounds && Number.isFinite(targetBounds.x) && Number.isFinite(targetBounds.y)) {
+    const cx = targetBounds.x + (Number(targetBounds.width) || 0) / 2;
+    const cy = targetBounds.y + (Number(targetBounds.height) || 0) / 2;
+    const match = displays.find((d) =>
+      d?.bounds &&
+      cx >= d.bounds.x && cx <= d.bounds.x + d.bounds.width &&
+      cy >= d.bounds.y && cy <= d.bounds.y + d.bounds.height);
+    if (match) return match;
+  }
+  return displays.find((d) => d?.bounds?.x === 0 && d?.bounds?.y === 0) || displays[0];
 }
 
 function validateVisionImage(image) {
@@ -131,6 +178,9 @@ module.exports = {
   windowMaskRect,
   normalizeVisionPrompt,
   isScreenReferenceQuestion,
+  isUncapturableError,
+  isBlankOrBlackBitmap,
+  selectMonitorFallback,
   geminiLiveModelSupportsImages,
   validateVisionImage,
 };
