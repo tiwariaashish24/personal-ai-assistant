@@ -318,3 +318,55 @@ test("Closing Gemini during setup rejects the active connection attempt", async 
   callbacks.onmessage({ setupComplete: true });
   assert.equal(bridge.state, "closed");
 });
+
+test("Gemini Live declares structured screen tools and dispatches them to onScreenTool", async () => {
+  let connectConfig;
+  let callbacks;
+  const toolResponses = [];
+  const screenCalls = [];
+  const bridge = new GeminiLiveBridge({
+    apiKey: "test-key",
+    onScreenTool: async (name, args) => {
+      screenCalls.push({ name, args });
+      return { output: "Captured Display 1", sourceLabel: "Display 1" };
+    },
+  });
+  bridge.ai.live.connect = async (options) => {
+    connectConfig = options.config;
+    callbacks = options.callbacks;
+    return {
+      sendToolResponse(payload) { toolResponses.push(payload); },
+      close() {},
+    };
+  };
+
+  const connecting = bridge.connect(1000);
+  await new Promise((resolve) => setImmediate(resolve));
+  callbacks.onmessage({ setupComplete: true });
+  await connecting;
+
+  const names = connectConfig.tools[0].functionDeclarations.map((d) => d.name);
+  for (const expected of [
+    "run_desktop_command",
+    "get_screen_status",
+    "list_screen_sources",
+    "capture_and_share_screen",
+    "read_screen_context",
+    "start_screen_sharing",
+    "stop_screen_sharing",
+  ]) {
+    assert.ok(names.includes(expected), `missing tool declaration ${expected}`);
+  }
+  assert.match(connectConfig.systemInstruction, /capture_and_share_screen/);
+
+  await bridge.handleFunctionCalls([{
+    id: "sc-1",
+    name: "capture_and_share_screen",
+    args: { prompt: "Meri screen visible hai?" },
+  }]);
+  assert.deepEqual(screenCalls, [{
+    name: "capture_and_share_screen",
+    args: { prompt: "Meri screen visible hai?" },
+  }]);
+  assert.equal(toolResponses[0].functionResponses[0].response.output, "Captured Display 1");
+});
