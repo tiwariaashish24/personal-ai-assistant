@@ -118,6 +118,24 @@ test("unchanged frames skip JPEG preparation", async () => {
   observer.stop();
 });
 
+test("observer supports pause/resume and expires automatically after maxDurationMs", async () => {
+  let expiredReason = "";
+  const observer = new ScreenObserver({
+    captureFrame: async () => ({ signature: Buffer.alloc(4 * 10, 100), bytes: Buffer.from([1, 2]) }),
+    onChange: async () => {},
+    onStatus: (snap) => { if (snap.detail) expiredReason = snap.detail; },
+  });
+  observer.start({ source: { type: "screen" }, intervalMs: 1000, maxDurationMs: 60 });
+  assert.equal(observer.snapshot.state, "running");
+  observer.pause("Locked");
+  assert.equal(observer.snapshot.state, "paused");
+  observer.resume();
+  assert.equal(observer.snapshot.state, "running");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(observer.snapshot.state, "stopped");
+  assert.match(expiredReason, /expired/i);
+});
+
 test("adaptive intervals back off on stable frames and remain capped", () => {
   const observer = new ScreenObserver({ captureFrame: async () => null, onChange: async () => {} });
   observer.start({ source: { type: "screen" }, intervalMs: 10_000 });

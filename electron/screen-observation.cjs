@@ -74,6 +74,7 @@ class ScreenObserver {
     this.config = null;
     this.generation = 0;
     this.timer = null;
+    this.expiryTimer = null;
     this.referenceSignature = null;
     this.referenceContextKey = null;
     this.analysisBusy = false;
@@ -119,6 +120,7 @@ class ScreenObserver {
       throw new Error("Choose an active window, window, or display to observe.");
     }
     this.stopTimer();
+    this.stopExpiryTimer();
     this.generation += 1;
     this.clearFrames();
     if (this.referenceSignature) this.referenceSignature.fill(0);
@@ -130,13 +132,40 @@ class ScreenObserver {
     this.stableFrames = 0;
     this.state = "running";
     const generation = this.generation;
+    const maxDurationMs = Number(config?.maxDurationMs);
+    if (Number.isFinite(maxDurationMs) && maxDurationMs > 0) {
+      this.expiryTimer = this.setTimeoutFn(() => {
+        if (this.state === "running" && this.generation === generation) {
+          this.stop("stopped", "Screen observation session expired.");
+        }
+      }, maxDurationMs);
+      this.expiryTimer.unref?.();
+    }
     this.emitStatus();
+    void this.tick(generation);
+    return this.snapshot;
+  }
+
+  pause(reason = "Screen observation paused.") {
+    if (this.state !== "running") return this.snapshot;
+    this.stopTimer();
+    this.state = "paused";
+    this.emitStatus(reason);
+    return this.snapshot;
+  }
+
+  resume() {
+    if (this.state !== "paused" || !this.config) return this.snapshot;
+    this.state = "running";
+    const generation = this.generation;
+    this.emitStatus("Screen observation resumed.");
     void this.tick(generation);
     return this.snapshot;
   }
 
   stop(state = "stopped", reason = "Screen observation stopped.") {
     this.stopTimer();
+    this.stopExpiryTimer();
     this.generation += 1;
     this.clearFrames();
     if (this.referenceSignature) this.referenceSignature.fill(0);
@@ -150,6 +179,11 @@ class ScreenObserver {
   stopTimer() {
     if (this.timer) this.clearTimeoutFn(this.timer);
     this.timer = null;
+  }
+
+  stopExpiryTimer() {
+    if (this.expiryTimer) this.clearTimeoutFn(this.expiryTimer);
+    this.expiryTimer = null;
   }
 
   clearFrames() {
