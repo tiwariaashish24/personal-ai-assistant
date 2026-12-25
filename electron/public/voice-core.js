@@ -30,6 +30,9 @@
     announceTaskCompletions: true,
     announceReminders: true,
     announceMessages: true,
+    alwaysAllowDesktop: false,
+    autoStartObservation: false,
+    geminiScreenSharingAuthorized: false,
   });
 
   function normalizeSpeechText(value) {
@@ -146,7 +149,8 @@
   function normalizeVoicePreferences(saved = {}) {
     const preferences = { ...VOICE_PREFERENCE_DEFAULTS };
     for (const key of ["startAtLogin", "listeningEnabled", "muted", "requireClapWake", "duckAudioOnVoice", "proactiveSuggestionsEnabled",
-      "doNotDisturb", "announceTaskCompletions", "announceReminders", "announceMessages", "communicationModeExplicit"]) {
+      "doNotDisturb", "announceTaskCompletions", "announceReminders", "announceMessages", "communicationModeExplicit",
+      "alwaysAllowDesktop", "autoStartObservation", "geminiScreenSharingAuthorized"]) {
       if (typeof saved[key] === "boolean") {
         preferences[key] = saved[key];
       }
