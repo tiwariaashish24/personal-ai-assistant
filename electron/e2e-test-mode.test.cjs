@@ -13,12 +13,18 @@ test("E2E mode is opt-in and leaves normal preferences unchanged", () => {
 test("E2E mode disables microphone and login startup and isolates workspace", () => {
   const environment = { LISA_E2E_TEST_MODE: "1", LISA_E2E_TEST_WORKSPACE: "C:/temp/lisa-e2e/workspace" };
   assert.equal(isE2ETestMode(environment), true);
-  assert.deepEqual(applyE2EVoicePreferences({ listeningEnabled: true, muted: false, startAtLogin: true, voiceEngine: "auto", communicationMode: "two-way" }, environment), {
+  assert.deepEqual(applyE2EVoicePreferences({
+    listeningEnabled: true, muted: false, startAtLogin: true, voiceEngine: "auto", communicationMode: "two-way",
+    alwaysAllowDesktop: true, autoStartObservation: true, geminiScreenSharingAuthorized: true,
+  }, environment), {
     listeningEnabled: false,
     muted: true,
     startAtLogin: false,
     voiceEngine: "offline",
     communicationMode: "one-way",
+    alwaysAllowDesktop: false,
+    autoStartObservation: false,
+    geminiScreenSharingAuthorized: false,
   });
   assert.equal(e2eWorkspacePath(environment), path.resolve(environment.LISA_E2E_TEST_WORKSPACE));
 });
