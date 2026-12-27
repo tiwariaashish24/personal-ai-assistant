@@ -299,7 +299,9 @@ function ensureGeminiBridge() {
             return { output: "Screen observation stopped." };
           }
           case "start_screen_sharing": {
-            const sources = await listScreenCaptureSources();
+            const sources = typeof args.sourceId === "string" && args.sourceId.startsWith("window:")
+              ? await listScreenCaptureSources()
+              : await listScreenMonitors();
             const targetId = typeof args.sourceId === "string" && args.sourceId
               ? args.sourceId
               : sources.find((s) => s.type === "screen")?.id;
@@ -321,7 +323,9 @@ function ensureGeminiBridge() {
             if (!mainWindow || mainWindow.isDestroyed()) {
               return { error: "LISA's window is unavailable, so permission could not be requested." };
             }
-            const sources = await listScreenCaptureSources();
+            const sources = typeof args.sourceId === "string" && args.sourceId.startsWith("window:")
+              ? await listScreenCaptureSources()
+              : await listScreenMonitors();
             const chosen = (typeof args.sourceId === "string" && args.sourceId
               ? sources.find((s) => s.id === args.sourceId)
               : null) || sources.find((s) => s.type === "screen");
@@ -422,7 +426,7 @@ async function maybeAutoStartDesktopObservation() {
   }
   autoObservationAttempted = true;
   try {
-    const sources = await listScreenCaptureSources();
+    const sources = await listScreenMonitors();
     const primary = sources.find((item) => item.type === "screen");
     if (!primary) {
       screenObservationDiagnostic("VISION", "Auto-observation skipped: no capturable monitor available.");
@@ -447,7 +451,14 @@ async function startGeminiSession() {
     const status = await bridge.connect();
     debugVoice("GEMINI", `Connected using ${status.model || "configured model"}`);
     return { ok: true, ...status };
-  })().finally(() => {
+  })().catch((error) => {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/ENOTFOUND|EAI_AGAIN|getaddrinfo|ECONNREFUSED|ENETUNREACH/i.test(message)) {
+      debugVoice("GEMINI", `Offline/DNS unavailable; using Shruti local voice fallback (${message})`);
+      return { ok: false, reason: "network", message: "Gemini Live is unreachable (offline or DNS error); Shruti offline mode remains active." };
+    }
+    throw error;
+  }).finally(() => {
     geminiConnectPromise = null;
   });
   return geminiConnectPromise;
@@ -458,6 +469,18 @@ const screenCaptureOptions = {
   thumbnailSize: { width: 1280, height: 720 },
   fetchWindowIcons: false,
 };
+
+async function listScreenMonitors() {
+  const [sources, displays] = await Promise.all([
+    desktopCapturer.getSources({
+      types: ["screen"],
+      thumbnailSize: screenCaptureOptions.thumbnailSize,
+      fetchWindowIcons: false,
+    }),
+    Promise.resolve(screen.getAllDisplays()),
+  ]);
+  return screenVision.safeCaptureSources(sources, displays, mainWindow?.id);
+}
 
 async function listScreenCaptureSources() {
   const [sources, displays] = await Promise.all([
@@ -1424,7 +1447,9 @@ async function sourceFromScreenShareOptions(options) {
   if (typeof options?.sourceId !== "string" || options.sourceId.length > 512) {
     throw new Error("Choose a window or display to share.");
   }
-  const sources = await listScreenCaptureSources();
+  const sources = options.sourceId.startsWith("screen:")
+    ? await listScreenMonitors()
+    : await listScreenCaptureSources();
   const source = sources.find((item) => item.id === options.sourceId);
   if (!source) throw new Error("That screen or window is no longer available. Refresh the source list.");
   return { targetMode, source };
@@ -1764,15 +1789,22 @@ async function captureObservationFrame(config) {
   const activeMode = config.targetMode === "active";
   let activeWindow = null;
   if (activeMode || config.source.type === "screen") {
-    activeWindow = await getActiveScreenWindow();
-    if (/\bLISA\b/i.test(activeWindow.title || "") || /\bLISA\b/i.test(activeWindow.process || "")) {
-      if (activeMode || config.source.type !== "screen") return null;
+    try {
+      activeWindow = await getActiveScreenWindow();
+      if (/\bLISA\b/i.test(activeWindow.title || "") || /\bLISA\b/i.test(activeWindow.process || "")) {
+        if (activeMode || config.source.type !== "screen") return null;
+        activeWindow = null;
+      }
+    } catch (windowErr) {
+      if (activeMode) throw windowErr;
+      // Display observation can proceed with visual capture even if foreground UIA is momentarily unavailable.
       activeWindow = null;
     }
   }
 
+  const monitorOnly = config.source.type === "screen" && !activeMode;
   const captureOptions = {
-    types: ["screen", "window"],
+    types: monitorOnly ? ["screen"] : ["screen", "window"],
     thumbnailSize: config.mode === "sharing"
       ? { width: 1280, height: 720 }
       : { width: 640, height: 360 },
@@ -1901,12 +1933,13 @@ function ensureScreenObserver() {
       else hideScreenCaptureIndicator();
       publishScreenObservationStatus(status.detail);
     },
-    onError: () => {
-      screenObservationDiagnostic("VISION", "Observation paused after a capture or local analysis failure.");
+    onError: (error) => {
+      const reason = error instanceof Error ? error.message : String(error || "unknown error");
+      screenObservationDiagnostic("VISION", `Observation paused after a capture or local analysis failure: ${reason}`);
       if (screenShareSession) {
-        stopScreenSharing("error", "Live screen sharing stopped after a capture, permission, or local analysis failure. Review the status and start a new approved session.");
+        stopScreenSharing("error", `Live screen sharing stopped after a capture, permission, or local analysis failure (${reason}). Review the status and start a new approved session.`);
       } else {
-        screenObserver?.stop("error", "Local screen observation failed and was paused. Check Windows capture and UI Automation permissions, then start again.");
+        screenObserver?.stop("error", `Local screen observation failed and was paused (${reason}). Check Windows capture and UI Automation permissions, then start again.`);
       }
     },
   });
@@ -1934,7 +1967,9 @@ async function startScreenObservation(options) {
     if (typeof options.sourceId !== "string" || options.sourceId.length > 512) {
       throw new Error("Choose a window or display to observe.");
     }
-    const sources = await listScreenCaptureSources();
+    const sources = options.sourceId.startsWith("screen:")
+      ? await listScreenMonitors()
+      : await listScreenCaptureSources();
     source = sources.find((item) => item.id === options.sourceId);
     if (!source) throw new Error("That window or display is no longer available. Refresh the source list.");
     if (isExcludedScreenTarget([source.name, source.label], exclusions)) {
