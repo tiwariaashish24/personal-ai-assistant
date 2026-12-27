@@ -51,7 +51,7 @@ func inferToolCapabilities(input string) map[toolCapability]bool {
 		}
 	}
 
-	add(capabilityScreen, "screen", "desktop", "visible on", "selected text", "button", "input field", "textbox", "click ", "type in", "scroll ", "highlight")
+	add(capabilityScreen, "screen", "desktop", "visible on", "selected text", "button", "input field", "textbox", "search bar", "form", "field", "click", "right-click", "double-click", "middle-click", "drag", "mouse", "cursor", "type in", "fill ", "submit", "scroll", "highlight", "par click", "likho", "bharo", "dabao", "neeche", "niche", "upar", "daaye", "baaye")
 	add(capabilityDesktop, "open app", "open the app", "open it in", "open in vscode", "launch ", "close app", "close the app", "switch to", "minimize", "maximize", "restore window", "focus window", "manage window")
 	add(capabilityFiles, " file", "file.", "folder", "directory", "document", "workspace", "rename ", "copy file", "move file", "save ", "save to", "write to", "create project", "react", ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".ppt", ".pptx", ".txt", ".md")
 	add(capabilityCommunication, "whatsapp", "sms", "text message", "email", "e-mail", "gmail", "outlook", "calendar", "meeting", "send a message", "reply to", "forward ", "inbox", "contact")

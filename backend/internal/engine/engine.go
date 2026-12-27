@@ -118,6 +118,81 @@ type Engine struct {
 	desktopState         *desktopState
 	desktopDone          chan struct{}
 	proactiveCancel      context.CancelFunc
+	scrollMu             sync.Mutex
+	scrollCancel         context.CancelFunc
+}
+
+func (e *Engine) stopContinuousScroll() bool {
+	e.scrollMu.Lock()
+	cancel := e.scrollCancel
+	e.scrollCancel = nil
+	e.scrollMu.Unlock()
+	if cancel != nil {
+		cancel()
+		return true
+	}
+	return false
+}
+
+func (e *Engine) startContinuousScroll(parent context.Context, windowTarget, direction string, amount int, speed string) (string, error) {
+	if e.desktop == nil || !e.desktop.Available() {
+		return "", errors.New("scrolling is only available on Windows")
+	}
+	dir := strings.ToLower(strings.TrimSpace(direction))
+	if dir != "up" && dir != "down" && dir != "left" && dir != "right" {
+		return "", fmt.Errorf("continuous scrolling supports up, down, left, or right (got %q)", direction)
+	}
+	if amount <= 0 {
+		amount = 3
+	}
+	if amount > 15 {
+		amount = 15
+	}
+	speed = strings.ToLower(strings.TrimSpace(speed))
+	interval := 450 * time.Millisecond
+	switch speed {
+	case "slow":
+		interval = 850 * time.Millisecond
+	case "fast":
+		interval = 220 * time.Millisecond
+	default:
+		speed = "normal"
+	}
+	e.stopContinuousScroll()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	e.scrollMu.Lock()
+	e.scrollCancel = cancel
+	e.scrollMu.Unlock()
+	go func() {
+		defer func() {
+			cancel()
+			e.scrollMu.Lock()
+			e.scrollCancel = nil
+			e.scrollMu.Unlock()
+		}()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				stepCtx, stepCancel := context.WithTimeout(ctx, 2*time.Second)
+				_, err := e.desktop.ScrollWithOptions(stepCtx, windowTarget, desktop.ScrollOptions{
+					Direction: dir,
+					Amount:    amount,
+					Smooth:    true,
+					Speed:     speed,
+				})
+				stepCancel()
+				if err != nil {
+					return
+				}
+			}
+		}
+	}()
+	_ = parent
+	return fmt.Sprintf("Started continuous scrolling %s (%s speed). Say 'stop scrolling' to stop.", dir, speed), nil
 }
 
 func (e *Engine) SetTaskEventHandler(handler func(ScheduledTask)) {
@@ -146,6 +221,9 @@ func (e *Engine) notifyTaskChanged(task ScheduledTask) {
 
 func (e *Engine) CancelAll() int {
 	count := 0
+	if e.stopContinuousScroll() {
+		count++
+	}
 	count += e.cancelPendingConfirmations()
 	if e.scheduler != nil {
 		count += e.scheduler.CancelAll()
