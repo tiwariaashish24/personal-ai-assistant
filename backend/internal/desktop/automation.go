@@ -442,9 +442,40 @@ func (c *Client) SelectText(ctx context.Context, windowTarget, text string) erro
 	return err
 }
 
+type ClickOptions struct {
+	Button      string
+	DoubleClick bool
+	UseOCR      bool
+}
+
+type ScrollOptions struct {
+	Direction string
+	Amount    int
+	Smooth    bool
+	Speed     string
+}
+
+type TypeOptions struct {
+	Clear  bool
+	Submit bool
+}
+
 // ClickElement locates and clicks a UI element by cached AutomationID, Name,
 // 1-based ordinal index, or Windows OCR fallback.
 func (c *Client) ClickElement(ctx context.Context, windowTarget, name, automationID string, index int, useOCR bool) (string, error) {
+	return c.ClickElementWithOptions(ctx, windowTarget, name, "", automationID, index, ClickOptions{
+		Button: "left",
+		UseOCR: useOCR,
+	})
+}
+
+// ClickElementWithOptions clicks, double-clicks, right-clicks, or middle-clicks
+// a UI element via Windows UI Automation with optional OCR fallback.
+func (c *Client) ClickElementWithOptions(ctx context.Context, windowTarget, name, role, automationID string, index int, opts ClickOptions) (string, error) {
+	button := strings.ToLower(strings.TrimSpace(opts.Button))
+	if button == "" {
+		button = "left"
+	}
 	// Validate cached AutomationID before reuse if no explicit AutomationID passed.
 	if automationID == "" && name != "" && index == 0 {
 		if cached, ok := CachedUIElement(windowTarget, name); ok && cached.Element.AutomationID != "" {
@@ -461,31 +492,13 @@ func (c *Client) ClickElement(ctx context.Context, windowTarget, name, automatio
 	res, err := c.call(ctx, Generic, "click", map[string]any{
 		"window":       windowTarget,
 		"name":         name,
+		"role":         role,
 		"automationId": automationID,
 		"index":        index,
-		"useOcr":       useOCR,
-	})
-	if err != nil {
-		return "", err
-	}
-	clicked, _ := res["clicked"].(string)
-	method, _ := res["method"].(string)
-	verified, _ := res["verified"].(bool)
-	if clicked == "" {
-		clicked = name
-	}
-	if !verified {
-		return fmt.Sprintf("Click dispatched to %s using %s; inspect the application before retrying because its resulting state was not verified.", clicked, method), nil
-	}
-	return fmt.Sprintf("Clicked %s (%s).", clicked, method), nil
-}
-
-// ClickUIElement prefers a semantic UI Automation match. OCR is enabled only
-// when requested and remains a last-resort fallback in the Windows helper.
-func (c *Client) ClickUIElement(ctx context.Context, windowTarget, name, role, automationID string, index int, useOCR bool) (string, error) {
-	res, err := c.call(ctx, Generic, "click", map[string]any{
-		"window": windowTarget, "name": name, "role": role,
-		"automationId": automationID, "index": index, "useOcr": useOCR,
+		"useOcr":       opts.UseOCR,
+		"button":       button,
+		"rightClick":   button == "right",
+		"doubleClick":  opts.DoubleClick,
 	})
 	if err != nil {
 		return "", err
@@ -505,6 +518,15 @@ func (c *Client) ClickUIElement(ctx context.Context, windowTarget, name, role, a
 	}
 	logx.Info("[VERIFY] UI Automation action accepted for accessible element")
 	return fmt.Sprintf("Clicked %s using %s; UI Automation accepted the action.", clicked, method), nil
+}
+
+// ClickUIElement prefers a semantic UI Automation match. OCR is enabled only
+// when requested and remains a last-resort fallback in the Windows helper.
+func (c *Client) ClickUIElement(ctx context.Context, windowTarget, name, role, automationID string, index int, useOCR bool) (string, error) {
+	return c.ClickElementWithOptions(ctx, windowTarget, name, role, automationID, index, ClickOptions{
+		Button: "left",
+		UseOCR: useOCR,
+	})
 }
 
 func (c *Client) SelectOption(ctx context.Context, windowTarget, name string, index int) (string, error) {
@@ -539,9 +561,13 @@ func (c *Client) TypeText(ctx context.Context, windowTarget, elementName, text s
 }
 
 func (c *Client) TypeTextDetailed(ctx context.Context, windowTarget, elementName, automationID, text string, submit bool) (ActionResult, error) {
+	return c.TypeTextWithOptions(ctx, windowTarget, elementName, automationID, text, TypeOptions{Submit: submit})
+}
+
+func (c *Client) TypeTextWithOptions(ctx context.Context, windowTarget, elementName, automationID, text string, opts TypeOptions) (ActionResult, error) {
 	res, err := c.call(ctx, Generic, "type", map[string]any{
 		"window": windowTarget, "element": elementName, "automationId": automationID,
-		"text": text, "submit": submit,
+		"text": text, "submit": opts.Submit, "clear": opts.Clear,
 	})
 	if err != nil {
 		return ActionResult{}, err
@@ -591,15 +617,40 @@ func (c *Client) PressKeysForeground(ctx context.Context, chord string, expected
 }
 
 func (c *Client) Scroll(ctx context.Context, windowTarget, direction string, amount int) error {
+	_, err := c.ScrollWithOptions(ctx, windowTarget, ScrollOptions{Direction: direction, Amount: amount})
+	return err
+}
+
+func (c *Client) ScrollWithOptions(ctx context.Context, windowTarget string, opts ScrollOptions) (ActionResult, error) {
+	dir := strings.ToLower(strings.TrimSpace(opts.Direction))
+	if dir == "" {
+		dir = "down"
+	}
+	amount := opts.Amount
 	if amount <= 0 {
 		amount = 5
 	}
-	_, err := c.call(ctx, Generic, "scroll", map[string]any{
+	if amount > 50 {
+		amount = 50
+	}
+	speed := strings.ToLower(strings.TrimSpace(opts.Speed))
+	if speed == "" {
+		speed = "normal"
+	}
+	res, err := c.call(ctx, Generic, "scroll", map[string]any{
 		"window":    windowTarget,
-		"direction": direction,
+		"direction": dir,
 		"amount":    amount,
+		"smooth":    opts.Smooth,
+		"speed":     speed,
 	})
-	return err
+	if err != nil {
+		return ActionResult{}, err
+	}
+	verified, _ := res["verified"].(bool)
+	method, _ := res["method"].(string)
+	detail, _ := res["detail"].(string)
+	return ActionResult{Method: method, Verified: verified, Detail: detail}, nil
 }
 
 func (c *Client) MouseMove(ctx context.Context, x, y int, relative bool) (MousePosition, error) {
