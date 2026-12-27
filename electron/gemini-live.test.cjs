@@ -187,6 +187,36 @@ test("Gemini Live rejects oversized vision frames without forwarding them", () =
   assert.equal(events.at(-1).type, "vision-send-failed");
 });
 
+test("Gemini Live structured desktop control tools route cleanly through the Go command handler", async () => {
+  const routed = [];
+  let response;
+  const bridge = new GeminiLiveBridge({
+    apiKey: "test-key",
+    onFunctionCall: async (command) => {
+      routed.push(command);
+      return `Executed: ${command}`;
+    },
+  });
+  attachReadySession(bridge, { sendToolResponse: (value) => { response = value; } });
+  bridge.handleMessage({ toolCall: { functionCalls: [
+    { id: "d-1", name: "click_ui_element", args: { target: "Portfolio folder", double: true } },
+    { id: "d-2", name: "mouse_action", args: { action: "drag", x: 10, y: 20, to_x: 300, to_y: 400 } },
+    { id: "d-3", name: "scroll_desktop", args: { direction: "right", amount: 8, speed: "fast" } },
+    { id: "d-4", name: "fill_form_field", args: { field: "search bar", text: "lofi beats" } },
+    { id: "d-5", name: "scroll_desktop", args: { direction: "stop" } },
+  ] } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(routed, [
+    "double click Portfolio folder",
+    "drag from 10, 20 to 300, 400",
+    "scroll right fast 8",
+    "fill search bar with lofi beats",
+    "stop scrolling",
+  ]);
+  assert.equal(response.functionResponses.length, 5);
+  assert.ok(response.functionResponses.every((item) => item.response.output.startsWith("Executed:")));
+});
+
 test("screen content cannot trigger desktop tools during the vision response", async () => {
   let routed = 0;
   let response;

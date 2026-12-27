@@ -109,9 +109,28 @@ public static class LisaWin32 {
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT point);
   [DllImport("user32.dll")] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern int GetSystemMetrics(int nIndex);
   [DllImport("user32.dll")] public static extern uint GetCurrentThreadId();
   [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
   [DllImport("user32.dll")] public static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+
+  public const int SM_XVIRTUALSCREEN = 76;
+  public const int SM_YVIRTUALSCREEN = 77;
+  public const int SM_CXVIRTUALSCREEN = 78;
+  public const int SM_CYVIRTUALSCREEN = 79;
+
+  public static void ClampToVirtualScreen(ref int x, ref int y) {
+    int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    if (vw > 0 && vh > 0) {
+      if (x < vx) x = vx;
+      if (y < vy) y = vy;
+      if (x >= vx + vw) x = vx + vw - 1;
+      if (y >= vy + vh) y = vy + vh - 1;
+    }
+  }
 
   public const uint INPUT_MOUSE = 0;
   public const uint INPUT_KEYBOARD = 1;
@@ -180,10 +199,12 @@ public static class LisaWin32 {
   }
 
   public static void MouseMove(int x, int y) {
+    ClampToVirtualScreen(ref x, ref y);
     LisaMouse.SetCursorPos(x, y);
   }
 
   public static void MouseClickButton(int x, int y, string button, bool doubleClick) {
+    ClampToVirtualScreen(ref x, ref y);
     LisaMouse.SetCursorPos(x, y);
     System.Threading.Thread.Sleep(45);
     uint down = MOUSEEVENTF_LEFTDOWN;
@@ -204,6 +225,8 @@ public static class LisaWin32 {
   }
 
   public static void MouseDrag(int fromX, int fromY, int toX, int toY) {
+    ClampToVirtualScreen(ref fromX, ref fromY);
+    ClampToVirtualScreen(ref toX, ref toY);
     LisaMouse.SetCursorPos(fromX, fromY);
     System.Threading.Thread.Sleep(45);
     int sz = Marshal.SizeOf(typeof(INPUT));
@@ -211,8 +234,14 @@ public static class LisaWin32 {
     down.U.mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_LEFTDOWN };
     SendInput(1, new INPUT[] { down }, sz);
     System.Threading.Thread.Sleep(45);
-    LisaMouse.SetCursorPos(toX, toY);
-    System.Threading.Thread.Sleep(45);
+    int steps = 6;
+    for (int i = 1; i <= steps; i++) {
+      int ix = fromX + ((toX - fromX) * i) / steps;
+      int iy = fromY + ((toY - fromY) * i) / steps;
+      LisaMouse.SetCursorPos(ix, iy);
+      System.Threading.Thread.Sleep(15);
+    }
+    System.Threading.Thread.Sleep(35);
     INPUT up = new INPUT { type = INPUT_MOUSE };
     up.U.mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_LEFTUP };
     SendInput(1, new INPUT[] { up }, sz);
@@ -225,11 +254,33 @@ public static class LisaWin32 {
     SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)));
   }
 
+  public static void MouseWheelSmooth(int totalDelta, int steps, int delayMs) {
+    if (steps < 1) steps = 1;
+    int stepDelta = totalDelta / steps;
+    int rem = totalDelta - (stepDelta * steps);
+    for (int i = 0; i < steps; i++) {
+      int d = stepDelta + (i == steps - 1 ? rem : 0);
+      if (d != 0) MouseWheel(d);
+      if (i < steps - 1 && delayMs > 0) System.Threading.Thread.Sleep(delayMs);
+    }
+  }
+
   public static void MouseHorizontalWheel(int delta) {
     INPUT[] inputs = new INPUT[1];
     inputs[0] = new INPUT { type = INPUT_MOUSE };
     inputs[0].U.mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_HWHEEL, mouseData = unchecked((uint)delta) };
     SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)));
+  }
+
+  public static void MouseHorizontalWheelSmooth(int totalDelta, int steps, int delayMs) {
+    if (steps < 1) steps = 1;
+    int stepDelta = totalDelta / steps;
+    int rem = totalDelta - (stepDelta * steps);
+    for (int i = 0; i < steps; i++) {
+      int d = stepDelta + (i == steps - 1 ? rem : 0);
+      if (d != 0) MouseHorizontalWheel(d);
+      if (i < steps - 1 && delayMs > 0) System.Threading.Thread.Sleep(delayMs);
+    }
   }
 
   public static void SendKeyCombo(ushort[] vks) {
@@ -2141,7 +2192,11 @@ function Invoke-GenericClick {
   $autoId = [string](Get-Param 'automationId')
   $index = [int](Get-Param 'index' 0)
   $useOcr = [bool](Get-Param 'useOcr' $true)
+  $button = ([string](Get-Param 'button' '')).ToLowerInvariant()
   $rightClick = [bool](Get-Param 'rightClick' $false)
+  if (-not $button) { $button = if ($rightClick) { 'right' } else { 'left' } }
+  if ($button -notin @('left', 'right', 'middle')) { throw "Unsupported mouse button '$button'" }
+  $rightClick = ($button -eq 'right')
   $doubleClick = [bool](Get-Param 'doubleClick' $false)
 
   $winInfo = Find-TargetWindowHandle $targetWin
@@ -2163,8 +2218,14 @@ function Invoke-GenericClick {
           if ($el.Current.AutomationId -eq $autoId) { [void]$matches.Add($el) }
           continue
         }
-        if ($esc -and $el.Current.Name -match "(?i)$esc") {
-          if ($ct -in @($CT::Button, $CT::MenuItem, $CT::ListItem, $CT::TabItem, $CT::Hyperlink, $CT::CheckBox, $CT::RadioButton, $CT::ComboBox, $CT::Edit)) {
+        $elName = ''
+        $elHelp = ''
+        $elId = ''
+        try { $elName = [string]$el.Current.Name } catch {}
+        try { $elHelp = [string]$el.Current.HelpText } catch {}
+        try { $elId = [string]$el.Current.AutomationId } catch {}
+        if ($esc -and (($elName -match "(?i)$esc") -or ($elHelp -match "(?i)$esc") -or ($elId -match "(?i)$esc"))) {
+          if ($ct -in @($CT::Button, $CT::MenuItem, $CT::ListItem, $CT::TabItem, $CT::Hyperlink, $CT::CheckBox, $CT::RadioButton, $CT::ComboBox, $CT::Edit, $CT::Document, $CT::Image, $CT::DataItem, $CT::TreeItem)) {
             [void]$matches.Add($el)
           }
         } elseif (-not $name -and -not $autoId -and $index -gt 0) {
@@ -2179,9 +2240,8 @@ function Invoke-GenericClick {
     }
     if ($chosen) {
       if (-not $chosen.Current.IsEnabled) { throw "UI element '$($chosen.Current.Name)' is disabled" }
-      # Prefer a semantic UIA action. Coordinates are reserved for controls
-      # that do not expose an invokable or selectable pattern.
-      if (-not $rightClick -and -not $doubleClick) {
+      # Prefer a semantic UIA action only for standard single left-click.
+      if ($button -eq 'left' -and -not $doubleClick) {
         foreach ($candidate in @(
           @{ id = [System.Windows.Automation.SelectionItemPattern]::Pattern; method = 'uia_selection' },
           @{ id = [System.Windows.Automation.InvokePattern]::Pattern; method = 'uia_invoke' },
@@ -2196,13 +2256,13 @@ function Invoke-GenericClick {
       $rect = Get-Rect $chosen
       if ($rect -and $rect.Width -gt 0 -and $rect.Height -gt 0) {
         try {
-          [LisaWin32]::MouseClick([int]($rect.X + $rect.Width / 2), [int]($rect.Y + $rect.Height / 2), $rightClick, $doubleClick)
-          return @{ method = 'uia_mouse'; clicked = [string]$chosen.Current.Name; verified = $false; actionAttempted = $true }
+          [LisaWin32]::MouseClickButton([int]($rect.X + $rect.Width / 2), [int]($rect.Y + $rect.Height / 2), $button, $doubleClick)
+          return @{ method = "uia_mouse_${button}" + $(if ($doubleClick) { '_double' } else { '' }); clicked = [string]$chosen.Current.Name; verified = $false; actionAttempted = $true }
         } catch {
-          return @{ method = 'uia_mouse'; clicked = [string]$chosen.Current.Name; verified = $false; actionAttempted = $true }
+          return @{ method = "uia_mouse_${button}"; clicked = [string]$chosen.Current.Name; verified = $false; actionAttempted = $true }
         }
       }
-      if (-not $rightClick) {
+      if ($button -eq 'left' -and -not $doubleClick) {
         try {
           if (Invoke-Element $chosen) {
             return @{ method = 'uia_fallback'; clicked = [string]$chosen.Current.Name; verified = $false; actionAttempted = $true }
@@ -2224,10 +2284,10 @@ function Invoke-GenericClick {
     foreach ($line in $ocrRes.lines) {
       if ($line.text -match "(?i)$esc") {
         try {
-          [LisaWin32]::MouseClick([int]($line.x + $line.width / 2), [int]($line.y + $line.height / 2), $rightClick, $doubleClick)
-          return @{ method = 'ocr'; clicked = $line.text; verified = $false; actionAttempted = $true }
+          [LisaWin32]::MouseClickButton([int]($line.x + $line.width / 2), [int]($line.y + $line.height / 2), $button, $doubleClick)
+          return @{ method = "ocr_${button}" + $(if ($doubleClick) { '_double' } else { '' }); clicked = $line.text; verified = $false; actionAttempted = $true }
         } catch {
-          return @{ method = 'ocr'; clicked = $line.text; verified = $false; actionAttempted = $true }
+          return @{ method = "ocr_${button}"; clicked = $line.text; verified = $false; actionAttempted = $true }
         }
       }
     }
@@ -2241,6 +2301,7 @@ function Invoke-GenericType {
   $automationId = [string](Get-Param 'automationId')
   $text = [string](Get-Param 'text')
   $submit = [bool](Get-Param 'submit' $false)
+  $clear = [bool](Get-Param 'clear' $false)
   $expectedHwnd = [int64](Get-Param 'expectedHwnd' 0)
   if ([string]::IsNullOrEmpty($text)) { throw "text is required" }
 
@@ -2257,20 +2318,50 @@ function Invoke-GenericType {
   }
   $aeWin = Get-AutomationWindowForHandle $winInfo
   if ($elementName -or $automationId) {
-    if ($elementName) {
-      $esc = [regex]::Escape($elementName)
-      foreach ($el in (Get-Elements $aeWin $CT::Edit "(?i)$esc" 200)) {
-        try { $targetElement = $el; break } catch {}
-      }
-    } else {
-      foreach ($el in (Get-Elements $aeWin $null $null 1200)) {
-        try { if ($el.Current.AutomationId -eq $automationId) { $targetElement = $el; break } } catch {}
-      }
+    $all = $aeWin.FindAll($TS::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    $esc = if ($elementName) { [regex]::Escape($elementName) } else { '' }
+    $fallbackCandidate = $null
+    foreach ($el in $all) {
+      try {
+        if ($automationId) {
+          if ($el.Current.AutomationId -eq $automationId) { $targetElement = $el; break }
+          continue
+        }
+        $ct = $el.Current.ControlType
+        if ($ct -notin @($CT::Edit, $CT::Document, $CT::ComboBox)) { continue }
+        $elName = ''
+        $elHelp = ''
+        $elId = ''
+        try { $elName = [string]$el.Current.Name } catch {}
+        try { $elHelp = [string]$el.Current.HelpText } catch {}
+        try { $elId = [string]$el.Current.AutomationId } catch {}
+        if (($elName -match "(?i)$esc") -or ($elHelp -match "(?i)$esc") -or ($elId -match "(?i)$esc")) {
+          if ($ct -eq $CT::Edit) { $targetElement = $el; break }
+          if (-not $fallbackCandidate) { $fallbackCandidate = $el }
+        }
+      } catch {}
     }
+    if (-not $targetElement -and $fallbackCandidate) { $targetElement = $fallbackCandidate }
     if (($elementName -or $automationId) -and -not $targetElement) {
-      throw "Could not locate the requested text input in '$($winInfo.title)'"
+      throw "Could not locate the requested text input '$elementName' in '$($winInfo.title)'"
     }
-    try { $targetElement.SetFocus() } catch { throw "Could not focus the requested text input" }
+    try { $targetElement.SetFocus() } catch {
+      $rect = Get-Rect $targetElement
+      if ($rect -and $rect.Width -gt 0 -and $rect.Height -gt 0) {
+        [LisaWin32]::MouseClickButton([int]($rect.X + $rect.Width / 2), [int]($rect.Y + $rect.Height / 2), 'left', $false)
+        Start-Sleep -Milliseconds 100
+      } else {
+        throw "Could not focus the requested text input"
+      }
+    }
+    Start-Sleep -Milliseconds 80
+    if (-not $targetElement.Current.HasKeyboardFocus) {
+      $rect = Get-Rect $targetElement
+      if ($rect -and $rect.Width -gt 0 -and $rect.Height -gt 0) {
+        [LisaWin32]::MouseClickButton([int]($rect.X + $rect.Width / 2), [int]($rect.Y + $rect.Height / 2), 'left', $false)
+        Start-Sleep -Milliseconds 100
+      }
+    }
     if (-not $targetElement.Current.HasKeyboardFocus) { throw "The requested text input did not receive keyboard focus" }
   } else {
     try { $targetElement = [System.Windows.Automation.AutomationElement]::FocusedElement } catch {}
@@ -2294,7 +2385,7 @@ function Invoke-GenericType {
     }
   }
   $before = if ($targetElement) { Get-ElementValue $targetElement } else { '' }
-  Start-Sleep -Milliseconds 100
+  Start-Sleep -Milliseconds 80
   if ($expectedHwnd -gt 0 -and [int64][LisaWin32]::GetForegroundWindow() -ne $expectedHwnd) {
     throw "The active application changed; dictated text was not entered"
   }
@@ -2308,6 +2399,12 @@ function Invoke-GenericType {
       throw "The focused text field changed; dictated text was not entered"
     }
   }
+  if ($clear) {
+    [LisaWin32]::SendKeyCombo(@(0x11, 0x41)) # Ctrl+A
+    Start-Sleep -Milliseconds 30
+    [LisaWin32]::SendKeyCombo(@(0x08)) # Backspace
+    Start-Sleep -Milliseconds 30
+  }
   # Foreground voice typing uses Shift+Enter for line breaks so a transcript
   # containing a newline can never submit a chat or mail message.
   [LisaWin32]::SendUnicodeText($text, ($expectedHwnd -gt 0))
@@ -2319,24 +2416,133 @@ function Invoke-GenericType {
   if ($targetElement) {
     Start-Sleep -Milliseconds 100
     $after = Get-ElementValue $targetElement
-    $verified = $after.EndsWith($text, [StringComparison]::Ordinal) -or ($after -eq ($before + $text))
+    $verified = $after.EndsWith($text, [StringComparison]::Ordinal) -or ($after -eq ($before + $text)) -or ($clear -and ($after -eq $text))
   }
   $detail = if ($verified) { 'target value contains the typed text' } else { 'input was dispatched; target value was not readable for verification' }
   return @{ typed = $text.Length; method = 'send_input'; verified = $verified; detail = $detail }
+}
+
+function Find-ScrollablePattern($aeWin) {
+  if (-not $aeWin) { return $null }
+  try {
+    $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+    $node = $focused
+    for ($depth = 0; $depth -lt 8 -and $node; $depth++) {
+      try {
+        $p = $node.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+        if ($p -and ($p.Current.VerticallyScrollable -or $p.Current.HorizontallyScrollable)) { return $p }
+      } catch {}
+      try { $node = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($node) } catch { break }
+    }
+  } catch {}
+  try {
+    $all = $aeWin.FindAll($TS::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    $checked = 0
+    foreach ($el in $all) {
+      if ($checked++ -gt 200) { break }
+      try {
+        $p = $el.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+        if ($p -and ($p.Current.VerticallyScrollable -or $p.Current.HorizontallyScrollable)) { return $p }
+      } catch {}
+    }
+  } catch {}
+  return $null
 }
 
 function Invoke-GenericScroll {
   $targetWin = [string](Get-Param 'window')
   $direction = ([string](Get-Param 'direction' 'down')).ToLowerInvariant()
   $amount = [int](Get-Param 'amount' 5)
+  $smooth = [bool](Get-Param 'smooth' $false)
+  $speed = ([string](Get-Param 'speed' 'normal')).ToLowerInvariant()
   if ($amount -lt 1) { $amount = 5 }
-  if ($targetWin) {
-    $winInfo = Find-TargetWindowHandle $targetWin
-    if ($winInfo) { [void][LisaWin32]::ForceForeground([IntPtr][int64]$winInfo.hwnd); Start-Sleep -Milliseconds 80 }
+  if ($amount -gt 50) { $amount = 50 }
+  if ($direction -notin @('up', 'down', 'left', 'right', 'top', 'bottom')) {
+    throw "Unsupported scroll direction '$direction'"
   }
-  $delta = if ($direction -eq 'up') { 120 * $amount } else { -120 * $amount }
-  [LisaWin32]::MouseWheel($delta)
-  return @{ scrolled = $direction; amount = $amount }
+
+  $lookupTarget = if ($targetWin) { $targetWin } else { 'foreground' }
+  $winInfo = Find-TargetWindowHandle $lookupTarget
+  if (-not $winInfo) { throw "No active or matching window found to scroll" }
+  $hwnd = [IntPtr][int64]$winInfo.hwnd
+  if ($targetWin) {
+    [void][LisaWin32]::ForceForeground($hwnd)
+    Start-Sleep -Milliseconds 80
+  }
+
+  $aeWin = Get-AutomationWindowForHandle $winInfo
+  $scrollPattern = Find-ScrollablePattern $aeWin
+  if ($scrollPattern) {
+    $beforeV = -1.0; $beforeH = -1.0
+    try { $beforeV = [double]$scrollPattern.Current.VerticalScrollPercent } catch {}
+    try { $beforeH = [double]$scrollPattern.Current.HorizontalScrollPercent } catch {}
+    try {
+      $sa = [System.Windows.Automation.ScrollAmount]
+      switch ($direction) {
+        'top' { if ($scrollPattern.Current.VerticallyScrollable) { $scrollPattern.SetScrollPercent(-1, 0) } }
+        'bottom' { if ($scrollPattern.Current.VerticallyScrollable) { $scrollPattern.SetScrollPercent(-1, 100) } }
+        'up' { if ($scrollPattern.Current.VerticallyScrollable) { $scrollPattern.Scroll($sa::NoAmount, $(if ($amount -ge 4) { $sa::LargeDecrement } else { $sa::SmallDecrement })) } }
+        'down' { if ($scrollPattern.Current.VerticallyScrollable) { $scrollPattern.Scroll($sa::NoAmount, $(if ($amount -ge 4) { $sa::LargeIncrement } else { $sa::SmallIncrement })) } }
+        'left' { if ($scrollPattern.Current.HorizontallyScrollable) { $scrollPattern.Scroll($(if ($amount -ge 4) { $sa::LargeDecrement } else { $sa::SmallDecrement }), $sa::NoAmount) } }
+        'right' { if ($scrollPattern.Current.HorizontallyScrollable) { $scrollPattern.Scroll($(if ($amount -ge 4) { $sa::LargeIncrement } else { $sa::SmallIncrement }), $sa::NoAmount) } }
+      }
+      Start-Sleep -Milliseconds 80
+      $afterV = $beforeV; $afterH = $beforeH
+      try { $afterV = [double]$scrollPattern.Current.VerticalScrollPercent } catch {}
+      try { $afterH = [double]$scrollPattern.Current.HorizontalScrollPercent } catch {}
+      $changed = ($afterV -ne $beforeV) -or ($afterH -ne $beforeH)
+      if ($changed) {
+        return @{ scrolled = $direction; amount = $amount; method = 'uia_scroll_pattern'; verified = $true; detail = 'scroll position changed' }
+      }
+    } catch {}
+  }
+
+  # Ensure cursor is inside the target window so MOUSEEVENTF_WHEEL/HWHEEL targets it,
+  # not whatever window happens to sit under the pointer.
+  $rect = New-Object LisaWin32+RECT
+  if ([LisaWin32]::GetWindowRect($hwnd, [ref]$rect)) {
+    $cx = [int](($rect.Left + $rect.Right) / 2)
+    $cy = [int](($rect.Top + $rect.Bottom) / 2)
+    [LisaWin32]::MouseMove($cx, $cy)
+    Start-Sleep -Milliseconds 30
+  }
+
+  $steps = if ($smooth -or $speed -eq 'slow') { [Math]::Max(3, [Math]::Min(12, $amount)) } else { 1 }
+  $delayMs = switch ($speed) {
+    'slow' { 45 }
+    'fast' { 10 }
+    default { 20 }
+  }
+  $multiplier = switch ($speed) {
+    'slow' { 80 }
+    'fast' { 180 }
+    default { 120 }
+  }
+  $totalDelta = $multiplier * $amount
+
+  switch ($direction) {
+    'top' { [LisaWin32]::SendKeyCombo(@(0x11, 0x24)) }    # Ctrl+Home
+    'bottom' { [LisaWin32]::SendKeyCombo(@(0x11, 0x23)) } # Ctrl+End
+    'up' { if ($steps -gt 1) { [LisaWin32]::MouseWheelSmooth($totalDelta, $steps, $delayMs) } else { [LisaWin32]::MouseWheel($totalDelta) } }
+    'down' { if ($steps -gt 1) { [LisaWin32]::MouseWheelSmooth(-$totalDelta, $steps, $delayMs) } else { [LisaWin32]::MouseWheel(-$totalDelta) } }
+    'left' { if ($steps -gt 1) { [LisaWin32]::MouseHorizontalWheelSmooth(-$totalDelta, $steps, $delayMs) } else { [LisaWin32]::MouseHorizontalWheel(-$totalDelta) } }
+    'right' { if ($steps -gt 1) { [LisaWin32]::MouseHorizontalWheelSmooth($totalDelta, $steps, $delayMs) } else { [LisaWin32]::MouseHorizontalWheel($totalDelta) } }
+  }
+
+  $verified = $false
+  $detail = 'scroll input dispatched to target window'
+  if ($scrollPattern) {
+    Start-Sleep -Milliseconds 80
+    try {
+      $afterV2 = [double]$scrollPattern.Current.VerticalScrollPercent
+      $afterH2 = [double]$scrollPattern.Current.HorizontalScrollPercent
+      if ($afterV2 -ne $beforeV -or $afterH2 -ne $beforeH) {
+        $verified = $true
+        $detail = 'scroll position verified via UI Automation'
+      }
+    } catch {}
+  }
+  return @{ scrolled = $direction; amount = $amount; method = 'send_input'; verified = $verified; detail = $detail }
 }
 
 function Invoke-MouseMove {
@@ -2377,12 +2583,21 @@ function Invoke-MouseDrag {
 function Invoke-MouseScroll {
   $direction = ([string](Get-Param 'direction' 'down')).ToLowerInvariant()
   $amount = [int](Get-Param 'amount' 5)
+  $smooth = [bool](Get-Param 'smooth' $false)
+  $speed = ([string](Get-Param 'speed' 'normal')).ToLowerInvariant()
   if ($amount -lt 1) { $amount = 5 }
+  if ($amount -gt 50) { $amount = 50 }
+  $steps = if ($smooth -or $speed -eq 'slow') { [Math]::Max(3, [Math]::Min(12, $amount)) } else { 1 }
+  $delayMs = switch ($speed) { 'slow' { 45 }; 'fast' { 10 }; default { 20 } }
+  $multiplier = switch ($speed) { 'slow' { 80 }; 'fast' { 180 }; default { 120 } }
+  $totalDelta = $multiplier * $amount
   switch ($direction) {
-    'up' { [LisaWin32]::MouseWheel(120 * $amount) }
-    'down' { [LisaWin32]::MouseWheel(-120 * $amount) }
-    'left' { [LisaWin32]::MouseHorizontalWheel(-120 * $amount) }
-    'right' { [LisaWin32]::MouseHorizontalWheel(120 * $amount) }
+    'top' { [LisaWin32]::SendKeyCombo(@(0x11, 0x24)) }
+    'bottom' { [LisaWin32]::SendKeyCombo(@(0x11, 0x23)) }
+    'up' { if ($steps -gt 1) { [LisaWin32]::MouseWheelSmooth($totalDelta, $steps, $delayMs) } else { [LisaWin32]::MouseWheel($totalDelta) } }
+    'down' { if ($steps -gt 1) { [LisaWin32]::MouseWheelSmooth(-$totalDelta, $steps, $delayMs) } else { [LisaWin32]::MouseWheel(-$totalDelta) } }
+    'left' { if ($steps -gt 1) { [LisaWin32]::MouseHorizontalWheelSmooth(-$totalDelta, $steps, $delayMs) } else { [LisaWin32]::MouseHorizontalWheel(-$totalDelta) } }
+    'right' { if ($steps -gt 1) { [LisaWin32]::MouseHorizontalWheelSmooth($totalDelta, $steps, $delayMs) } else { [LisaWin32]::MouseHorizontalWheel($totalDelta) } }
     default { throw "Unsupported mouse scroll direction '$direction'" }
   }
   return @{ scrolled = $direction; amount = $amount }
@@ -3043,6 +3258,10 @@ try {
       'scroll' {
         $res = Invoke-GenericScroll
         $script:Response.scrolled = $res.scrolled
+        $script:Response.amount = $res.amount
+        $script:Response.method = $res.method
+        $script:Response.verified = $res.verified
+        $script:Response.detail = $res.detail
       }
       'mouse_move' {
         $res = Invoke-MouseMove

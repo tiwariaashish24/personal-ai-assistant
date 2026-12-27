@@ -105,7 +105,12 @@ func (e *Engine) verifyUIAutomation(ctx context.Context, _ string, arguments jso
 			return acceptedUIAction("The UI Automation click was dispatched; the resulting application state was not checked."), nil
 		}
 		return unverifiedResult("windows_ui_automation", "The click result does not establish that the intended application state changed."), nil
-	case "highlight_ui", "clear_highlights", "number_overlay", "mouse_grid_overlay", "press_keys", "scroll", "mouse_move", "mouse_click", "mouse_drag", "mouse_scroll", "select_text":
+	case "scroll":
+		if strings.Contains(output, "position change verified") {
+			return verifiedResult("windows_uia_scroll_readback", "Windows UI Automation confirmed the scroll position changed.", "scroll_position_changed"), nil
+		}
+		return acceptedUIAction("Windows accepted the scroll action, but the application did not expose a verifiable scroll position."), nil
+	case "highlight_ui", "clear_highlights", "number_overlay", "mouse_grid_overlay", "press_keys", "mouse_move", "mouse_click", "mouse_drag", "mouse_scroll", "select_text":
 		return acceptedUIAction("Windows accepted the UI action, but its resulting application state was not independently checked."), nil
 	default:
 		return unverifiedResult("windows_ui_automation", "No postcondition verifier is registered for this UI action."), nil

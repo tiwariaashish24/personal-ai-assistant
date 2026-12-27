@@ -41,8 +41,12 @@ func (e *Engine) runUIAutomateToolWithApprovalContext(ctx context.Context, input
 		Role         *string `json:"role"`
 		AutomationID *string `json:"automation_id"`
 		Text         *string `json:"text"`
+		Clear        *bool   `json:"clear"`
 		Keys         *string `json:"keys"`
 		Direction    *string `json:"direction"`
+		Smooth       *bool   `json:"smooth"`
+		Speed        *string `json:"speed"`
+		Continuous   *bool   `json:"continuous"`
 		Index        *int    `json:"index"`
 		Submit       *bool   `json:"submit"`
 		X            *int    `json:"x"`
@@ -168,7 +172,16 @@ func (e *Engine) runUIAutomateToolWithApprovalContext(ctx context.Context, input
 
 	switch action {
 	case "click":
-		return e.desktop.ClickUIElement(ctx, windowTarget, target, role, automationID, index, true)
+		button := "left"
+		if args.Button != nil && strings.TrimSpace(*args.Button) != "" {
+			button = strings.ToLower(strings.TrimSpace(*args.Button))
+		}
+		doubleClick := args.Double != nil && *args.Double
+		return e.desktop.ClickElementWithOptions(ctx, windowTarget, target, role, automationID, index, desktop.ClickOptions{
+			Button:      button,
+			DoubleClick: doubleClick,
+			UseOCR:      true,
+		})
 	case "select":
 		return e.desktop.SelectOption(ctx, windowTarget, target, index)
 	case "type":
@@ -176,8 +189,12 @@ func (e *Engine) runUIAutomateToolWithApprovalContext(ctx context.Context, input
 			return "", errors.New("text is required")
 		}
 		submit := args.Submit != nil && *args.Submit
+		clearField := args.Clear != nil && *args.Clear
 		typeText := func(actionCtx context.Context) (string, error) {
-			result, err := e.desktop.TypeTextDetailed(actionCtx, windowTarget, target, automationID, *args.Text, submit)
+			result, err := e.desktop.TypeTextWithOptions(actionCtx, windowTarget, target, automationID, *args.Text, desktop.TypeOptions{
+				Submit: submit,
+				Clear:  clearField,
+			})
 			if err != nil {
 				return "", err
 			}
@@ -208,8 +225,14 @@ func (e *Engine) runUIAutomateToolWithApprovalContext(ctx context.Context, input
 		return "Pressed " + *args.Keys + ".", nil
 	case "scroll":
 		dir := "down"
-		if args.Direction != nil && *args.Direction != "" {
-			dir = *args.Direction
+		if args.Direction != nil && strings.TrimSpace(*args.Direction) != "" {
+			dir = strings.ToLower(strings.TrimSpace(*args.Direction))
+		}
+		if dir == "stop" {
+			if e.stopContinuousScroll() {
+				return "Stopped scrolling.", nil
+			}
+			return "No continuous scroll is active.", nil
 		}
 		amount := 5
 		if args.Amount != nil && *args.Amount > 0 {
@@ -218,10 +241,27 @@ func (e *Engine) runUIAutomateToolWithApprovalContext(ctx context.Context, input
 		if amount > 50 {
 			amount = 50
 		}
-		if err := e.desktop.Scroll(ctx, windowTarget, dir, amount); err != nil {
+		speed := "normal"
+		if args.Speed != nil && strings.TrimSpace(*args.Speed) != "" {
+			speed = strings.ToLower(strings.TrimSpace(*args.Speed))
+		}
+		smooth := args.Smooth != nil && *args.Smooth
+		if args.Continuous != nil && *args.Continuous {
+			return e.startContinuousScroll(ctx, windowTarget, dir, amount, speed)
+		}
+		res, err := e.desktop.ScrollWithOptions(ctx, windowTarget, desktop.ScrollOptions{
+			Direction: dir,
+			Amount:    amount,
+			Smooth:    smooth,
+			Speed:     speed,
+		})
+		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("Scrolled %s by %d units.", dir, amount), nil
+		if res.Verified {
+			return fmt.Sprintf("Scrolled %s by %d units; position change verified (%s).", dir, amount, res.Method), nil
+		}
+		return fmt.Sprintf("Scrolled %s by %d units (%s); %s.", dir, amount, res.Method, res.Detail), nil
 	case "mouse_move":
 		if args.X == nil || args.Y == nil {
 			return "", errors.New("x and y are required")

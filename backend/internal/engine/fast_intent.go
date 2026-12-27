@@ -38,7 +38,16 @@ var (
 	reSelectOrdinal          = regexp.MustCompile(`(?i)^select\s+(?:the\s+)?(first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th|\d+)\s+(?:option|item|result|tab)?$`)
 	reSelectOptionNum        = regexp.MustCompile(`(?i)^select\s+option\s+(\d+|first|second|third|fourth|fifth)$`)
 	reTypeText               = regexp.MustCompile(`(?i)^type\s+(.+)$`)
-	reClickTarget            = regexp.MustCompile(`(?i)^(double\s+click|right\s+click|click)\s+(?:on\s+)?(.+)$`)
+	reTypeIntoField          = regexp.MustCompile(`(?i)^(?:type|enter|write)\s+["']?(.+?)["']?\s+(?:in|into)\s+(?:the\s+)?(.+)$`)
+	reFillField              = regexp.MustCompile(`(?i)^fill\s+(?:the\s+)?(.+?)\s+(?:with|as)\s+["']?(.+?)["']?$`)
+	reHinglishFillField      = regexp.MustCompile(`(?i)^(.+?)\s+(?:me|mein|par|pe)\s+["']?(.+?)["']?\s+(?:likho|type\s+karo|bharo|enter\s+karo)$`)
+	reClickAtCoords          = regexp.MustCompile(`(?i)^(double[\s-]+click|right[\s-]+click|middle[\s-]+click|click)\s+(?:at\s+)?(-?\d+)\s*[, ]\s*(-?\d+)$`)
+	reMoveMouseCoords        = regexp.MustCompile(`(?i)^move\s+(?:the\s+)?(?:mouse|cursor)\s+(?:to\s+)?(-?\d+)\s*[, ]\s*(-?\d+)$`)
+	reDragCoords             = regexp.MustCompile(`(?i)^drag\s+(?:from\s+)?(-?\d+)\s*[, ]\s*(-?\d+)\s+to\s+(-?\d+)\s*[, ]\s*(-?\d+)$`)
+	reClickTarget            = regexp.MustCompile(`(?i)^(double[\s-]+click|right[\s-]+click|middle[\s-]+click|left[\s-]+click|click)\s+(?:on\s+)?(?:the\s+)?(.+)$`)
+	reHinglishClickTarget    = regexp.MustCompile(`(?i)^(?:is\s+)?(.+?)\s+(?:par|pe)\s+(double[\s-]+click|right[\s-]+click|middle[\s-]+click|click)\s+(?:karo|kar|maro|dabao)$`)
+	reScrollCommand          = regexp.MustCompile(`(?i)^(keep\s+scrolling|continuously\s+scroll|smoothly\s+scroll|smooth\s+scroll|scroll)\s+(?:to\s+(?:the\s+)?)?(up|down|left|right|top|bottom)(?:\s+(slowly|slow|fast|smoothly|smooth))?(?:\s+(?:by\s+)?(\d{1,2})(?:\s+(?:units?|lines?|ticks?|steps?))?)?(?:\s+(slowly|slow|fast|smoothly|smooth))?$`)
+	reHinglishScroll         = regexp.MustCompile(`(?i)^(neeche|niche|upar|daaye|daye|baaye|baye|left|right|sabse\s+upar|sabse\s+neeche|sabse\s+niche)\s+(?:scroll\s+karo|scroll\s+kar|jao)$`)
 	reObserveWindow          = regexp.MustCompile(`(?i)^observe\s+window\s+(.+)$`)
 	reHighlightScreenElement = regexp.MustCompile(`(?i)^highlight\s+(?:the\s+)?(?:(first|second|third|fourth|fifth|[1-9]\d*)\s+)?(.+?)(?:\s+in\s+(.+))?$`)
 	rePressKey               = regexp.MustCompile(`(?i)^press\s+(.+)$`)
@@ -599,6 +608,12 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 	}
 	if m := reHinglishClose.FindStringSubmatch(cleaned); len(m) == 2 {
 		appName := strings.TrimSpace(m[1])
+		if strings.EqualFold(appName, "scroll") || strings.EqualFold(appName, "scrolling") {
+			if e.stopContinuousScroll() {
+				return Result{Output: "Stopped scrolling."}, true, nil
+			}
+			return Result{Output: "No continuous scroll is active."}, true, nil
+		}
 		if appName != "" {
 			out, err := e.manageApplicationContext(ctx, input, "close", appName)
 			return Result{Output: out}, true, err
@@ -680,25 +695,261 @@ func (e *Engine) tryFastLocalCommandCtx(ctx context.Context, input string) (Resu
 		}
 	}
 
-	// 2b. Direct UI / Keyboard / Mouse / Clipboard fast actions
+	// 2b. Direct UI / Keyboard / Mouse / Scroll / Form / Clipboard fast actions
 	switch lower {
 	case "click that button", "click the highlighted button", "click it", "click that", "press that button":
 		result, err := e.clickHighlightedScreenElement(input)
 		return result, true, err
+	case "click here", "left click here", "right click here", "right-click here", "double click here", "double-click here", "middle click here", "middle-click here":
+		if e.desktop != nil && e.desktop.Available() {
+			button := "left"
+			doubleClick := strings.Contains(lower, "double")
+			if strings.Contains(lower, "right") {
+				button = "right"
+			} else if strings.Contains(lower, "middle") {
+				button = "middle"
+			}
+			var pos desktop.MousePosition
+			_, err := e.fastUIAction(ctx, input, false, "", func(actionCtx context.Context) (string, error) {
+				cur, curErr := e.desktop.MouseMove(actionCtx, 0, 0, true)
+				if curErr != nil {
+					return "", curErr
+				}
+				var clickErr error
+				pos, clickErr = e.desktop.MouseClick(actionCtx, cur.X, cur.Y, button, doubleClick)
+				return "", clickErr
+			})
+			label := button + "-clicked"
+			if doubleClick {
+				label = "double-clicked"
+			}
+			return Result{Output: fmt.Sprintf("Mouse %s at %d,%d.", label, pos.X, pos.Y)}, true, err
+		}
+	case "stop scrolling", "cancel scrolling", "scroll stop", "scroll roko", "scroll band karo", "scrolling band karo":
+		if e.stopContinuousScroll() {
+			return Result{Output: "Stopped scrolling."}, true, nil
+		}
+		return Result{Output: "No continuous scroll is active."}, true, nil
 	}
-	if m := reClickTarget.FindStringSubmatch(cleaned); len(m) == 3 && e.desktop != nil && e.desktop.Available() {
+	if m := reScrollCommand.FindStringSubmatch(cleaned); len(m) >= 3 {
+		if e.desktop != nil && e.desktop.Available() {
+			prefix := strings.ToLower(m[1])
+			dir := strings.ToLower(m[2])
+			mod := strings.ToLower(strings.TrimSpace(m[3] + " " + m[5]))
+			amount := 5
+			if m[4] != "" {
+				if parsed, pErr := strconv.Atoi(m[4]); pErr == nil && parsed > 0 {
+					amount = parsed
+				}
+			}
+			speed := "normal"
+			if strings.Contains(mod, "slow") {
+				speed = "slow"
+			} else if strings.Contains(mod, "fast") {
+				speed = "fast"
+			}
+			smooth := strings.Contains(prefix, "smooth") || strings.Contains(mod, "smooth") || speed == "slow"
+			continuous := strings.Contains(prefix, "keep") || strings.Contains(prefix, "continuously")
+			if continuous {
+				var out string
+				_, err := e.fastUIAction(ctx, input, false, "", func(actionCtx context.Context) (string, error) {
+					var innerErr error
+					out, innerErr = e.startContinuousScroll(actionCtx, "", dir, amount, speed)
+					return out, innerErr
+				})
+				return Result{Output: out}, true, err
+			}
+			var res desktop.ActionResult
+			_, err := e.fastUIAction(ctx, input, false, "", func(actionCtx context.Context) (string, error) {
+				var innerErr error
+				res, innerErr = e.desktop.ScrollWithOptions(actionCtx, "", desktop.ScrollOptions{
+					Direction: dir,
+					Amount:    amount,
+					Smooth:    smooth,
+					Speed:     speed,
+				})
+				return res.Detail, innerErr
+			})
+			if err != nil {
+				return Result{}, true, err
+			}
+			if res.Verified {
+				return Result{Output: fmt.Sprintf("Scrolled %s; position change verified.", dir)}, true, nil
+			}
+			return Result{Output: fmt.Sprintf("Scrolled %s.", dir)}, true, nil
+		}
+	}
+	if m := reHinglishScroll.FindStringSubmatch(cleaned); len(m) == 2 && e.desktop != nil && e.desktop.Available() {
+		word := strings.ToLower(strings.TrimSpace(m[1]))
+		dir := "down"
+		switch {
+		case strings.Contains(word, "sabse upar"):
+			dir = "top"
+		case strings.Contains(word, "sabse neeche") || strings.Contains(word, "sabse niche"):
+			dir = "bottom"
+		case word == "upar":
+			dir = "up"
+		case word == "daaye" || word == "daye" || word == "right":
+			dir = "right"
+		case word == "baaye" || word == "baye" || word == "left":
+			dir = "left"
+		}
+		var res desktop.ActionResult
+		_, err := e.fastUIAction(ctx, input, false, "", func(actionCtx context.Context) (string, error) {
+			var innerErr error
+			res, innerErr = e.desktop.ScrollWithOptions(actionCtx, "", desktop.ScrollOptions{Direction: dir, Amount: 5})
+			return res.Detail, innerErr
+		})
+		if err != nil {
+			return Result{}, true, err
+		}
+		if res.Verified {
+			return Result{Output: fmt.Sprintf("Scrolled %s; position change verified.", dir)}, true, nil
+		}
+		return Result{Output: fmt.Sprintf("Scrolled %s.", dir)}, true, nil
+	}
+	if m := reMoveMouseCoords.FindStringSubmatch(cleaned); len(m) == 3 && e.desktop != nil && e.desktop.Available() {
+		x, _ := strconv.Atoi(m[1])
+		y, _ := strconv.Atoi(m[2])
+		var pos desktop.MousePosition
+		_, err := e.fastUIAction(ctx, input, false, "", func(actionCtx context.Context) (string, error) {
+			var innerErr error
+			pos, innerErr = e.desktop.MouseMove(actionCtx, x, y, false)
+			return "", innerErr
+		})
+		return Result{Output: fmt.Sprintf("Moved mouse to %d,%d.", pos.X, pos.Y)}, true, err
+	}
+	if m := reDragCoords.FindStringSubmatch(cleaned); len(m) == 5 && e.desktop != nil && e.desktop.Available() {
+		x1, _ := strconv.Atoi(m[1])
+		y1, _ := strconv.Atoi(m[2])
+		x2, _ := strconv.Atoi(m[3])
+		y2, _ := strconv.Atoi(m[4])
+		_, err := e.fastUIAction(ctx, input, false, "", func(actionCtx context.Context) (string, error) {
+			return "", e.desktop.MouseDrag(actionCtx, x1, y1, x2, y2)
+		})
+		return Result{Output: fmt.Sprintf("Dragged from %d,%d to %d,%d.", x1, y1, x2, y2)}, true, err
+	}
+	if m := reClickAtCoords.FindStringSubmatch(cleaned); len(m) == 4 && e.desktop != nil && e.desktop.Available() {
 		kind := strings.ToLower(m[1])
-		target := strings.TrimSpace(m[2])
+		x, _ := strconv.Atoi(m[2])
+		y, _ := strconv.Atoi(m[3])
+		button := "left"
+		doubleClick := strings.Contains(kind, "double")
+		if strings.Contains(kind, "right") {
+			button = "right"
+		} else if strings.Contains(kind, "middle") {
+			button = "middle"
+		}
+		var pos desktop.MousePosition
+		_, err := e.fastUIAction(ctx, input, false, "", func(actionCtx context.Context) (string, error) {
+			var innerErr error
+			pos, innerErr = e.desktop.MouseClick(actionCtx, x, y, button, doubleClick)
+			return "", innerErr
+		})
+		label := button + "-clicked"
+		if doubleClick {
+			label = "double-clicked"
+		}
+		return Result{Output: fmt.Sprintf("Mouse %s at %d,%d.", label, pos.X, pos.Y)}, true, err
+	}
+	if m := reHinglishClickTarget.FindStringSubmatch(cleaned); len(m) == 3 && e.desktop != nil && e.desktop.Available() {
+		target := strings.TrimSpace(m[1])
+		kind := strings.ToLower(m[2])
+		button := "left"
+		doubleClick := strings.Contains(kind, "double")
+		if strings.Contains(kind, "right") {
+			button = "right"
+		} else if strings.Contains(kind, "middle") {
+			button = "middle"
+		}
 		forceConfirmation := containsSensitiveActionWord(target)
 		prompt := ""
 		if forceConfirmation {
 			prompt = "Confirm activating the " + target + " control?"
 		}
 		out, err := e.fastUIAction(ctx, input, forceConfirmation, prompt, func(actionCtx context.Context) (string, error) {
-			return e.desktop.ClickElement(actionCtx, "", target, "", 0, true)
+			return e.desktop.ClickElementWithOptions(actionCtx, "", target, "", "", 0, desktop.ClickOptions{
+				Button:      button,
+				DoubleClick: doubleClick,
+				UseOCR:      true,
+			})
 		})
-		_ = kind
 		return Result{Output: out}, true, err
+	}
+	if m := reClickTarget.FindStringSubmatch(cleaned); len(m) == 3 && e.desktop != nil && e.desktop.Available() {
+		kind := strings.ToLower(m[1])
+		target := strings.TrimSpace(m[2])
+		button := "left"
+		doubleClick := strings.Contains(kind, "double")
+		if strings.Contains(kind, "right") {
+			button = "right"
+		} else if strings.Contains(kind, "middle") {
+			button = "middle"
+		}
+		forceConfirmation := containsSensitiveActionWord(target)
+		prompt := ""
+		if forceConfirmation {
+			prompt = "Confirm activating the " + target + " control?"
+		}
+		out, err := e.fastUIAction(ctx, input, forceConfirmation, prompt, func(actionCtx context.Context) (string, error) {
+			return e.desktop.ClickElementWithOptions(actionCtx, "", target, "", "", 0, desktop.ClickOptions{
+				Button:      button,
+				DoubleClick: doubleClick,
+				UseOCR:      true,
+			})
+		})
+		return Result{Output: out}, true, err
+	}
+	if m := reFillField.FindStringSubmatch(cleaned); len(m) == 3 && e.desktop != nil && e.desktop.Available() {
+		field := strings.TrimSpace(m[1])
+		value := strings.TrimSpace(m[2])
+		var verification desktop.ActionResult
+		_, err := e.fastUIAction(ctx, input, false, "", func(actionCtx context.Context) (string, error) {
+			var typeErr error
+			verification, typeErr = e.desktop.TypeTextWithOptions(actionCtx, "", field, "", value, desktop.TypeOptions{Clear: true})
+			return "", typeErr
+		})
+		if err != nil {
+			return Result{}, true, err
+		}
+		if verification.Verified {
+			return Result{Output: fmt.Sprintf("Filled %s and verified the value.", field)}, true, nil
+		}
+		return Result{Output: fmt.Sprintf("Typed into %s, but the value could not be verified.", field)}, true, nil
+	}
+	if m := reTypeIntoField.FindStringSubmatch(cleaned); len(m) == 3 && e.desktop != nil && e.desktop.Available() {
+		value := strings.TrimSpace(m[1])
+		field := strings.TrimSpace(m[2])
+		var verification desktop.ActionResult
+		_, err := e.fastUIAction(ctx, input, false, "", func(actionCtx context.Context) (string, error) {
+			var typeErr error
+			verification, typeErr = e.desktop.TypeTextWithOptions(actionCtx, "", field, "", value, desktop.TypeOptions{})
+			return "", typeErr
+		})
+		if err != nil {
+			return Result{}, true, err
+		}
+		if verification.Verified {
+			return Result{Output: fmt.Sprintf("Typed into %s and verified the value.", field)}, true, nil
+		}
+		return Result{Output: fmt.Sprintf("Typed into %s, but the value could not be verified.", field)}, true, nil
+	}
+	if m := reHinglishFillField.FindStringSubmatch(cleaned); len(m) == 3 && e.desktop != nil && e.desktop.Available() {
+		field := strings.TrimSpace(m[1])
+		value := strings.TrimSpace(m[2])
+		var verification desktop.ActionResult
+		_, err := e.fastUIAction(ctx, input, false, "", func(actionCtx context.Context) (string, error) {
+			var typeErr error
+			verification, typeErr = e.desktop.TypeTextWithOptions(actionCtx, "", field, "", value, desktop.TypeOptions{})
+			return "", typeErr
+		})
+		if err != nil {
+			return Result{}, true, err
+		}
+		if verification.Verified {
+			return Result{Output: fmt.Sprintf("Typed into %s and verified the value.", field)}, true, nil
+		}
+		return Result{Output: fmt.Sprintf("Typed into %s, but the value could not be verified.", field)}, true, nil
 	}
 	if m := reTypeText.FindStringSubmatch(cleaned); len(m) == 2 && e.desktop != nil && e.desktop.Available() {
 		verified := false
