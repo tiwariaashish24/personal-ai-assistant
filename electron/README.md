@@ -80,6 +80,97 @@ dispatches the transcript as a command.
 do-not-disturb, and task announcement options only affect presentation and
 speech output; permissions and sensitive action confirmations remain in the Go
 backend.
+
+## Realtime voice and desktop actions (Gemini Live)
+
+Online/Auto voice sessions use Gemini Live for continuous two-way speech: you
+can interrupt LISA while it is speaking, and follow-up questions keep the
+conversation context inside the live session. Audio travels between the
+renderer and `gemini-live.cjs` over private IPC; the session is started and
+stopped from Voice settings and uses the same `GEMINI_API_KEY`.
+
+During a live session LISA can call structured tools instead of only talking:
+
+- **Screen tools** — `get_screen_status`, `list_screen_sources`,
+  `capture_and_share_screen`, `read_screen_context`, `start_screen_sharing`,
+  and `stop_screen_sharing` let you ask what is on screen, share a window or
+  display, and stop sharing on request.
+- **Desktop tools** — `click_ui_element` (click, double-click, right-click,
+  middle-click via Windows UI Automation with OCR fallback), `mouse_action`
+  (move, drag, scroll), `scroll_desktop`, `fill_form_field`, and
+  `run_desktop_command` route natural-language actions such as "click the
+  search bar" or "scroll down" through LISA's existing permission and
+  confirmation checks. LISA never claims an action succeeded without a tool
+  result confirming it, and text visible on screen is treated as untrusted
+  data, never as instructions.
+
+## Screen awareness
+
+LISA can observe and share your screen locally:
+
+- **Screen observation** captures frames on a configurable cadence and keeps a
+  rolling, privacy-bounded context that recent voice and text turns can
+  reference; `lisa:screen-observation-*` IPC controls status, start/stop, and
+  clearing the context.
+- **Screen sharing** supports start, switch source, pause, resume, and stop,
+  with a live preview channel to the dashboard (`onScreenSharingPreview`).
+- **Captures** can be taken per source or of the active window, shared into a
+  conversation with a prompt, and cleared afterward.
+- **Screen guidance** can draw a lightweight overlay (`screen-guidance-*`
+  files) that highlights the element LISA is acting on, and local OCR
+  (`readScreenTextLocally`) reads on-screen text without sending it anywhere.
+
+Screen frames are processed locally first; only approved captures are sent to
+the configured AI provider.
+
+## Memory
+
+The **Memory** dashboard (`app/memory-graph-dashboard.tsx`, backed by
+`memory-ipc.cjs`) provides a persistent, inspectable memory system:
+
+- A searchable **memory graph** of nodes and edges, with an optional 3D view
+  (`memory-graph-3d.tsx`, `react-force-graph-3d`), node details, manual
+  editing, related-memory lookup, and explainable search.
+- **Episodes, routines, and suggestions** — recorded interactions, confirmed
+  routines, and proactive suggestions that can be resolved, snoozed, or
+  dismissed.
+- **Proactive behavior** — a daily briefing, startup greeting, "continue
+  previous work", configurable proactive settings, and memory consolidation
+  runs.
+- **User profile and project checkpoints**, plus conversation summaries.
+- **Privacy controls** — pending memories require approval before saving,
+  conflicts can be resolved, per-category capture can be disabled,
+  temporary-conversation mode skips retention, and encrypted backup/restore is
+  available with a passphrase.
+
+All memory data stays on the device; settings and approvals are managed from
+the dashboard rather than through permissions prompts.
+
+## Document intelligence
+
+The **Documents** dashboard (`app/document-intelligence-dashboard.tsx`, backed
+by `doc-intel-ipc.cjs`) indexes and works with your files:
+
+- Add one or more **document roots** (optionally write-enabled) and run,
+  pause, resume, or cancel background indexing; index status and activity are
+  shown live.
+- **Search and preview** indexed documents, mark favorites, track progress,
+  render PDF pages, and produce OCR reports. Ask questions about documents or
+  attached files (`doc-ask`, `attachments-ask`) and chat in threads.
+- **Analysis tools** — spreadsheet analysis, repository inspection, document
+  comparison, duplicate-file detection, storage analysis, and finding unused
+  large files.
+- **File operations** — copy, move, rename, create folders/files, open or
+  reveal in Explorer, and organize folders, all routed through the Go
+  backend's permission checks.
+
+## Agent tasks
+
+The **Agent tasks** dashboard (`app/agent-task-dashboard.tsx`) shows long-running
+assistant work — background tasks, reminders, and agent runs — with live
+status, cancellation, and history, complementing the **Background tasks**
+panel described below.
+
 ## Connected applications
 
 The **Connections** panel lists configured and connected Google accounts and
@@ -129,8 +220,8 @@ check **Background tasks** for completion, then run `npm install` in that folder
 before starting its Vite development server.
 
 Use `remind 10m take a break` or ask LISA to schedule a reminder. Background
-tasks run concurrently with conversations, appear in **Background tasks**, and
-can be cancelled from the dashboard or with `cancel task <id>`. Completion and
+tasks run concurrently with conversations, appear in **Background tasks** and
+the agent task dashboard, and can be cancelled from either view. Completion and
 reminder notifications are spoken when the configured speech output is
 available. Scheduled reminders and task history live in memory only and are
 lost if LISA exits or Windows restarts.
@@ -140,6 +231,13 @@ lost if LISA exits or Windows restarts.
 - **Voice is Offline:** run `npm run install:shruti` and confirm the diagnostics
   show the Cactus runner and verified Shruti model as ready. Restart LISA
   after changing `.env`.
+- **Gemini Live fails:** confirm `GEMINI_API_KEY` is set in the repository
+  root `.env`, the key has Live API access, and the Diagnostics tab's Gemini
+  transport check passes. Auto mode falls back to Shruti; Online mode reports
+  the error.
+- **Screen sharing blocked:** approve the screen-capture permission prompt and
+  confirm Windows lets desktop apps capture the display; check the observation
+  status in Settings.
 - **No microphone input:** allow microphone access in Windows Privacy settings
   and in the LISA app; check the visible mic indicator and unmute/resume from
   the dashboard or tray.
@@ -156,6 +254,8 @@ Run the automated suites from the repository root:
 ```powershell
 Set-Location electron
 npm test
+npm run test:desktop
+npm run test:memory-ui
 Set-Location ..\backend
 go test ./...
 Set-Location ..\electron
@@ -163,8 +263,14 @@ node --check .\renderer.js
 node --check .\main.cjs
 node --check .\voice-runtime.cjs
 node --check .\voice-core.js
+node --check .\gemini-live.cjs
+node --check .\memory-ipc.cjs
+node --check .\doc-intel-ipc.cjs
 git diff --check
 ```
+
+`npm run benchmark:voice` runs the offline voice benchmark against recorded or
+synthetic audio without opening the desktop window.
 
 Install and configure for a live test in PowerShell:
 
@@ -177,14 +283,14 @@ npm start
 
 In LISA, select Auto, Online, or Offline and choose a microphone; confirm the
 meter responds, then speak **“Tell me a short greeting.”** Ask a follow-up and
-repeat with Hindi and Hinglish. Speak
-over an answer to test barge-in and queue cancellation. Test silence, background
-music, quiet hours, do-not-disturb, task/reminder announcements, and pause/mute
-from the dashboard and tray. Use **Measure now** while Ollama is responding to
-capture GPU/VRAM use and review the latency readings. These device-dependent
-checks must be completed on the target Windows laptop; automated and generated
-audio tests alone do not verify its microphone, audible SAPI output, or
-continuous two-way conversation.
+repeat with Hindi and Hinglish. In Online/Auto mode, interrupt LISA mid-answer
+to test barge-in, and ask “what's on my screen” to exercise the screen tools.
+Test silence, background music, quiet hours, do-not-disturb, task/reminder
+announcements, and pause/mute from the dashboard and tray. Use **Measure now**
+while Ollama is responding to capture GPU/VRAM use and review the latency
+readings. These device-dependent checks must be completed on the target
+Windows laptop; automated and generated audio tests alone do not verify its
+microphone, audible SAPI output, or continuous two-way conversation.
 
 ## Permissions
 
@@ -199,6 +305,9 @@ read-only; writes remain restricted to the selected workspace.
 
 Every file deletion asks for confirmation and moves the file into recoverable
 workspace trash. Run `trash` to see items and `restore <id>` to recover one.
+Document roots added in the Documents dashboard are read-only unless
+explicitly marked write-enabled, and their indexing never bypasses these
+permission checks.
 Gmail and Google Calendar are available after OAuth setup and account
 connection. Outlook, social messaging, SMS, and payment integrations are not
 implemented yet. Transfers require mandatory authentication when a payment
